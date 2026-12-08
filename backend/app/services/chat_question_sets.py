@@ -4,10 +4,10 @@ from __future__ import annotations
 from collections import defaultdict
 from hashlib import sha256
 from typing import Annotated, Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import HTTPException
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, model_validator
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -23,13 +23,23 @@ from app.utils.mutation_lock import lock_user_mutation
 from app.utils.utc import utc_now_db
 
 PromptText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1200)]
+OptionText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=240)]
 
 
 class QuestionPrompt(BaseModel):
     model_config = ConfigDict(extra="forbid")
     id: int = Field(gt=0)
     text: PromptText
-    format: Literal["free_text"] = "free_text"
+    format: Literal["free_text", "single_choice", "boolean"] = "free_text"
+    options: list[OptionText] = Field(default_factory=list, max_length=6)
+
+    @model_validator(mode="after")
+    def _validate_format_options(self) -> QuestionPrompt:
+        if self.format == "single_choice" and len(self.options) < 2:
+            raise ValueError("single_choice requires at least 2 options")
+        if self.format == "boolean" and not self.options:
+            self.options = ["正确", "错误"]
+        return self
 
 
 class QuestionSource(BaseModel):
@@ -46,9 +56,15 @@ class QuestionSet(BaseModel):
     block_id: UUID
     kind: Literal["question_set"] = "question_set"
     title: str = Field(min_length=1, max_length=80)
-    questions: list[QuestionPrompt] = Field(min_length=1, max_length=4)
-    source_refs: list[QuestionSource] = Field(min_length=1, max_length=4)
+    questions: list[QuestionPrompt] = Field(min_length=1, max_length=5)
+    source_refs: list[QuestionSource] = Field(default_factory=list, max_length=5)
     action: Literal["append_to_draft"] = "append_to_draft"
+
+    @model_validator(mode="after")
+    def _validate_refs(self) -> QuestionSet:
+        if self.source_refs and len(self.source_refs) != len(self.questions):
+            raise ValueError("source_refs must be empty or match questions length")
+        return self
 
 
 class CreateQuestionSet(BaseModel):
@@ -89,8 +105,6 @@ async def create_question_set(db: AsyncSession, user_id: int, conversation_id: i
         raise HTTPException(404, "对话不存在")
     if conversation.is_archived:
         raise HTTPException(409, "请先恢复该对话")
-    if conversation.project_id is not None:
-        raise HTTPException(409, "请在独立教练对话中使用学习资料题卡")
 
     existing = await db.get(ChatUIBlock, (conversation_id, str(request.request_id)))
     if existing is not None:
@@ -154,3 +168,87 @@ async def create_question_set(db: AsyncSession, user_id: int, conversation_id: i
     conversation.updated_at = utc_now_db()
     await db.flush()
     return message.id
+
+
+async def create_coach_question_set(
+    user_id: int,
+    conversation_id: int | None,
+    turn_id: str,
+    values: dict,
+    *,
+    sessionmaker=None,
+) -> dict:
+    """Attach an AI-authored interactive question form card to the active assistant reply."""
+    if not settings.CHAT_QUESTION_SETS_ENABLED:
+        return {"status": "disabled"}
+    if not conversation_id or not turn_id or user_id <= 0:
+        raise ValueError("owned_chat_turn_required")
+    raw_questions = values.get("questions") if isinstance(values, dict) else None
+    if not isinstance(raw_questions, list) or not raw_questions:
+        raise ValueError("questions_required")
+
+    prompts: list[QuestionPrompt] = []
+    for idx, item in enumerate(raw_questions[:5], start=1):
+        if not isinstance(item, dict):
+            continue
+        text = str(item.get("text") or "").strip()
+        if not text:
+            continue
+        fmt = str(item.get("format") or "free_text").strip().lower()
+        if fmt not in ("free_text", "single_choice", "boolean"):
+            fmt = "free_text"
+        raw_options = item.get("options") if isinstance(item.get("options"), list) else []
+        options = [str(opt).strip()[:240] for opt in raw_options if str(opt).strip()][:6]
+        if fmt == "single_choice":
+            if len(options) < 2:
+                fmt = "free_text"
+                options = []
+        elif fmt == "boolean":
+            options = options[:2] if len(options) >= 2 else ["正确", "错误"]
+        else:
+            options = []
+        prompts.append(QuestionPrompt(id=idx, text=text[:1200], format=fmt, options=options))
+
+    if not prompts:
+        raise ValueError("questions_required")
+
+    title = str(values.get("title") or "随堂练习").strip()[:80] or "随堂练习"
+    block_id = uuid4()
+    block = QuestionSet(block_id=block_id, title=title, questions=prompts, source_refs=[])
+
+    if sessionmaker is None:
+        from app.database import async_session_maker
+        sessionmaker = async_session_maker
+
+    async with sessionmaker() as db:
+        await lock_user_mutation(db, user_id)
+        conv = await db.scalar(select(ChatConversation).where(
+            ChatConversation.id == conversation_id, ChatConversation.user_id == user_id,
+        ))
+        if conv is None or conv.is_archived:
+            raise ValueError("conversation_not_available")
+        assistant = await db.scalar(select(ChatMessage).where(
+            ChatMessage.conversation_id == conversation_id,
+            ChatMessage.turn_id == turn_id,
+            ChatMessage.role == "assistant",
+        ).order_by(ChatMessage.id.desc()))
+        if assistant is None:
+            raise ValueError("assistant_message_not_found")
+        db.add(ChatUIBlock(
+            conversation_id=conversation_id,
+            block_id=str(block_id),
+            user_id=user_id,
+            source_message_id=assistant.id,
+            version=1,
+            payload=block.model_dump(mode="json"),
+        ))
+        conv.updated_at = utc_now_db()
+        await db.commit()
+
+    return {
+        "status": "presented",
+        "block_id": str(block_id),
+        "title": block.title,
+        "question_count": len(block.questions),
+    }
+

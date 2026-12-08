@@ -129,6 +129,12 @@ def build_coach_tool_dispatcher(
             return await remember_direct_statement(
                 user_id, conversation_id, turn_id_str, args
             )
+        if name == "present_question_set":
+            from app.services.chat_question_sets import create_coach_question_set
+
+            return await create_coach_question_set(
+                user_id, conversation_id, turn_id_str, args
+            )
         if name in ("search_persona_quotes", "save_persona_quote"):
             from app.services.coach_persona_quote_service import execute_persona_quote_tool
 

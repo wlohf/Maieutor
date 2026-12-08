@@ -273,10 +273,32 @@ COACH_READ_TOOLS['save_persona_quote'] = ToolSpec(
     label='收藏角色语录',
 )
 
+class PresentQuestionItem(ToolArguments):
+    text: str = Field(min_length=1, max_length=1200)
+    format: Literal['free_text', 'single_choice', 'boolean'] = 'free_text'
+    options: list[str] = Field(default_factory=list, max_length=6)
+
+
+class PresentQuestionSetArguments(ToolArguments):
+    title: str = Field(default='随堂练习', min_length=1, max_length=80)
+    questions: list[PresentQuestionItem] = Field(min_length=1, max_length=5)
+
+
 COACH_READ_TOOLS['remember'] = ToolSpec(
     'remember', '仅当用户本条消息明确要求记住某事实时立即保存；敏感或冲突记忆等待确认',
     RememberArguments, permission='owner_write_explicit', risk_level='bounded_write',
     kind='memory_direct', parallel_safe=False, label='记住用户明确陈述')
+
+COACH_READ_TOOLS['present_question_set'] = ToolSpec(
+    'present_question_set',
+    '在当前回复下方展示一张交互式表单题卡（1-5 题，支持 free_text 简答、single_choice 单选、boolean 判断），供学习者逐题作答并填入聊天输入框后发送；用于随堂检验、查漏补缺或课后练习',
+    PresentQuestionSetArguments,
+    permission='owner_write_explicit',
+    risk_level='bounded_write',
+    kind='practice_direct',
+    parallel_safe=False,
+    label='生成交互题卡',
+)
 
 
 class CreateNoteArguments(ToolArguments):

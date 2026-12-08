@@ -8,13 +8,14 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, desc, or_, func, delete, update
 from pydantic import BaseModel, Field
-from typing import Any, Optional, List
+from typing import Any, Literal, Optional, List
 
 from app.config import settings
 from app.database import get_db
 from app.models.chat_ui_block import ChatUIBlock
 from app.services.chat_question_sets import CreateQuestionSet, blocks_for_messages, create_question_set
 from app.models.chat import ChatConversation, ChatMessage, ChatToolCall, ChatTurn, ChatProject
+from app.models.material import Chapter, Material
 from app.models.memory import ChatMemoryEvent, UserMemory
 from app.models.coach import CoachPreference
 from app.auth import get_current_user
@@ -108,14 +109,51 @@ def _parse_message_image_data(raw: Any) -> Optional[List[str]]:
 
 # ---- Schemas ----
 
+StudyModeLiteral = Literal["guided", "diagnostic", "free"]
+
+
+async def _resolve_owned_material_chapter(
+    db: AsyncSession,
+    user_id: int,
+    material_id: Optional[int],
+    chapter_id: Optional[int],
+) -> tuple[Optional[int], Optional[int]]:
+    resolved_material_id = material_id
+    resolved_chapter_id = chapter_id
+    if resolved_chapter_id is not None:
+        row = (await db.execute(
+            select(Chapter.id, Chapter.material_id)
+            .join(Material, Material.id == Chapter.material_id)
+            .where(Chapter.id == resolved_chapter_id, Material.user_id == user_id)
+        )).first()
+        if row is None:
+            raise HTTPException(status_code=404, detail="章节不存在")
+        if resolved_material_id is not None and resolved_material_id != row.material_id:
+            raise HTTPException(status_code=400, detail="章节与所选资料不匹配")
+        resolved_material_id = row.material_id
+    elif resolved_material_id is not None:
+        mat = await db.scalar(select(Material.id).where(
+            Material.id == resolved_material_id, Material.user_id == user_id,
+        ))
+        if mat is None:
+            raise HTTPException(status_code=404, detail="资料不存在")
+    return resolved_material_id, resolved_chapter_id
+
+
 class ConversationCreate(BaseModel):
     title: Optional[str] = None
     project_id: Optional[int] = None
+    material_id: Optional[int] = None
+    chapter_id: Optional[int] = None
+    study_mode: Optional[StudyModeLiteral] = None
 
 
 class ConversationUpdate(BaseModel):
     title: Optional[str] = Field(None, max_length=200)
     project_id: Optional[int] = None
+    material_id: Optional[int] = None
+    chapter_id: Optional[int] = None
+    study_mode: Optional[StudyModeLiteral] = None
     is_pinned: Optional[bool] = None
     is_archived: Optional[bool] = None
 
@@ -155,6 +193,9 @@ class ConversationOut(BaseModel):
     id: int
     title: str
     project_id: Optional[int] = None
+    material_id: Optional[int] = None
+    chapter_id: Optional[int] = None
+    study_mode: Optional[str] = None
     is_pinned: bool
     is_archived: bool = False
     summary: Optional[str] = None
@@ -173,6 +214,8 @@ class ConversationDetail(ConversationOut):
 @router.get("")
 async def list_conversations(
     project_id: Optional[int] = Query(None),
+    material_id: Optional[int] = None,
+    chapter_id: Optional[int] = None,
     search: Optional[str] = Query(None),
     archived: bool = Query(False),
     unfiled: bool = Query(False),
@@ -181,7 +224,7 @@ async def list_conversations(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """列出对话（支持按项目筛选和关键词搜索）"""
+    """列出对话（支持按项目/资料/章节筛选和关键词搜索）"""
     query = select(ChatConversation).where(
         ChatConversation.user_id == current_user.id,
         ChatConversation.is_archived.is_(archived),
@@ -191,6 +234,10 @@ async def list_conversations(
         query = query.where(ChatConversation.project_id == project_id)
     elif unfiled:
         query = query.where(ChatConversation.project_id.is_(None))
+    if material_id is not None:
+        query = query.where(ChatConversation.material_id == material_id)
+    if chapter_id is not None:
+        query = query.where(ChatConversation.chapter_id == chapter_id)
 
     if search:
         # 搜索对话标题或消息内容
@@ -238,6 +285,9 @@ async def list_conversations(
                 "id": c.id,
                 "title": c.title,
                 "project_id": c.project_id,
+                "material_id": c.material_id,
+                "chapter_id": c.chapter_id,
+                "study_mode": c.study_mode,
                 "is_pinned": c.is_pinned,
                 "is_archived": c.is_archived,
                 "summary": c.summary,
@@ -265,10 +315,16 @@ async def create_conversation(
         ))
         if project is None:
             raise HTTPException(status_code=404, detail="项目不存在")
+    resolved_material_id, resolved_chapter_id = await _resolve_owned_material_chapter(
+        db, current_user.id, body.material_id, body.chapter_id,
+    )
     conv = ChatConversation(
         user_id=current_user.id,
         title=body.title if body.title is not None else "",
         project_id=body.project_id,
+        material_id=resolved_material_id,
+        chapter_id=resolved_chapter_id,
+        study_mode=body.study_mode,
     )
     db.add(conv)
     await db.flush()
@@ -277,6 +333,9 @@ async def create_conversation(
         "id": conv.id,
         "title": conv.title,
         "project_id": conv.project_id,
+        "material_id": conv.material_id,
+        "chapter_id": conv.chapter_id,
+        "study_mode": conv.study_mode,
         "is_pinned": conv.is_pinned,
         "is_archived": conv.is_archived,
         "created_at": to_utc_iso(conv.created_at) if conv.created_at else "",
@@ -413,6 +472,9 @@ async def get_conversation(
         "id": conv.id,
         "title": conv.title,
         "project_id": conv.project_id,
+        "material_id": conv.material_id,
+        "chapter_id": conv.chapter_id,
+        "study_mode": conv.study_mode,
         "is_pinned": conv.is_pinned,
         "is_archived": conv.is_archived,
         "summary": conv.summary,
@@ -443,7 +505,7 @@ async def get_conversation(
             for m in messages
         ],
         "total_messages": total_messages,
-        "question_sets_available": settings.CHAT_QUESTION_SETS_ENABLED and not conv.is_archived and conv.project_id is None,
+        "question_sets_available": settings.CHAT_QUESTION_SETS_ENABLED and not conv.is_archived,
         "limit": limit,
         "offset": offset,
     }
@@ -544,6 +606,16 @@ async def update_conversation(
             if project is None:
                 raise HTTPException(status_code=404, detail="项目不存在")
         conv.project_id = body.project_id
+    if "material_id" in fields_set or "chapter_id" in fields_set:
+        next_material = body.material_id if "material_id" in fields_set else conv.material_id
+        next_chapter = body.chapter_id if "chapter_id" in fields_set else conv.chapter_id
+        resolved_material, resolved_chapter = await _resolve_owned_material_chapter(
+            db, current_user.id, next_material, next_chapter,
+        )
+        conv.material_id = resolved_material
+        conv.chapter_id = resolved_chapter
+    if "study_mode" in fields_set:
+        conv.study_mode = body.study_mode
     if body.is_pinned is not None:
         conv.is_pinned = body.is_pinned
     if body.is_archived is not None:
@@ -555,6 +627,9 @@ async def update_conversation(
         "id": conv.id,
         "title": conv.title,
         "project_id": conv.project_id,
+        "material_id": conv.material_id,
+        "chapter_id": conv.chapter_id,
+        "study_mode": conv.study_mode,
         "is_pinned": conv.is_pinned,
         "is_archived": conv.is_archived,
         "created_at": to_utc_iso(conv.created_at) if conv.created_at else "",

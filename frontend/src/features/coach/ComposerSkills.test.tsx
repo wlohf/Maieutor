@@ -349,3 +349,54 @@ it('shows footer hint by default and hides it when showFooterHint is false', asy
   })
   expect(host.textContent).not.toContain('回答会标注参考来源')
 })
+
+it('collapses built-in methodology skills under a toggle on bare slash and reveals matches when typing', async () => {
+  skills.getChatSkills.mockResolvedValueOnce({
+    items: [
+      { id: 'roadmap', command: '/roadmap', name: '路线规划', description: '规划路线', enabled: true },
+      { id: 'feynman', command: '/feynman', name: '费曼检验', description: '用自己的话讲清', enabled: true },
+      { id: 'socratic', command: '/socratic', name: '苏格拉底追问', description: '逐步提问', enabled: true },
+      { id: 'custom:7', command: '/interview', name: '模拟面试', description: '逐题问答', enabled: true },
+    ],
+    max_custom: 30,
+  })
+  await render()
+  await type('/')
+  const picker = host.querySelector('[aria-label="选择聊天 Skill"]')!
+  expect(picker.textContent).toContain('/roadmap')
+  expect(picker.textContent).toContain('/interview')
+  expect(picker.textContent).not.toContain('/feynman')
+  expect(picker.textContent).not.toContain('/socratic')
+
+  const toggle = [...picker.querySelectorAll<HTMLButtonElement>('button')].find(btn =>
+    btn.textContent?.includes('学习方法指令'),
+  )!
+  expect(toggle).toBeTruthy()
+  await act(async () => { toggle.click() })
+  expect(picker.textContent).toContain('/feynman')
+  expect(picker.textContent).toContain('/socratic')
+
+  // Typing a prefix auto-matches methodology skills without needing the toggle
+  await type('/fey')
+  expect(host.querySelector('[aria-label="选择聊天 Skill"]')?.textContent).toContain('/feynman')
+})
+
+it('overwrites an existing QuestionSetCard draft in-place when answers change without duplicating text', async () => {
+  await render()
+  await type('附注：请重点看第 2 题')
+  await act(async () => {
+    expect(composer.current?.appendDraft('1. A. 特征值', 'card-1')).toBe(true)
+  })
+  await act(async () => {
+    expect(composer.current?.appendDraft('1. A. 特征值', 'card-1')).toBe(false)
+  })
+  await act(async () => {
+    expect(composer.current?.appendDraft('1. B. 行列式', 'card-1')).toBe(true)
+  })
+  const input = host.querySelector('textarea')!
+  expect(input.value).toBe('附注：请重点看第 2 题\n\n1. B. 行列式')
+  expect(input.value).not.toContain('特征值')
+  await key('z', { ctrlKey: true })
+  expect(input.value).toBe('附注：请重点看第 2 题\n\n1. A. 特征值')
+  localStorage.removeItem('mx_composer_draft:anon:main:c1')
+})

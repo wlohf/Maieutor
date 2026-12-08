@@ -5,7 +5,7 @@ from uuid import uuid4
 
 import pytest
 from alembic import command
-from sqlalchemy import func, inspect, select
+from sqlalchemy import func, inspect, select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 from test_external_connector_api import connector_api, login  # noqa: F401
 from test_external_connector_migration import (  # noqa: F401
@@ -135,11 +135,18 @@ async def test_v76_upgrade_rollback_reupgrade_keeps_chat_and_note(isolated_datab
             await _add_user(db, 1)
         sessions = async_sessionmaker(engine, expire_on_commit=False)
         async with sessions.begin() as db:
-            chat = ChatConversation(user_id=1, title="Pre-upgrade chat")
-            db.add(chat)
+            # Revision 20261118_76 predates 20261208_88 (material_id/chapter_id/study_mode on chat_conversations).
+            await db.execute(
+                text(
+                    "INSERT INTO chat_conversations (user_id, title, is_pinned, is_archived) "
+                    "VALUES (:user_id, :title, :is_pinned, :is_archived)"
+                ),
+                {"user_id": 1, "title": "Pre-upgrade chat", "is_pinned": False, "is_archived": False},
+            )
+            chat_id = await db.scalar(text("SELECT id FROM chat_conversations WHERE user_id = 1 ORDER BY id DESC LIMIT 1"))
             db.add(Note(user_id=1, title="Pre-upgrade note", content="Original note"))
             await db.flush()
-            msg = ChatMessage(conversation_id=chat.id, role="assistant", content="Markdown retained after downgrade")
+            msg = ChatMessage(conversation_id=chat_id, role="assistant", content="Markdown retained after downgrade")
             db.add(msg)
             await db.flush()
         for operation, revision, enabled in (
@@ -157,6 +164,6 @@ async def test_v76_upgrade_rollback_reupgrade_keeps_chat_and_note(isolated_datab
                 audit_schema(tables)
             if enabled:
                 async with sessions.begin() as db:
-                    db.add(ChatUIBlock(conversation_id=chat.id, source_message_id=msg.id, user_id=1,
+                    db.add(ChatUIBlock(conversation_id=chat_id, source_message_id=msg.id, user_id=1,
                                        block_id=str(uuid4()), version=1, payload={"synthetic": True}))
         assert secret_columns_without_policy() == []

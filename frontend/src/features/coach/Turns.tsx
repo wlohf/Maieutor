@@ -13,6 +13,7 @@ import timelineStyles from './executionTimeline.module.css'
 import { ThinkingStep, TurnProcess } from './TurnProcess'
 import { MemoryChips } from './MemoryChips'
 import { QuestionSetCard, readQuestionSets } from './QuestionSetCard'
+import { appendToQuickNote } from '../../app/shell/RightUtilityRail'
 import { ActionDraftCards } from './ActionDraftCards'
 import { PracticeFeedback, type CoachPracticeFeedback } from './PracticeFeedback'
 import type { SelectionTarget } from './SelectionPopover'
@@ -337,6 +338,14 @@ export const CoachTurn = memo(function CoachTurn({
         },
       })
     }
+    if (content.trim()) {
+      items.push({
+        key: 'quickNote',
+        label: tr('追加到随手笔记'),
+        icon: <NotebookPen aria-hidden />,
+        onSelect: () => appendToQuickNote(content),
+      })
+    }
     if (onBranch) {
       items.push({
         key: 'branch',
@@ -355,10 +364,11 @@ export const CoachTurn = memo(function CoachTurn({
     }
     return items
   }, [content, onBranch, onImportRoadmap, onSideAsk, showImportRoadmap])
-  const blocks = !streaming && questionSets && conversationId ? readQuestionSets(questionSets.blocks) : []
-  const incomplete = !streaming && !needsAI && (status === 'interrupted' || status === 'streaming')
   const timeline = context?.timeline?.length ? context.timeline : null
   const hasInterleavedTimeline = Boolean(timeline && timeline.some(item => item.type === 'tools' || item.type === 'thinking'))
+  const blocks = !streaming && questionSets && conversationId ? readQuestionSets(questionSets.blocks) : []
+  const standaloneQuestionSet = blocks.length > 0 && !runId && !hasInterleavedTimeline && blocks.every(b => b.source_refs.length > 0)
+  const incomplete = !streaming && !needsAI && (status === 'interrupted' || status === 'streaming')
   const lastToolsIdx = timeline ? timeline.map(item => item.type).lastIndexOf('tools') : -1
   const lastTimelineItem = timeline ? timeline[timeline.length - 1] : null
   const waitingAfterTools = Boolean(
@@ -396,7 +406,7 @@ export const CoachTurn = memo(function CoachTurn({
             <p>教练需要你自己的 API Key。连接后可以重新发送这条问题。</p>
             <div><Button size="sm" onClick={onConnectAI}>粘贴 Key 连接</Button></div>
           </div>
-        ) : blocks.length > 0 && questionSets && conversationId ? (
+        ) : standaloneQuestionSet && questionSets && conversationId ? (
           blocks.map(block => (
             <QuestionSetCard key={`${questionSets.userId}:${conversationId}:${questionSets.messageId}:${block.block_id}`}
               block={block} userId={questionSets.userId} conversationId={conversationId}
@@ -528,6 +538,13 @@ export const CoachTurn = memo(function CoachTurn({
           </div>
         )}
         {context && !streaming && <Consulted context={context} content={content} onOpenMaterial={onOpenMaterial} />}
+        {!streaming && !standaloneQuestionSet && blocks.length > 0 && questionSets && conversationId && (
+          blocks.map(block => (
+            <QuestionSetCard key={`${questionSets.userId}:${conversationId}:${questionSets.messageId}:${block.block_id}`}
+              block={block} userId={questionSets.userId} conversationId={conversationId}
+              messageId={questionSets.messageId} onAppend={questionSets.onAppend} />
+          ))
+        )}
         {!streaming && !!practiceFeedback?.length && <PracticeFeedback records={practiceFeedback} />}
         {!streaming && !!memoryEvents?.length && <MemoryChips events={memoryEvents} />}
         {!!(drafts?.length || context?.drafts?.length) && <ActionDraftCards drafts={drafts?.length ? drafts : context!.drafts} />}

@@ -1,7 +1,8 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
-import { BookmarkPlus, Check, Code2, Copy, Download, Eye, Loader2, Maximize2, Minimize2, ZoomIn, ZoomOut } from 'lucide-react'
+import { BookmarkPlus, Check, Code2, Copy, Download, Eye, Loader2, Maximize2, Minimize2, NotebookPen, ZoomIn, ZoomOut } from 'lucide-react'
 import DOMPurify from 'dompurify'
 import { tr } from '../i18n'
+import { appendToQuickNote } from '../app/shell/RightUtilityRail'
 import { createNote } from '../services/noteApi'
 import { toast } from './toast'
 import {
@@ -437,6 +438,19 @@ export function RichVisualBlock({
                   >
                     {savedNote ? <Check size={12} aria-hidden /> : <BookmarkPlus size={12} aria-hidden />}
                     <span>{savedNote ? tr('已存笔记') : tr('存到笔记')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={s.iconBtn}
+                    onClick={() => {
+                      const normalized = code.trim().replace(/^```[a-z]*\n?/i, '').replace(/\n?```$/, '').trim()
+                      appendToQuickNote(`\`\`\`mindmap\n${normalized}\n\`\`\``, `思维导图：${parsedMindmap.label}`.slice(0, 120))
+                      toast.success(tr('已追加到侧边栏随手笔记'))
+                    }}
+                    title={tr('插入侧边栏随手笔记')}
+                    aria-label={tr('插入侧边栏随手笔记')}
+                  >
+                    <NotebookPen size={13} aria-hidden />
                   </button>
                 </>
               )}

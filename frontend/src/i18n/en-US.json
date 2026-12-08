@@ -5553,6 +5553,15 @@
   "{0} 项待复习": "{0} due for review",
   "保存笔记失败": "Failed to save note",
   "保存到资料库": "Save to library",
+  "保存到笔记": "Save to notes",
+  "存为资料": "Save as material",
+  "打开笔记": "Open notes",
+  "已保存到笔记": "Saved to notes",
+  "支持 Markdown，可直接粘贴或拖入图片…": "Markdown supported — paste or drop images directly…",
+  "输入你的思路或答案…": "Type your reasoning or answer…",
+  "清空": "Clear",
+  "展开高级学习方法指令（默认已融入教练对话）": "Show advanced study method commands (already built into Coach)",
+  "收起高级学习方法指令": "Hide advanced study method commands",
   "笔记标题（可选）": "Note title (optional)",
   "创建任务": "Create task",
   "此刻想专注什么？": "What are you focusing on right now?",
@@ -5596,5 +5605,8 @@
   "近月活跃": "Active days",
   "去资料库选一篇": "Pick a material to read",
   "开启一段专注": "Start a focus session",
-  "{0} 项": "{0} items"
+  "{0} 项": "{0} items",
+  "追加到随手笔记": "Append to Quick Note",
+  "插入侧边栏随手笔记": "Insert into Quick Note",
+  "已追加到侧边栏随手笔记": "Appended to Quick Note"
 }

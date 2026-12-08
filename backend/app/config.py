@@ -341,7 +341,7 @@ class Settings(BaseSettings):
     )
     # Obsidian vault 同步根目录白名单；生产环境必须配置后才允许 vault 同步（决策 D6）
     OBSIDIAN_VAULT_ROOT: str = ""
-    CHAT_QUESTION_SETS_ENABLED: bool = False
+    CHAT_QUESTION_SETS_ENABLED: bool = True
     OBSIDIAN_SCHEDULE_ENABLED: bool = False
     OBSIDIAN_SCHEDULE_ROOT: str = ""
 

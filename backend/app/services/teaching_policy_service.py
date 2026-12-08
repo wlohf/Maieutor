@@ -1,7 +1,7 @@
 """The versioned teaching rules shared by the in-app Coach and MCP."""
 from __future__ import annotations
 
-TEACHING_POLICY_VERSION = "teaching-v1"
+TEACHING_POLICY_VERSION = "teaching-v2"
 
 # This public view omits implementation prompts while carrying the same rules.
 _SUMMARY = (
@@ -30,4 +30,6 @@ COACH_SYSTEM_PROMPT = (
     "8. 每日复盘与知识复述采用费曼技巧，针对真实出现的错误反馈；区分口头理解、实践验证和已完成项目证据。\n"
     "9. 涉及实质性学习方案、项目设计或业务修改时，先说明建议、理由和改动范围并征求确认；普通知识问答无需反复确认。\n"
     "10. 提示情况未知或有协助的答案和主观高分只能作为待核验线索。错因作为假设，先核对证据。补学每天最多 1-2 项，未完成任务顺延，复测按真实完成时间开放。遵守免打扰与权限边界。\n"
+    "11. 需要出多道随堂检验、查漏补缺或课后练习题（1-5 题，支持单选/判断/简答）时，优先调用 present_question_set 工具在回复下方展示交互式表单题卡，由学习者填写后填入输入框补充发送；正文只需简短引导，不必重复贴出纯文本答题模板。\n"
+    "12. 当历史摘要只有结论而用户追问早期细节，或需要核对前文原话避免误判时，主动调用 read_conversation 调取原文核实，禁止靠猜测复述。\n"
 )

@@ -52,6 +52,7 @@ export interface MarkdownLiveEditorProps {
   onChange: (next: string) => void
   placeholder?: string
   height?: string
+  compact?: boolean
   className?: string
   onUploadImage?: (file: File) => Promise<MarkdownLiveEditorImageResult | null>
 }
@@ -71,6 +72,7 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
       onChange,
       placeholder = '输入 Markdown 内容...',
       height = '420px',
+      compact = false,
       className,
       onUploadImage,
     },
@@ -110,13 +112,19 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
         placeholder,
         usageStatistics: false,
         autofocus: false,
-        toolbarItems: [
-          ['heading', 'bold', 'italic', 'strike'],
-          ['hr', 'quote'],
-          ['ul', 'ol', 'task'],
-          ['table', 'image', 'link'],
-          ['code', 'codeblock'],
-        ],
+        toolbarItems: compact
+          ? [
+              ['heading', 'bold', 'italic'],
+              ['ul', 'ol', 'task'],
+              ['image', 'code'],
+            ]
+          : [
+              ['heading', 'bold', 'italic', 'strike'],
+              ['hr', 'quote'],
+              ['ul', 'ol', 'task'],
+              ['table', 'image', 'link'],
+              ['code', 'codeblock'],
+            ],
       }
 
       const editor = new ToastUIEditor(options as any) as ToastEditorInstance
@@ -306,6 +314,12 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
       [],
     )
 
-    return <div className={`markdown-live-editor ${className || ''}`} ref={mountRef} />
+    return (
+      <div
+        className={`markdown-live-editor ${className || ''}`}
+        data-compact={compact ? 'true' : undefined}
+        ref={mountRef}
+      />
+    )
   },
 )

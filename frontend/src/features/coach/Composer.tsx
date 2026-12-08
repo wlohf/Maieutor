@@ -41,6 +41,10 @@ import { qk } from '../../app/queryClient'
 import { useShell } from '../../app/shell/shellStore'
 import s from './coach.module.css'
 
+const HIDDEN_METHOD_SKILL_IDS = new Set([
+  'review', 'plan', 'mindmap', 'diagram', 'deepread', 'feynman', 'socratic', 'compare', 'quiz',
+])
+
 const CHAT_SKILLS = [
   { id: 'roadmap', command: '/roadmap', name: '路线规划', description: '导入已有方案或与教练协作规划' },
   { id: 'review', command: '/review', name: '复习规划', description: '根据到期记录规划复习' },
@@ -180,15 +184,23 @@ export const Composer = forwardRef<
   const lastConversationId = useRef(conversationId)
   const requestEpoch = useRef(0)
   const pending = useRef(false)
-  const appended = useRef(new Set<string>())
-  const lastAppend = useRef<{ source: string; before: string; after: string } | null>(null)
+  const appended = useRef(new Map<string, string>())
+  const lastAppend = useRef<{ source: string; before: string; after: string; prevFragment?: string } | null>(null)
   const [pickerClosed, setPickerClosed] = useState(false)
+  const [showAdvancedSkills, setShowAdvancedSkills] = useState(false)
   const [activeIndex, setActiveIndex] = useState(0)
   const id = useId()
   const skillCatalog = useQuery({ queryKey: ['chat-skills', 'user-catalog', userId], queryFn: getChatSkills, staleTime: 15_000 })
   const availableSkills = skillCatalog.data?.items.filter(skill => skill.enabled) ?? CHAT_SKILLS
   const slash = /^\/([a-z]*)$/i.exec(text.trim())
-  const matches = slash ? availableSkills.filter(skill => skill.command.startsWith('/' + slash[1].toLowerCase())) : []
+  const slashQuery = slash ? slash[1].toLowerCase() : ''
+  const allMatches = slash ? availableSkills.filter(skill => skill.command.startsWith('/' + slashQuery)) : []
+  const hiddenMethodCount = !slashQuery
+    ? allMatches.filter(skill => HIDDEN_METHOD_SKILL_IDS.has(skill.id)).length
+    : 0
+  const matches = !slashQuery && !showAdvancedSkills && hiddenMethodCount > 0
+    ? allMatches.filter(skill => !HIDDEN_METHOD_SKILL_IDS.has(skill.id))
+    : allMatches
   useEffect(() => {
     if (skillCatalog.data && activeSkillId &&
       !skillCatalog.data.items.some(skill => skill.id === activeSkillId && skill.enabled)) {
@@ -197,8 +209,8 @@ export const Composer = forwardRef<
   }, [skillCatalog.data, activeSkillId])
   const [images, setImages] = useState<string[]>([])
   const [dragging, setDragging] = useState(false)
-  const pickerOpen = matches.length > 0 && !pickerClosed
-  const highlighted = Math.min(activeIndex, matches.length - 1)
+  const pickerOpen = (matches.length > 0 || hiddenMethodCount > 0) && !pickerClosed
+  const highlighted = matches.length > 0 ? Math.min(activeIndex, matches.length - 1) : 0
   const [model, setModel] = useState(readStoredChatModelOverride)
   const selectModel = useCallback((next: string) => {
     setModel(next)
@@ -271,10 +283,15 @@ export const Composer = forwardRef<
       })
     },
     appendDraft: (fragment, sourceId) => {
-      if (!fragment.trim() || busy || pending.current || appended.current.has(sourceId)) return false
-      const after = text.trim() ? text + '\n\n' + fragment.trim() : fragment.trim()
-      appended.current.add(sourceId)
-      lastAppend.current = { source: sourceId, before: text, after }
+      const trimmed = fragment.trim()
+      if (!trimmed || busy || pending.current) return false
+      const prevFragment = appended.current.get(sourceId)
+      if (prevFragment === trimmed) return false
+      const after = prevFragment && text.includes(prevFragment)
+        ? text.replace(prevFragment, trimmed)
+        : (text.trim() ? text + '\n\n' + trimmed : trimmed)
+      appended.current.set(sourceId, trimmed)
+      lastAppend.current = { source: sourceId, before: text, after, prevFragment }
       setText(after)
       setPickerClosed(true)
       areaRef.current?.focus()
@@ -558,6 +575,18 @@ export const Composer = forwardRef<
         >
           <strong>{skill.command} · {skill.name}</strong><small>{skill.description}</small>
         </button>)}
+        {hiddenMethodCount > 0 && (
+          <button
+            type="button"
+            className={s.skillManage}
+            aria-expanded={showAdvancedSkills}
+            onClick={() => setShowAdvancedSkills(prev => !prev)}
+          >
+            {showAdvancedSkills
+              ? tr('收起高级学习方法指令')
+              : `${tr('展开高级学习方法指令（默认已融入教练对话）')} (${hiddenMethodCount})`}
+          </button>
+        )}
         <button type="button" onClick={() => openSettings('skills')} className={s.skillManage}>管理 / 创建我的 Skill</button>
       </div>}
       {activeSkillId && <div className={s.skillActive}>
@@ -716,7 +745,8 @@ export const Composer = forwardRef<
             if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z' && undo?.after === text) {
               e.preventDefault()
               setText(undo.before)
-              appended.current.delete(undo.source)
+              if (undo.prevFragment) appended.current.set(undo.source, undo.prevFragment)
+              else appended.current.delete(undo.source)
               lastAppend.current = null
               return
             }

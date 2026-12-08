@@ -644,6 +644,21 @@ export function useChatController(conversationId: number | null, options: ChatCo
         abortRef.current = null
       }
       refreshLists()
+      const emittedQuestionSet = process.some(step => step.tool === 'present_question_set')
+        || timeline.some(item => item.type === 'tools' && item.steps.some(st => st.tool === 'present_question_set'))
+      const completedConvId = bgEntry ? bgEntry.conversationId : convRef.current
+      if (status === 'completed' && wasAttached && !wasSoftSteer && emittedQuestionSet && completedConvId) {
+        void getConversation(completedConvId).then(detail => {
+          if (!mounted.current || convRef.current !== completedConvId || busyRef.current) return
+          setConversationTitle(detail.title?.trim() || null)
+          setQuestionSetConversationId(detail.question_sets_available ? completedConvId : null)
+          setMessages(detail.messages.map(m => ({
+            id: m.id, ui_blocks: m.ui_blocks, role: m.role, content: m.content, image_data: m.image_data || undefined,
+            status: m.status, turn_id: m.turn_id, process: m.process, timeline: m.timeline, consulted: m.consulted,
+            stop_reason: m.stop_reason, memory_events: m.memory_events, drafts: m.drafts,
+          })))
+        }).catch(() => undefined)
+      }
       if (failure && (
         errorMeta?.upstreamStatus === 404
         || ['model_not_found', 'empty_response', 'provider_forbidden'].includes(errorMeta?.code ?? '')

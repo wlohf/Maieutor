@@ -5,10 +5,15 @@ const PROJ_BASE = '/api/chat-projects'
 
 // ---- Conversation types ----
 
+export type ConversationStudyMode = 'guided' | 'diagnostic' | 'free'
+
 export interface Conversation {
   id: number
   title: string
   project_id: number | null
+  material_id?: number | null
+  chapter_id?: number | null
+  study_mode?: ConversationStudyMode | null
   is_pinned: boolean
   is_archived: boolean
   summary: string | null
@@ -86,6 +91,8 @@ export async function updateCoachPrivacy(value: CoachPrivacySettings): Promise<C
 
 export async function listConversations(params?: {
   project_id?: number
+  material_id?: number
+  chapter_id?: number
   search?: string
   archived?: boolean
   unfiled?: boolean
@@ -94,6 +101,8 @@ export async function listConversations(params?: {
 }): Promise<Conversation[]> {
   const query = new URLSearchParams()
   if (params?.project_id !== undefined) query.set('project_id', String(params.project_id))
+  if (params?.material_id !== undefined) query.set('material_id', String(params.material_id))
+  if (params?.chapter_id !== undefined) query.set('chapter_id', String(params.chapter_id))
   if (params?.search) query.set('search', params.search)
   if (params?.archived) query.set('archived', 'true')
   if (params?.unfiled) query.set('unfiled', 'true')
@@ -106,6 +115,9 @@ export async function listConversations(params?: {
 export async function createConversation(data: {
   title?: string
   project_id?: number | null
+  material_id?: number | null
+  chapter_id?: number | null
+  study_mode?: ConversationStudyMode | null
 }): Promise<Conversation> {
   return await apiFetch<Conversation>(CONV_BASE, {
     method: 'POST',
@@ -146,7 +158,15 @@ export async function appendConversationMessages(
 
 export async function updateConversation(
   id: number,
-  data: { title?: string; is_pinned?: boolean; is_archived?: boolean; project_id?: number | null }
+  data: {
+    title?: string
+    is_pinned?: boolean
+    is_archived?: boolean
+    project_id?: number | null
+    material_id?: number | null
+    chapter_id?: number | null
+    study_mode?: ConversationStudyMode | null
+  }
 ): Promise<Conversation> {
   return await apiFetch<Conversation>(`${CONV_BASE}/${id}`, {
     method: 'PUT',

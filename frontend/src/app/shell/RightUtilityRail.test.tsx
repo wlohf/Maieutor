@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { TooltipProvider } from '@radix-ui/react-tooltip'
 import { BookOpen } from 'lucide-react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { RightUtilityRail } from './RightUtilityRail'
+import { RightUtilityRail, appendToQuickNote } from './RightUtilityRail'
 import { useChrome, useShell } from './shellStore'
 import { useAuthStore } from '../../stores/authStore'
 import { usePomodoroStore } from '../../stores/pomodoroStore'
@@ -17,9 +17,42 @@ const mocks = vi.hoisted(() => ({
   getPlan: vi.fn(),
   savePlan: vi.fn(),
   createMaterial: vi.fn(),
+  createNote: vi.fn(),
+  uploadImage: vi.fn(),
   getDueReviewCount: vi.fn(),
   getDailyStats: vi.fn(),
   getLearningRoadmap: vi.fn(),
+}))
+
+vi.mock('../../ui/MarkdownLiveEditor', () => ({
+  MarkdownLiveEditor: ({
+    value,
+    onChange,
+    onUploadImage,
+    placeholder,
+  }: {
+    value: string
+    onChange: (next: string) => void
+    onUploadImage?: (file: File) => Promise<{ url?: string; markdown?: string; alt?: string } | null>
+    placeholder?: string
+  }) => (
+    <textarea
+      aria-label="随手笔记内容"
+      placeholder={placeholder}
+      value={value}
+      onChange={e => onChange(e.target.value)}
+      onPaste={async e => {
+        const files = Array.from(e.clipboardData?.files ?? []).filter(f => f.type.startsWith('image/'))
+        if (!files.length || !onUploadImage) return
+        e.preventDefault()
+        const res = await onUploadImage(files[0])
+        if (res?.markdown || res?.url) {
+          const md = res.markdown || `![${res.alt || 'image'}](${res.url})`
+          onChange(value ? `${value}\n${md}` : md)
+        }
+      }}
+    />
+  ),
 }))
 
 vi.mock('../../services/goalApi', () => ({
@@ -32,6 +65,12 @@ vi.mock('../../services/planApi', () => ({
 }))
 vi.mock('../../services/materialApi', () => ({
   createMaterial: (...args: unknown[]) => mocks.createMaterial(...args),
+}))
+vi.mock('../../services/noteApi', () => ({
+  createNote: (...args: unknown[]) => mocks.createNote(...args),
+}))
+vi.mock('../../services/imageApi', () => ({
+  uploadImage: (...args: unknown[]) => mocks.uploadImage(...args),
 }))
 vi.mock('../../services/reviewApi', () => ({
   getDueReviewCount: (...args: unknown[]) => mocks.getDueReviewCount(...args),
@@ -66,10 +105,10 @@ function railButton(label: string): HTMLButtonElement | null {
   return host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)
 }
 
-async function mount(ready = true) {
+async function mount(ready = true, initialEntry = '/') {
   await act(async () => {
     root.render(
-      <MemoryRouter>
+      <MemoryRouter initialEntries={[initialEntry]}>
         <QueryClientProvider client={client}>
           <TooltipProvider>
             <RightUtilityRail ready={ready} />
@@ -99,6 +138,14 @@ beforeEach(() => {
     version: (version ?? 0) + 1,
   }))
   mocks.createMaterial.mockResolvedValue({ id: 77, title: '注意力机制速记', file_type: 'md' })
+  mocks.createNote.mockResolvedValue({ id: 88, title: '注意力机制速记', content: 'Scaled dot-product attention 除以 sqrt(d_k)。', links: [] })
+  mocks.uploadImage.mockResolvedValue({
+    url: '/api/images/demo.png?token=1',
+    raw_url: '/api/images/demo.png',
+    filename: 'demo.png',
+    original_name: 'diagram.png',
+    markdown: '![diagram.png](/api/images/demo.png?token=1)',
+  })
   mocks.getDueReviewCount.mockResolvedValue(4)
   mocks.getDailyStats.mockResolvedValue([
     { date: today, count: 2, completed_count: 2, total_minutes: 50 },
@@ -246,10 +293,11 @@ it('opens Today Tasks popover, toggles a task, adds a new plan task, expands com
   expect(host.querySelector('[role="dialog"][aria-label="今日任务"]')).toBeNull()
 })
 
-it('opens Quick Note, pins into a docked panel with right-rail obstruction, persists draft, and saves via createMaterial', async () => {
+it('opens Quick Note, pins into a docked panel with right-rail obstruction, persists draft, and saves to Notes by default (with secondary save to Materials)', async () => {
   await mount()
 
   await act(async () => { railButton('随手笔记')!.click() })
+  await settle()
   const popover = host.querySelector('[role="dialog"][aria-label="随手笔记"]')!
   expect(popover).not.toBeNull()
 
@@ -268,24 +316,45 @@ it('opens Quick Note, pins into a docked panel with right-rail obstruction, pers
 
   // Pin to docked persistent side panel
   await act(async () => { railButton('固定为侧栏')!.click() })
+  await settle()
   expect(useShell.getState().quickNotePinned).toBe(true)
   expect(useShell.getState().rightRailCount).toBe(1)
   expect(host.querySelector('[data-testid="rail-docked-note"]')).not.toBeNull()
   expect(host.querySelector('[role="dialog"][aria-label="随手笔记"]')).toBeNull()
 
-  // Save draft to materials library
-  const saveBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b =>
-    b.textContent?.includes('保存到资料库'),
+  // Save draft to Notes by default
+  const saveNoteBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b =>
+    b.textContent?.includes('保存到笔记'),
   )!
-  await act(async () => { saveBtn.click() })
+  await act(async () => { saveNoteBtn.click() })
   await settle()
 
-  expect(mocks.createMaterial).toHaveBeenCalledWith({
+  expect(mocks.createNote).toHaveBeenCalledWith({
     title: '注意力机制速记',
     content: 'Scaled dot-product attention 除以 sqrt(d_k)。',
-    file_type: 'md',
+    note_type: 'general',
+    material_id: null,
+    tags: ['随手笔记'],
   })
   expect(localStorage.getItem('mx_rail_quick_note')).toBeNull()
+
+  // Secondary action still supports saving directly to Materials
+  const dockedTitle = host.querySelector<HTMLInputElement>('[data-testid="rail-docked-note"] input[aria-label="笔记标题（可选）"]')!
+  const dockedBody = host.querySelector<HTMLTextAreaElement>('[data-testid="rail-docked-note"] textarea[aria-label="随手笔记内容"]')!
+  await act(async () => {
+    setFieldValue(dockedTitle, '课堂资料摘录')
+    setFieldValue(dockedBody, '![diagram](/api/images/demo.png)')
+  })
+  const saveMatBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b =>
+    b.textContent?.includes('存为资料'),
+  )!
+  await act(async () => { saveMatBtn.click() })
+  await settle()
+  expect(mocks.createMaterial).toHaveBeenCalledWith({
+    title: '课堂资料摘录',
+    content: '![diagram](/api/images/demo.png)',
+    file_type: 'md',
+  })
 
   // Unpinning releases obstruction
   await act(async () => { railButton('取消固定')!.click() })
@@ -339,4 +408,41 @@ it('opens Pomodoro mini-timer popover with countdown, presets, Start/Pause/Resum
   // Resume button appears when paused
   const resumeBtn = [...dialog.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('继续'))!
   expect(resumeBtn).not.toBeNull()
+})
+
+it('uploads pasted images, appends snippets via appendToQuickNote, and links active material_id on save', async () => {
+  await mount(true, '/materials?id=42')
+
+  // Dispatching appendToQuickNote opens the Quick Note popover and inserts the snippet
+  await act(async () => {
+    appendToQuickNote('```mindmap\nroot((梯度下降))\n```', '梯度下降导图')
+  })
+  await settle()
+  const popover = host.querySelector('[role="dialog"][aria-label="随手笔记"]')!
+  expect(popover).not.toBeNull()
+  const bodyArea = popover.querySelector<HTMLTextAreaElement>('textarea[aria-label="随手笔记内容"]')!
+  expect(bodyArea.value).toContain('```mindmap')
+
+  // Simulate pasting an image file into the Markdown editor
+  const imgFile = new File(['png-bytes'], 'diagram.png', { type: 'image/png' })
+  await act(async () => {
+    const pasteEvent = new Event('paste', { bubbles: true, cancelable: true }) as ClipboardEvent
+    Object.defineProperty(pasteEvent, 'clipboardData', { value: { files: [imgFile] } })
+    bodyArea.dispatchEvent(pasteEvent)
+  })
+  await settle()
+  expect(mocks.uploadImage).toHaveBeenCalledWith(imgFile)
+  expect(bodyArea.value).toContain('![diagram.png](/api/images/demo.png?token=1)')
+
+  // Save to Notes automatically includes material_id: 42 from route context
+  const saveNoteBtn = [...popover.querySelectorAll<HTMLButtonElement>('button')].find(b =>
+    b.textContent?.includes('保存到笔记'),
+  )!
+  await act(async () => { saveNoteBtn.click() })
+  await settle()
+  expect(mocks.createNote).toHaveBeenCalledWith(expect.objectContaining({
+    title: '梯度下降导图',
+    material_id: 42,
+    tags: ['随手笔记'],
+  }))
 })
