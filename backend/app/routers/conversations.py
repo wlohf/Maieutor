@@ -817,3 +817,85 @@ async def delete_conversation(
         mapping.status = "deleted"
     await db.delete(conv)
     return {"ok": True}
+
+
+@router.get("/{conversation_id}/settlement")
+async def get_conversation_settlement_endpoint(
+    conversation_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """获取当前会话已无损沉淀的卡片/错题与未结算消息数。"""
+    from app.services.session_settlement_service import get_conversation_settlement
+
+    res = await get_conversation_settlement(db, int(current_user.id), conversation_id)
+    if res.get("status") == "missing":
+        raise HTTPException(status_code=404, detail="对话不存在")
+    return res
+
+
+@router.post("/{conversation_id}/settle")
+async def settle_conversation_endpoint(
+    conversation_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """主动触发本节无损结算（读取原始消息终态，防误判、去重、支持撤回与章节状态刷新）。"""
+    from app.services.session_settlement_service import settle_conversation_session
+    from app.utils.ai_errors import classify_ai_failure
+
+    try:
+        res = await settle_conversation_session(
+            db,
+            int(current_user.id),
+            conversation_id,
+            trigger="manual",
+        )
+    except Exception as exc:
+        failure = classify_ai_failure(exc)
+        logger.warning("Manual session settlement failed conv=%s code=%s", conversation_id, failure.code)
+        raise HTTPException(status_code=503, detail="AI 服务暂时不可用，请检查模型配置后重试") from None
+    if res.get("status") == "missing":
+        raise HTTPException(status_code=404, detail="对话不存在")
+    return res
+
+
+@router.get("/{conversation_id}/chapter-handoff")
+async def get_chapter_handoff_endpoint(
+    conversation_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """获取当前章节对话的跨窗口续接交接卡与长对话切窗提示。"""
+    from app.services.chapter_continuation_service import get_conversation_chapter_handoff
+
+    res = await get_conversation_chapter_handoff(
+        db,
+        user_id=int(current_user.id),
+        conversation_id=conversation_id,
+    )
+    if res.get("status") == "missing":
+        raise HTTPException(status_code=404, detail="对话不存在")
+    return res
+
+
+@router.post("/{conversation_id}/continue-chapter")
+async def continue_chapter_endpoint(
+    conversation_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """为同一章节开启清爽新对话窗口，自动结算并继承三层零失真上下文。"""
+    from app.services.chapter_continuation_service import continue_chapter_in_new_window
+
+    res = await continue_chapter_in_new_window(
+        db,
+        user_id=int(current_user.id),
+        conversation_id=conversation_id,
+        settle_first=True,
+    )
+    if res.get("status") == "missing":
+        raise HTTPException(status_code=404, detail="对话不存在")
+    if res.get("status") == "no_chapter":
+        raise HTTPException(status_code=400, detail="当前对话未绑定章节，无法开启章节续学窗口")
+    return res

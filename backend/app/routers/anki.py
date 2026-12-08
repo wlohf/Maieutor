@@ -68,6 +68,10 @@ class AnkiCSVImportRequest(BaseModel):
     csv_text: str = Field(..., min_length=1)
 
 
+class AnkiCardRetractRequest(BaseModel):
+    reason: Optional[str] = Field(default=None, max_length=240)
+
+
 def _to_item(card: AnkiCard) -> dict:
     return {
         "id": card.id,
@@ -76,6 +80,12 @@ def _to_item(card: AnkiCard) -> dict:
         "source": card.source,
         "tags": card.tags,
         "note": card.note,
+        "chapter_id": card.chapter_id,
+        "concept_id": card.concept_id,
+        "source_conversation_id": card.source_conversation_id,
+        "evidence_message_ids": list(card.evidence_message_ids or []),
+        "distill_tier": card.distill_tier,
+        "retracted_at": to_utc_iso(card.retracted_at) if card.retracted_at else None,
         "due_at": to_utc_iso(card.due_at) if card.due_at else None,
         "interval_days": card.interval_days,
         "ease_factor": card.ease_factor,
@@ -105,7 +115,10 @@ async def list_cards(
     current_user: User = Depends(get_current_user),
     after_id: Optional[int] = Query(None, ge=0),
 ):
-    query = select(AnkiCard).where(AnkiCard.user_id == current_user.id)
+    query = select(AnkiCard).where(
+        AnkiCard.user_id == current_user.id,
+        AnkiCard.retracted_at.is_(None),
+    )
     if scope == "due":
         query = query.where(AnkiCard.due_at <= utc_now_db())
 
@@ -218,6 +231,29 @@ async def delete_card(
     item = {"ok": True}
     await complete_idempotent_operation(db, operation, item)
     return item
+
+
+@router.post("/cards/{card_id}/retract")
+async def retract_card(
+    card_id: int,
+    body: Optional[AnkiCardRetractRequest] = None,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """将误判卡片移出复习队列，并保留撤回记录防止后续重复沉淀。"""
+    card = await db.scalar(
+        select(AnkiCard).where(AnkiCard.id == card_id, AnkiCard.user_id == current_user.id)
+    )
+    if card is None:
+        raise HTTPException(status_code=404, detail="卡片不存在")
+    if card.retracted_at is None:
+        card.retracted_at = utc_now_db()
+        reason = (body.reason.strip() if body and body.reason else "")
+        suffix = f"[用户标记误判并移出: {reason}]" if reason else "[用户标记误判并移出]"
+        card.note = f"{card.note}\n{suffix}".strip() if card.note else suffix
+        await flush_sync_mutation(db)
+        await db.refresh(card)
+    return {"ok": True, "card": _to_item(card)}
 
 
 @router.post("/cards/{card_id}/review")
@@ -374,6 +410,7 @@ async def get_anki_queue(
         select(AnkiCard)
         .where(
             AnkiCard.user_id == current_user.id,
+            AnkiCard.retracted_at.is_(None),
             AnkiCard.due_at <= now,
             AnkiCard.last_quality.is_not(None),
         )
@@ -386,6 +423,7 @@ async def get_anki_queue(
         select(AnkiCard)
         .where(
             AnkiCard.user_id == current_user.id,
+            AnkiCard.retracted_at.is_(None),
             AnkiCard.last_quality.is_(None),
         )
         .order_by(AnkiCard.created_at.asc(), AnkiCard.id.asc())
@@ -406,7 +444,7 @@ async def export_cards_csv(
 ):
     result = await db.execute(
         select(AnkiCard)
-        .where(AnkiCard.user_id == current_user.id)
+        .where(AnkiCard.user_id == current_user.id, AnkiCard.retracted_at.is_(None))
         .order_by(AnkiCard.created_at.asc(), AnkiCard.id.asc())
     )
     cards = list(result.scalars().all())

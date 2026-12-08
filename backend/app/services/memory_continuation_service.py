@@ -132,7 +132,7 @@ async def build_continuation_card(db, user_id, request):
         ReviewSchedule.user_id == user_id, ReviewSchedule.status == "pending",
         ReviewSchedule.is_archived.is_(False), ReviewSchedule.scheduled_date < end))
     cards = await db.scalar(select(func.count()).select_from(AnkiCard).where(
-        AnkiCard.user_id == user_id, AnkiCard.due_at < end))
+        AnkiCard.user_id == user_id, AnkiCard.retracted_at.is_(None), AnkiCard.due_at < end))
     review_text = f"今天待复习（含积压）：{due or 0} 项"
     if cards:
         review_text += f"；记忆卡 {cards} 张"

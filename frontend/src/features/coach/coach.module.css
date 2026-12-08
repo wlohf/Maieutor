@@ -2298,3 +2298,12 @@ button.srcChip:hover {
   color: var(--mx-text-3);
   font-size: 12px;
 }
+
+/* Phase 3: Provenance jump-to-message highlight */
+.turnUser[data-highlighted='true'],
+.turnCoach[data-highlighted='true'] {
+  border-radius: 14px;
+  box-shadow: 0 0 0 2px var(--mx-ink-line);
+  background: color-mix(in srgb, var(--mx-ink-line) 12%, var(--mx-surface));
+  transition: box-shadow 0.25s ease, background-color 0.25s ease;
+}

@@ -8,7 +8,7 @@ import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { BookOpen, Brain, Compass, Lightbulb, MessagesSquare, X } from 'lucide-react'
 import { BrandMark, Button, Dialog, Field, Input, Skeleton, Textarea, toast, useSoftReveal } from '../../ui'
 import { parseConversationRouteId, getConversationPath } from '../../services/conversationRoute'
-import { listProjects, type ChatProject } from '../../services/conversationApi'
+import { listConversations, listProjects, type ChatProject } from '../../services/conversationApi'
 import { saveChapterMindmap } from '../../services/materialApi'
 import { getLearningFocus, type LearningFocusHook } from '../../services/coachApi'
 import { createNote, suggestNoteMetadata } from '../../services/noteApi'
@@ -33,6 +33,8 @@ import { useCompanion } from '../companion/companionStore'
 import { displayTitle } from '../materials/materialModel'
 import { WriteDraftDialog } from './WriteDraftDialog'
 import { ChapterFocusBanner, ChapterFocusHero } from './ChapterFocusHero'
+import { ChapterContinuationBanner } from './ChapterContinuationBanner'
+import { SessionSettlementBar } from './SessionSettlementBar'
 import { useChatController } from './useChatController'
 import { getStoredChatModelSelection, readStoredChatWebSearch, readStoredReasoningEffort } from './chatModelOptions'
 import s from './coach.module.css'
@@ -167,6 +169,8 @@ export function CoachPage() {
 
   const [activeProbe, setActiveProbe] = useState<EphemeralOpeningProbe | null>(null)
   const [pendingChapterFocus, setPendingChapterFocus] = useState<{ materialId: number; chapterId: number } | null>(null)
+  const [highlightedMsgId, setHighlightedMsgId] = useState<number | null>(null)
+  const highlightTimerRef = useRef<number | null>(null)
   const [draftHasText, setDraftHasText] = useState(false)
   const muteKey = `mx_coach_hooks_muted:${user?.id ?? 0}:${localDay()}`
   const [hooksMuted, setHooksMuted] = useState(() => {
@@ -260,21 +264,70 @@ export function CoachPage() {
     window.addEventListener('mouseup', onUp)
   }
 
-  // Chapter-focused entry (/coach?material_id=X&chapter_id=Y) shows the dual-entry hero.
+  // Chapter-focused entry (/coach?material_id=X&chapter_id=Y):
+  // Phase 3 T3.2: default back to the chapter's latest active conversation when one exists
+  // (unless ?fresh=1 is explicitly requested); otherwise show the dual-entry hero.
   useEffect(() => {
     const rawMat = Number(searchParams.get('material_id'))
     const rawChap = Number(searchParams.get('chapter_id'))
+    const wantFresh = searchParams.get('fresh') === '1'
     if (routeId !== null || !Number.isSafeInteger(rawMat) || rawMat <= 0 || !Number.isSafeInteger(rawChap) || rawChap <= 0) return
-    setPendingChapterFocus({ materialId: rawMat, chapterId: rawChap })
+    let cancelled = false
     setProjectId(null)
     setActiveProbe(null)
     setSearchParams(prev => {
       const next = new URLSearchParams(prev)
       next.delete('material_id')
       next.delete('chapter_id')
+      next.delete('fresh')
       return next
     }, { replace: true })
-  }, [routeId, searchParams, setSearchParams])
+    if (wantFresh) {
+      setPendingChapterFocus({ materialId: rawMat, chapterId: rawChap })
+      return
+    }
+    void listConversations({ chapter_id: rawChap, archived: false, limit: 1 })
+      .then(rows => {
+        if (cancelled) return
+        if (rows.length > 0) {
+          navigate(getConversationPath(rows[0].id), { replace: true })
+        } else {
+          setPendingChapterFocus({ materialId: rawMat, chapterId: rawChap })
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setPendingChapterFocus({ materialId: rawMat, chapterId: rawChap })
+      })
+    return () => { cancelled = true }
+  }, [navigate, routeId, searchParams, setSearchParams])
+
+  const jumpToMessage = useCallback((messageId: number) => {
+    if (!Number.isFinite(messageId) || messageId <= 0) return
+    setHighlightedMsgId(messageId)
+    if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current)
+    highlightTimerRef.current = window.setTimeout(() => setHighlightedMsgId(null), 2600)
+    window.requestAnimationFrame(() => {
+      const el = streamRef.current?.querySelector<HTMLElement>(`[data-message-id="${messageId}"]`)
+      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    })
+  }, [])
+
+  useEffect(() => () => {
+    if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current)
+  }, [])
+
+  // Cross-page provenance jump: /c/{id}?highlight_msg={msgId}
+  useEffect(() => {
+    const rawHighlight = Number(searchParams.get('highlight_msg'))
+    if (!Number.isSafeInteger(rawHighlight) || rawHighlight <= 0) return
+    if (chat.loadingConversation || chat.messages.length === 0) return
+    jumpToMessage(rawHighlight)
+    setSearchParams(prev => {
+      const next = new URLSearchParams(prev)
+      next.delete('highlight_msg')
+      return next
+    }, { replace: true })
+  }, [chat.loadingConversation, chat.messages.length, jumpToMessage, searchParams, setSearchParams])
 
   // Clear pending chapter focus once navigating into a concrete conversation.
   useEffect(() => {
@@ -725,11 +778,19 @@ export function CoachPage() {
                   studyMode={activeBinding.studyMode}
                 />
               )}
+              {routeId !== null && activeBinding?.chapterId && (
+                <ChapterContinuationBanner
+                  conversationId={routeId}
+                  chapterId={activeBinding.chapterId}
+                  messageCount={chat.messages.length}
+                />
+              )}
               {chat.messages.map((m, i) =>
                 m.role === 'user' ? (
                   <UserTurn
-                    key={i}
+                    key={m.id ?? i}
                     message={m}
+                    highlighted={highlightedMsgId !== null && m.id === highlightedMsgId}
                     disabled={chat.busy}
                     onEdit={next => void chat.editAndResend(i, next, {
                       excludeStudySession: detached,
@@ -739,6 +800,8 @@ export function CoachPage() {
                 ) : (
                   <CoachTurn
                     key={m.id ?? i}
+                    messageId={m.id}
+                    highlighted={highlightedMsgId !== null && m.id === highlightedMsgId}
                     turnIndex={i}
                     questionSets={user && m.id ? {
                       userId: user.id, messageId: m.id, blocks: m.ui_blocks,
@@ -806,6 +869,14 @@ export function CoachPage() {
               {chat.busy && <CoachTurn content={chat.streaming} streaming context={chat.turn}
                 runId={chat.turn.execution?.runId} conversationId={routeId}
                 drafts={chat.turn.drafts} />}
+              {routeId !== null && chat.messages.length >= 2 && !chat.busy && (
+                <SessionSettlementBar
+                  conversationId={routeId}
+                  messageCount={chat.messages.length}
+                  disabled={chat.busy}
+                  onJumpToMessage={jumpToMessage}
+                />
+              )}
               <SelectionPopover
                 target={selectionTarget}
                 onComment={(_term, excerpt) => appendReplyQuote(excerpt)}

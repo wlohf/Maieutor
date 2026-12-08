@@ -8,10 +8,23 @@ import { dayDiff, localDay } from '../../lib/dates'
  */
 
 export type StudyCard = Omit<AnkiCardItem, 'id'> & { id: number | string }
-export type LocalStudyCard = StudyCard & { id: string; syncStatus: LocalAnkiCard['_syncStatus']; pendingReview: boolean; syncError?: string | null }
+export type LocalStudyCard = StudyCard & {
+  id: string
+  serverId?: number | null
+  syncStatus: LocalAnkiCard['_syncStatus']
+  pendingReview: boolean
+  syncError?: string | null
+}
 
 export function localStudyCard(card: LocalAnkiCard, pendingReviews: Set<string>): LocalStudyCard {
-  return { ...card, id: card._localId, syncStatus: card._syncStatus, pendingReview: pendingReviews.has(card._localId), syncError: card._syncError }
+  return {
+    ...card,
+    id: card._localId,
+    serverId: card._serverId,
+    syncStatus: card._syncStatus,
+    pendingReview: pendingReviews.has(card._localId),
+    syncError: card._syncError,
+  }
 }
 
 export function offlineSessionQueue(cards: LocalStudyCard[], now = Date.now()): LocalStudyCard[] {

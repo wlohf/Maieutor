@@ -117,6 +117,9 @@ def _to_item(wq: WrongQuestion, locale: str = 'zh-CN') -> dict:
         "next_review_at": to_utc_iso(wq.next_review_at) if wq.next_review_at else None,
         "last_wrong_at": to_utc_iso(wq.last_wrong_at) if wq.last_wrong_at else None,
         "created_at": to_utc_iso(wq.created_at) if wq.created_at else None,
+        "source_conversation_id": wq.source_conversation_id,
+        "evidence_message_ids": list(wq.evidence_message_ids or []),
+        "retracted_at": to_utc_iso(wq.retracted_at) if wq.retracted_at else None,
         "sync_version": wq.sync_version,
     }
 
@@ -186,7 +189,10 @@ async def list_wrong_questions(
     after_id: Optional[int] = Query(None, ge=0),
 ):
     # 在 SQL 层直接过滤，避免加载全部数据到内存
-    query = _with_question_and_chapter(select(WrongQuestion)).where(WrongQuestion.user_id == current_user.id)
+    query = _with_question_and_chapter(select(WrongQuestion)).where(
+        WrongQuestion.user_id == current_user.id,
+        WrongQuestion.retracted_at.is_(None),
+    )
     if mastery_status:
         query = query.where(WrongQuestion.mastery_status == mastery_status)
     if due_only:
@@ -541,3 +547,41 @@ async def delete_wrong_question(
     response = {"ok": True}
     await complete_idempotent_operation(db, operation, response)
     return response
+
+
+class WrongQuestionRetractRequest(BaseModel):
+    reason: Optional[str] = Field(default=None, max_length=240)
+
+
+@router.post("/{wrong_question_id}/retract")
+async def retract_wrong_question(
+    wrong_question_id: int,
+    body: Optional[WrongQuestionRetractRequest] = None,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """将误判错题移出错题本与复习队列，并保留撤回标记防止后续重复沉淀。"""
+    item = await _get_wrong_question_for_response(db, wrong_question_id, int(current_user.id))
+    if not item:
+        raise HTTPException(status_code=404, detail="错题不存在")
+    if item.retracted_at is None:
+        item.retracted_at = utc_now_db()
+        schedules = list(
+            (
+                await db.scalars(
+                    select(ReviewSchedule).where(
+                        ReviewSchedule.user_id == current_user.id,
+                        ReviewSchedule.item_type == "question",
+                        ReviewSchedule.item_id == item.id,
+                        ReviewSchedule.is_archived.is_(False),
+                    )
+                )
+            ).all()
+        )
+        for sched in schedules:
+            sched.is_archived = True
+            sched.status = "skipped"
+        await flush_sync_mutation(db)
+        await db.refresh(item)
+    locale = await user_locale(db, int(current_user.id))
+    return {"ok": True, "wrong_question": _to_item(item, locale)}

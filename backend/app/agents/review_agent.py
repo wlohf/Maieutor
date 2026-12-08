@@ -20,7 +20,11 @@ class ReviewAgent(BaseAgent):
         db = ctx.db
         anki_result = await db.execute(
             select(AnkiCard)
-            .where(AnkiCard.user_id == ctx.user_id, AnkiCard.due_at <= now)
+            .where(
+                AnkiCard.user_id == ctx.user_id,
+                AnkiCard.retracted_at.is_(None),
+                AnkiCard.due_at <= now,
+            )
             .order_by(AnkiCard.due_at.asc(), AnkiCard.id.asc())
             .limit(20)
         )
@@ -29,6 +33,7 @@ class ReviewAgent(BaseAgent):
             select(WrongQuestion)
             .where(
                 WrongQuestion.user_id == ctx.user_id,
+                WrongQuestion.retracted_at.is_(None),
                 WrongQuestion.next_review_at.is_not(None),
                 WrongQuestion.next_review_at <= now,
             )

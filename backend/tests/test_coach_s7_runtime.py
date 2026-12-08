@@ -125,9 +125,9 @@ async def test_idle_digest_only_targets_completed_idle_conversations(tmp_path):
         recent = ChatConversation(user_id=owner.id, title='刚聊完')
         db.add_all([idle, active, recent])
         await db.flush()
-        idle.updated_at = now - timedelta(minutes=11)
-        active.updated_at = now - timedelta(minutes=12)
-        recent.updated_at = now - timedelta(minutes=2)
+        idle.updated_at = now - timedelta(minutes=31)
+        active.updated_at = now - timedelta(minutes=32)
+        recent.updated_at = now - timedelta(minutes=15)
         db.add_all([
             ChatMessage(conversation_id=idle.id, role='user', content='问', status='completed'),
             ChatMessage(conversation_id=idle.id, role='assistant', content='答', status='completed'),

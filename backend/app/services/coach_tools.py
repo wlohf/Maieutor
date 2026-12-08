@@ -177,7 +177,10 @@ async def execute_coach_read_tool(user_id: int, name: str, args: dict[str, Any],
             from app.models.question import Question, WrongQuestion
             query = select(WrongQuestion, Question).join(
                 Question, Question.id == WrongQuestion.question_id).where(
-                WrongQuestion.user_id == user_id, Question.user_id == user_id)
+                WrongQuestion.user_id == user_id,
+                Question.user_id == user_id,
+                WrongQuestion.retracted_at.is_(None),
+            )
             if args.get('mastery_status'):
                 query = query.where(WrongQuestion.mastery_status == args['mastery_status'])
             since = _parse_since(args.get('since'))

@@ -10,7 +10,15 @@ export const wrongQuestionsSyncAdapter = createCrudAdapter({
   updateBody: payload => pick(payload, ['mastery_status', 'next_review_at', 'increment_review_count', 'recall_difficulty']),
   list: fetch => fetchAllPages<ServerEntity>('/api/wrong-questions', fetch),
   mapServer: server => ({
-    ...pick(server, [...editable, 'chapter_title', 'wrong_count', 'review_count']),
+    ...pick(server, [
+      ...editable,
+      'chapter_title',
+      'wrong_count',
+      'review_count',
+      'source_conversation_id',
+      'evidence_message_ids',
+      'retracted_at',
+    ]),
     next_review_at: utcTimestamp(server.next_review_at), last_wrong_at: utcTimestamp(server.last_wrong_at),
     created_at: utcTimestamp(server.created_at),
   }),

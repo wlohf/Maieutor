@@ -161,10 +161,19 @@ async def search_conversations(db: AsyncSession, user_id: int, query: str,
 async def read_conversation(db: AsyncSession, user_id: int, conversation_id: int,
                             *, current_id: int | None, around_message_id: int | None = None,
                             max_messages: int = 10) -> dict:
-    owner = await db.scalar(select(ChatConversation.id).where(
+    target_conv = await db.scalar(select(ChatConversation).where(
         ChatConversation.id == conversation_id, ChatConversation.user_id == user_id))
-    if owner is None or (not await cross_conversation_enabled(db, user_id) and conversation_id != current_id):
+    if target_conv is None:
         return {'error': 'not_found_or_not_permitted'}
+    if conversation_id != current_id and not await cross_conversation_enabled(db, user_id):
+        # Allow reading sibling windows that belong to the exact same chapter for T3.2 continuation.
+        same_chapter = False
+        if current_id and target_conv.chapter_id:
+            current_chapter_id = await db.scalar(select(ChatConversation.chapter_id).where(
+                ChatConversation.id == current_id, ChatConversation.user_id == user_id))
+            same_chapter = (current_chapter_id is not None and int(current_chapter_id) == int(target_conv.chapter_id))
+        if not same_chapter:
+            return {'error': 'not_found_or_not_permitted'}
     predicates = (ChatMessage.conversation_id == conversation_id,
         ChatMessage.status.in_(('completed', 'interrupted')),
         ChatMessage.role.in_(('user', 'assistant')),

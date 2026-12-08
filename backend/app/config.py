@@ -33,6 +33,7 @@ class Settings(BaseSettings):
 
     # MCP is an optional adapter in this API, not a separate server.
     COACH_IDLE_DIGEST_ENABLED: bool = True
+    COACH_IDLE_DIGEST_MINUTES: int = Field(default=30, ge=1, le=240)
     COACH_IDLE_DIGEST_POLL_SECONDS: int = Field(default=60, ge=30, le=3600)
     COACH_IDLE_DIGEST_MAX_ATTEMPTS: int = 3
     MCP_ENABLED: bool = False

@@ -21,6 +21,9 @@ export interface WrongQuestionItem {
   next_review_at?: string | null
   last_wrong_at?: string | null
   created_at?: string | null
+  source_conversation_id?: number | null
+  evidence_message_ids?: number[]
+  retracted_at?: string | null
 }
 
 export async function listWrongQuestions(params?: {
@@ -94,4 +97,15 @@ export async function deleteWrongQuestion(id: number): Promise<boolean> {
   } catch {
     return false
   }
+}
+
+export async function retractWrongQuestion(
+  id: number,
+  reason?: string,
+): Promise<{ ok: boolean; wrong_question: WrongQuestionItem }> {
+  return await apiFetch<{ ok: boolean; wrong_question: WrongQuestionItem }>(`/api/wrong-questions/${id}/retract`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(reason ? { reason } : {}),
+  })
 }

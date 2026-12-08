@@ -1,5 +1,5 @@
 """Anki 风格记忆卡模型"""
-from sqlalchemy import Column, Float, Integer, String, Text, DateTime, ForeignKey, text
+from sqlalchemy import Column, Float, Integer, JSON, String, Text, DateTime, ForeignKey, text
 from sqlalchemy.sql import func
 
 from app.database import Base
@@ -16,6 +16,16 @@ class AnkiCard(Base):
     source = Column(String(20), default="manual", index=True, comment="来源: manual | ai")
     tags = Column(String(255), nullable=True, comment="逗号分隔标签")
     note = Column(Text, nullable=True, comment="备注")
+
+    # 阶段三：章节与原文溯源、分层提炼与误判撤回字段
+    chapter_id = Column(Integer, ForeignKey("chapters.id", ondelete="SET NULL"), nullable=True, index=True, comment="关联章节")
+    concept_id = Column(Integer, ForeignKey("concepts.id", ondelete="SET NULL"), nullable=True, index=True, comment="关联概念")
+    source_conversation_id = Column(
+        Integer, ForeignKey("chat_conversations.id", ondelete="SET NULL"), nullable=True, index=True, comment="来源对话"
+    )
+    evidence_message_ids = Column(JSON, nullable=True, comment="溯源原始消息ID列表")
+    distill_tier = Column(String(20), nullable=True, comment="提炼层级: explicit_self_report | verified_gap")
+    retracted_at = Column(DateTime, nullable=True, comment="误判撤回时间（非空则移出复习队列且不再重复沉淀）")
 
     # 调度字段（legacy SM-2 字段保留一个版本周期，见决策 D1）
     due_at = Column(DateTime, index=True, nullable=False, server_default=func.now(), comment="下次到期时间")

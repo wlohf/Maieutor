@@ -171,7 +171,14 @@ async def _apply_memory_candidate(db: AsyncSession, *, user_id: int, conversatio
     # quietly adapts; only conflicts, sensitive facts, or inferred major direction
     # changes ask the user to confirm.
     is_major_direction = candidate.category == 'goal' and not explicitly_stated
-    auto = explicitly_stated and not sensitive and not conflicted and not is_major_direction
+    is_single_slip_weakness = candidate.category == 'weakness' and not explicitly_stated
+    auto = (
+        explicitly_stated
+        and not sensitive
+        and not conflicted
+        and not is_major_direction
+        and not is_single_slip_weakness
+    )
     duplicate = next((item for item in others
                       if item.status == 'staged' and item.memory_value.strip() == value), None)
     if duplicate:
@@ -280,6 +287,10 @@ async def run_conversation_digest(db: AsyncSession, user_id: int,
                 'key,value,category(preference|goal|weakness|style),'
                 'kind(stated|inferred|plan),importance(low|high),sensitive(boolean),'
                 'evidence_message_ids(仅user消息ID),evidence_text(必须逐字摘录自user消息)。'
+                '【终态覆写与防误判】务必通读整段新增消息终态：若前文 AI 误判用户答错、后文用户澄清且 AI 认可，'
+                '严禁将该点写入 misconceptions、confusions 或 memory_candidates。'
+                '【禁止单次失误写长期弱项】严禁把单次做题偶然失误或首次概念混淆写成 category="weakness" 的长期记忆'
+                '（仅在用户明确自述长期薄弱项且 kind="stated" 时才允许 weakness 候选；临时错点由错题本与跨日复测追踪）。'
                 '不明确的事实不要标记stated；健康、家庭、财务、身份等必须 sensitive=true。'
                 '候选最多5条；优先保留不重复的事实。'
             )

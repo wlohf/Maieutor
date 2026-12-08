@@ -172,10 +172,12 @@ export const UserTurn = memo(function UserTurn({
   message,
   onEdit,
   disabled,
+  highlighted,
 }: {
   message: ChatMessage
   onEdit?: (next: string) => void
   disabled?: boolean
+  highlighted?: boolean
 }) {
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(message.content)
@@ -217,7 +219,11 @@ export const UserTurn = memo(function UserTurn({
     )
   }
   return (
-    <div className={s.turnUser}>
+    <div
+      className={s.turnUser}
+      data-message-id={message.id ?? undefined}
+      data-highlighted={highlighted ? 'true' : undefined}
+    >
       <div className={s.userCard}>
         {message.image_data && message.image_data.length > 0 && (
           <div className={s.userImages}>
@@ -268,6 +274,8 @@ export const CoachTurn = memo(function CoachTurn({
   status,
   runId,
   conversationId,
+  messageId,
+  highlighted,
   turnIndex,
   last,
   context,
@@ -297,6 +305,8 @@ export const CoachTurn = memo(function CoachTurn({
   failureModel?: string
   runId?: string
   conversationId?: number | null
+  messageId?: number | null
+  highlighted?: boolean
   turnIndex?: number
   last?: boolean
   context?: TurnContext
@@ -397,7 +407,12 @@ export const CoachTurn = memo(function CoachTurn({
     [onOpenMaterial],
   )
   return (
-    <div className={s.turnCoach} data-last={last || undefined}>
+    <div
+      className={s.turnCoach}
+      data-last={last || undefined}
+      data-message-id={messageId ?? undefined}
+      data-highlighted={highlighted ? 'true' : undefined}
+    >
       <span className={s.seal} aria-hidden>
         <BrandMark size={15} />
       </span>

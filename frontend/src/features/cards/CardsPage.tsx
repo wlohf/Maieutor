@@ -1,11 +1,14 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowUpDown, Check, Layers, MessageCircleQuestion, MessageSquareText, MoreHorizontal, Pencil, Play, Plus, Search, Sparkles, Trash2, X } from 'lucide-react'
+import { ArrowUpDown, Check, CornerUpLeft, Layers, MessageCircleQuestion, MessageSquareText, MoreHorizontal, Pencil, Play, Plus, Search, Sparkles, Trash2, X } from 'lucide-react'
 import { Badge, Button, Chip, Confirm, Empty, IconButton, Input, Menu, Notice, Segmented, Skeleton, toast } from '../../ui'
 import { useOfflineAnki } from '../../hooks/useOfflineAnki'
 import { useSyncStatus } from '../../sync/useSyncStatus'
 import { syncEngine } from '../../sync/SyncEngine'
+import { db as studyDb } from '../../db/studyDb'
+import { retractAnkiCard } from '../../services/ankiApi'
+import { getConversationPath } from '../../services/conversationRoute'
 import { getApiErrorMessage } from '../../services/apiClient'
 import { convertSideThreadToAnki, listSideThreads, patchSideThread, type SideThreadItem } from '../../services/sideThreadsApi'
 import { usePageChrome } from '../../app/shell/shellStore'
@@ -346,6 +349,38 @@ export function CardsPage() {
                         {c.syncError && <span>{c.syncError}</span>}
                       </span>
                       <span className={s.rowActions}>
+                        {c.source_conversation_id && (
+                          <IconButton
+                            label="溯源原对话"
+                            size="sm"
+                            onClick={() => {
+                              const firstMsg = c.evidence_message_ids?.[0]
+                              navigate(
+                                `${getConversationPath(c.source_conversation_id!)}${firstMsg ? `?highlight_msg=${firstMsg}` : ''}`,
+                              )
+                            }}
+                          >
+                            <CornerUpLeft />
+                          </IconButton>
+                        )}
+                        {c.serverId && (c.source === 'ai' || c.source_conversation_id) && (
+                          <IconButton
+                            label="标为误判并移出"
+                            size="sm"
+                            onClick={async () => {
+                              try {
+                                await retractAnkiCard(c.serverId!, '卡片页手动标为误判')
+                                await studyDb.ankiCards.delete(c.id)
+                                void syncEngine.syncAll()
+                                toast.success('已标记为误判并移出复习队列，后续不再重复沉淀')
+                              } catch (error) {
+                                toast.error(getApiErrorMessage(error, '移出失败，请稍后重试'))
+                              }
+                            }}
+                          >
+                            <X />
+                          </IconButton>
+                        )}
                         <IconButton label="编辑" disabled={c.pendingReview || c.syncStatus === 'conflicted'} size="sm" onClick={() => setEditing({ card: c })}>
                           <Pencil />
                         </IconButton>

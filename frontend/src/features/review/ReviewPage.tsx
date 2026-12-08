@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeft, BookOpen, BookOpenCheck, Check, CircleX, Eye, Lightbulb, RotateCcw, Trash2 } from 'lucide-react'
+import { ArrowLeft, BookOpen, BookOpenCheck, Check, CircleX, CornerUpLeft, Eye, Lightbulb, RotateCcw, Trash2, X } from 'lucide-react'
 import {
   Badge,
   Button,
@@ -28,7 +28,8 @@ import {
   type ReviewResult,
   type ReviewTaskItem,
 } from '../../services/reviewApi'
-import { listWrongQuestions, type WrongQuestionItem } from '../../services/wrongQuestionApi'
+import { listWrongQuestions, retractWrongQuestion, type WrongQuestionItem } from '../../services/wrongQuestionApi'
+import { getConversationPath } from '../../services/conversationRoute'
 import { usePageChrome } from '../../app/shell/shellStore'
 import { qk } from '../../app/queryClient'
 import { parseServerTime, shortDate } from '../../lib/dates'
@@ -278,6 +279,7 @@ function ReviewSession({
   coachAttemptId: string | null
   onExit: () => void
 }) {
+  const qc = useQueryClient()
   const [index, setIndex] = useState(0)
   const [results, setResults] = useState<SessionResult[]>([])
   const current = queue[index]
@@ -340,6 +342,11 @@ function ReviewSession({
           wrong={wrongById.get(current.item_id)}
           coachAttemptId={coachAttemptId}
           onGraded={advance}
+          onRetracted={() => {
+            void qc.invalidateQueries({ queryKey: ['review'] })
+            void qc.invalidateQueries({ queryKey: qk.wrongQuestions })
+            setIndex(i => i + 1)
+          }}
         />
       )}
     </div>
@@ -351,15 +358,19 @@ function QuestionReview({
   wrong,
   coachAttemptId,
   onGraded,
+  onRetracted,
 }: {
   task: ReviewTaskItem
   wrong?: WrongQuestionItem
   coachAttemptId: string | null
   onGraded: (q: number, saved?: ReviewTaskItem | null) => void
+  onRetracted?: () => void
 }) {
+  const navigate = useNavigate()
   const [attempt, setAttempt] = useState('')
   const [revealed, setRevealed] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [retracting, setRetracting] = useState(false)
   const [feedback, setFeedback] = useState<{quality: number; saved: ReviewTaskItem | null} | null>(null)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const grading = useRef(false)
@@ -413,6 +424,43 @@ function QuestionReview({
         </Badge>
         {task.chapter_title && <Badge>{task.chapter_title}</Badge>}
         <Badge tone={m.tone}>{m.label}</Badge>
+        {wrong?.source_conversation_id && (
+          <Button
+            size="sm"
+            variant="ghost"
+            icon={<CornerUpLeft />}
+            onClick={() => {
+              const firstMsg = wrong.evidence_message_ids?.[0]
+              navigate(
+                `${getConversationPath(wrong.source_conversation_id!)}${firstMsg ? `?highlight_msg=${firstMsg}` : ''}`,
+              )
+            }}
+          >
+            溯源原对话
+          </Button>
+        )}
+        {wrong && (
+          <Button
+            size="sm"
+            variant="ghost"
+            icon={<X />}
+            loading={retracting}
+            onClick={async () => {
+              setRetracting(true)
+              try {
+                await retractWrongQuestion(wrong.id, '复习页标记误判并移出')
+                toast.success('已标记为误判并移出复习队列，后续不再重复沉淀')
+                onRetracted?.()
+              } catch (e) {
+                toast.error(e instanceof Error ? e.message : '移出失败，请重试')
+              } finally {
+                setRetracting(false)
+              }
+            }}
+          >
+            标为误判并移出
+          </Button>
+        )}
         {task.wrong_count > 0 && <span className={s.cardTopEnd}>错过 {task.wrong_count} 次</span>}
       </div>
       <h2 className={s.question}>{task.content}</h2>

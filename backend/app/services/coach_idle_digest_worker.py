@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import and_, exists, func, or_, select, text
 from sqlalchemy.orm import aliased
 
+from app.config import settings
 from app.models.ai_issue import AIIssue
 from app.models.chat import ChatConversation, ChatMessage, ChatTurn
 from app.models.memory import ConversationSummary
@@ -61,7 +62,8 @@ def _eligible_jobs(now: datetime, *, idle: bool, retry_only: bool = False):
     ))
     initial = and_(pending, or_(AIIssue.id.is_(None), AIIssue.status == "resolved"))
     if idle:
-        initial = and_(initial, ChatConversation.updated_at <= now - timedelta(minutes=10))
+        idle_minutes = max(1, int(getattr(settings, "COACH_IDLE_DIGEST_MINUTES", 30)))
+        initial = and_(initial, ChatConversation.updated_at <= now - timedelta(minutes=idle_minutes))
         retry_due = and_(AIIssue.status == "retrying", AIIssue.next_retry_at <= now)
         allowed = retry_due if retry_only else or_(initial, retry_due)
     else:
@@ -193,7 +195,26 @@ async def run_digest_job(session_factory, user_id: int, conversation_id: int, *,
                 return "skipped"
             await resolve_issue(db, issue, now or utc_now_db())
             await db.commit()
-            return result["status"]
+        # Best-effort lossless session settlement in a separate session so digest
+        # resolution and tests without an AI provider stay isolated.
+        try:
+            from app.services.session_settlement_service import settle_conversation_session
+
+            async with session_factory() as settle_db:
+                await asyncio.wait_for(
+                    settle_conversation_session(settle_db, user_id, conversation_id, trigger="idle"),
+                    timeout=_TIMEOUT,
+                )
+                await settle_db.commit()
+        except asyncio.CancelledError:
+            raise
+        except Exception as settle_exc:
+            logger.debug(
+                "Idle session settlement skipped/failed conv=%s code=%s",
+                conversation_id,
+                classify_ai_failure(settle_exc).code,
+            )
+        return result["status"]
     except asyncio.CancelledError:
         # A restart recovers the durable reservation after its lease expires.
         raise
@@ -244,6 +265,84 @@ async def run_idle_digest_iteration(session_factory, *, now: datetime | None = N
     return result
 
 
+async def idle_settlement_candidates(db, *, now: datetime | None = None, limit: int = 8) -> list[tuple[int, int]]:
+    """Find idle conversations (default >= 30 min) with raw messages beyond settled_until_message_id."""
+    now = now or utc_now_db()
+    idle_minutes = max(1, int(getattr(settings, "COACH_IDLE_DIGEST_MINUTES", 30)))
+    settled_sub = select(ConversationSummary.settled_until_message_id).where(
+        ConversationSummary.conversation_id == ChatConversation.id,
+        ConversationSummary.user_id == ChatConversation.user_id,
+    ).scalar_subquery()
+    has_unsettled = exists(select(ChatMessage.id).where(
+        ChatMessage.conversation_id == ChatConversation.id,
+        ChatMessage.role.in_(("assistant", "user")),
+        ChatMessage.status.in_(("completed", "interrupted")),
+        func.trim(ChatMessage.content) != "",
+        ChatMessage.id > func.coalesce(settled_sub.correlate(ChatConversation), 0),
+    ))
+    streaming = exists(select(ChatMessage.id).where(
+        ChatMessage.conversation_id == ChatConversation.id,
+        active_streaming_message(now - timedelta(seconds=STALE_STREAM_SECONDS)),
+    ))
+    streaming = or_(streaming, exists(select(ChatTurn.id).where(
+        ChatTurn.conversation_id == ChatConversation.id,
+        ChatTurn.user_id == ChatConversation.user_id,
+        ChatTurn.status == "streaming",
+        ChatTurn.updated_at >= now - timedelta(seconds=STALE_STREAM_SECONDS),
+    )))
+    stmt = (
+        select(ChatConversation.id, ChatConversation.user_id)
+        .where(
+            ~streaming,
+            has_unsettled,
+            ChatConversation.updated_at <= now - timedelta(minutes=idle_minutes),
+        )
+        .order_by(ChatConversation.updated_at.asc(), ChatConversation.id.asc())
+        .limit(limit)
+    )
+    rows = (await db.execute(stmt)).all()
+    return [(int(cid), int(uid)) for cid, uid in rows]
+
+
+async def run_idle_settlement_iteration(
+    session_factory,
+    *,
+    now: datetime | None = None,
+    limit: int = 4,
+    provider: object = None,
+) -> dict[str, int]:
+    """Run 30-minute idle lossless settlement over conversations with unsettled raw messages."""
+    from app.services.session_settlement_service import settle_conversation_session
+
+    now = now or utc_now_db()
+    async with session_factory() as db:
+        candidates = await idle_settlement_candidates(db, now=now, limit=limit)
+    summary = {"attempted": 0, "settled": 0, "failed": 0}
+    for conversation_id, user_id in candidates:
+        summary["attempted"] += 1
+        try:
+            async with session_factory() as db:
+                res = await asyncio.wait_for(
+                    settle_conversation_session(
+                        db, user_id, conversation_id, trigger="idle", provider=provider
+                    ),
+                    timeout=_TIMEOUT,
+                )
+                await db.commit()
+                if res.get("status") == "settled":
+                    summary["settled"] += 1
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            summary["failed"] += 1
+            logger.debug(
+                "Idle settlement failed conv=%s code=%s",
+                conversation_id,
+                classify_ai_failure(exc).code,
+            )
+    return summary
+
+
 class CoachIdleDigestWorker:
     def __init__(self, session_factory, *, interval: float = 60.0, batch_size: int = 6,
                  retry_only: bool = False):
@@ -270,6 +369,10 @@ class CoachIdleDigestWorker:
                 await run_idle_digest_iteration(
                     self.session_factory, limit=self.batch_size, retry_only=self.retry_only,
                 )
+                if not self.retry_only:
+                    await run_idle_settlement_iteration(
+                        self.session_factory, limit=self.batch_size,
+                    )
             except asyncio.CancelledError:
                 raise
             except Exception as exc:

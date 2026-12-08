@@ -347,3 +347,118 @@ export async function renameBoundProjectFolders(
     body: JSON.stringify({ old_folder: oldFolder, new_folder: newFolder }),
   })
 }
+
+// ---- Phase 3: Lossless Session Settlement & Multi-Window Chapter Continuation ----
+
+export interface SettledCardItem {
+  id: number
+  front: string
+  back: string
+  tags?: string | null
+  note?: string | null
+  chapter_id?: number | null
+  concept_id?: number | null
+  source_conversation_id?: number | null
+  evidence_message_ids: number[]
+  distill_tier?: 'explicit_self_report' | 'verified_gap' | string | null
+  retracted_at?: string | null
+  created_at?: string | null
+}
+
+export interface SettledWrongQuestionItem {
+  id: number
+  question_id: number
+  content: string
+  answer?: string | null
+  explanation?: string | null
+  knowledge_point?: string | null
+  chapter_id?: number | null
+  source_conversation_id?: number | null
+  evidence_message_ids: number[]
+  retracted_at?: string | null
+  created_at?: string | null
+}
+
+export interface ConversationSettlement {
+  conversation_id: number
+  settled_until_message_id: number
+  unsettled_message_count: number
+  cards: SettledCardItem[]
+  wrong_questions: SettledWrongQuestionItem[]
+  retracted_count: number
+}
+
+export interface SessionSettleResult {
+  status: 'settled' | 'nothing_to_settle' | string
+  conversation_id: number
+  trigger?: string
+  scanned_messages: number
+  settled_until_message_id: number
+  created_cards: SettledCardItem[]
+  created_wrong_questions: SettledWrongQuestionItem[]
+  retracted_card_ids: number[]
+  retracted_wrong_question_ids: number[]
+  retract_reason?: string
+  summary_note?: string
+  chapter_state?: ChapterLearningState | null
+}
+
+export interface ChapterConfusionRef {
+  topic: string
+  conversation_id?: number | null
+  message_ids?: number[]
+}
+
+export interface ChapterLearningState {
+  id: number
+  chapter_id: number
+  mastered_points: string[]
+  current_stop_point: string
+  unresolved_confusions: ChapterConfusionRef[]
+  pending_checks: string[]
+  preferred_example_style: string
+  last_conversation_id?: number | null
+  last_conversation_title?: string | null
+  updated_at?: string | null
+}
+
+export interface ChapterHandoffInfo {
+  conversation_id: number
+  chapter_id?: number | null
+  material_id?: number | null
+  message_count: number
+  spans_prior_day: boolean
+  should_suggest_fresh_window: boolean
+  has_handoff: boolean
+  handoff?: ChapterLearningState | null
+  source_conversation_id?: number | null
+  source_conversation_title?: string | null
+  verbatim_tail_count: number
+}
+
+export interface ContinueChapterResult {
+  status: string
+  conversation: Conversation
+  handoff?: ChapterLearningState | null
+  settlement?: SessionSettleResult | null
+}
+
+export async function getConversationSettlement(id: number): Promise<ConversationSettlement> {
+  return await apiFetch<ConversationSettlement>(`${CONV_BASE}/${id}/settlement`)
+}
+
+export async function settleConversation(id: number): Promise<SessionSettleResult> {
+  return await apiFetch<SessionSettleResult>(`${CONV_BASE}/${id}/settle`, {
+    method: 'POST',
+  })
+}
+
+export async function getChapterHandoff(id: number): Promise<ChapterHandoffInfo> {
+  return await apiFetch<ChapterHandoffInfo>(`${CONV_BASE}/${id}/chapter-handoff`)
+}
+
+export async function continueChapterInNewWindow(id: number): Promise<ContinueChapterResult> {
+  return await apiFetch<ContinueChapterResult>(`${CONV_BASE}/${id}/continue-chapter`, {
+    method: 'POST',
+  })
+}

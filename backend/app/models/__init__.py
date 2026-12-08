@@ -16,7 +16,7 @@ from app.models.oauth import OAuthAuthorization, OAuthGrant, OAuthToken  # noqa:
 from app.models.personal_access_token import PersonalAccessToken  # noqa: F401
 from app.models.notification import UserNotification  # noqa: F401
 from app.models.ai_issue import AIIssue  # noqa: F401
-from app.models.material import Material, Chapter  # noqa: F401
+from app.models.material import Material, Chapter, ChapterLearningState  # noqa: F401
 from app.models.learning_handoff import LearningHandoff  # noqa: F401
 from app.models.goal import Goal, Task  # noqa: F401
 from app.models.outcome import GoalOutcomePolicy, OutcomeRetest  # noqa: F401
@@ -95,7 +95,7 @@ from sqlalchemy.orm import Session as _Session
 # carry a column-level DEFAULT 1, so an omitted owner must fail before INSERT
 # instead of silently attributing the row to another account.
 OWNER_REQUIRED_MODELS = (
-    AIProviderSetting, AIRoutingSetting, AnkiCard, ChatConversation, ChatProject,
+    AIProviderSetting, AIRoutingSetting, AnkiCard, ChapterLearningState, ChatConversation, ChatProject,
     ConversationSummary, ChatToolCall, ChatActionDraft, ChatMemoryEvent, DailyPlan, Goal, LearningEvent, Material, MotivationQuote,
     Note, Question, ReviewSchedule, StudySession, UserMemory, WrongQuestion,
     OutputEvaluation, ChapterQuizAttempt, DayCompletionAck, DiagnosticRun, LearningRoadmapVersion,

@@ -300,6 +300,7 @@ async def generate_daily_plan(
             WrongQuestion.next_review_at <= now,
             WrongQuestion.mastery_status != "mastered",
             WrongQuestion.user_id == current_user.id,
+            WrongQuestion.retracted_at.is_(None),
             WrongQuestion.id.notin_(review_wq_ids),
         ).limit(_MAX_WRONGS)
     )

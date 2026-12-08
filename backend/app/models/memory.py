@@ -19,6 +19,7 @@ class ConversationSummary(Base):
     message_count = Column(Integer, default=0, comment="摘要时的消息数")
     covers_until_message_id = Column(Integer, nullable=True, comment="累计摘要完整覆盖的最后一条消息 ID")
     digest_until_message_id = Column(Integer, nullable=True)
+    settled_until_message_id = Column(Integer, nullable=True, comment="无损结算水位线（独立于上下文压缩水位线）")
     decisions = Column(Text, nullable=True)
     open_questions = Column(Text, nullable=True)
     topics = Column(Text, nullable=True)

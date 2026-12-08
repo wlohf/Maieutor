@@ -184,6 +184,7 @@ async def list_review_tasks(
             .where(
                 WrongQuestion.id.in_(question_item_ids),
                 WrongQuestion.user_id == current_user.id,
+                WrongQuestion.retracted_at.is_(None),
             )
         )
         wq_map = {wq.id: wq for wq in wq_result.scalars().all()}
@@ -205,6 +206,8 @@ async def list_review_tasks(
     for task in tasks:
         if task.item_type == "question":
             wrong = wq_map.get(task.item_id)
+            if wrong is None:
+                continue
             out.append(_to_task_item(task, wrong=wrong, locale=locale))
         elif task.item_type == "chapter":
             chapter = ch_map.get(task.item_id)

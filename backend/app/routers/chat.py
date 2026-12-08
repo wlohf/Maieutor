@@ -1094,6 +1094,19 @@ async def chat_send(
             det_mat = chapter_focus.get("detected_material")
             if det_mat and not any(d.get("id") == det_mat["id"] for d in detected):
                 detected.append(det_mat)
+        try:
+            from app.services.chapter_continuation_service import build_chapter_continuation_context
+            chapter_cont = await build_chapter_continuation_context(
+                db,
+                user_id=user_id,
+                chapter_id=int(conv_obj.chapter_id),
+                current_conversation_id=int(conv_obj.id),
+                current_history_count=len(history_rows),
+            )
+            if chapter_cont and chapter_cont.get("prompt_block"):
+                system_prompt += "\n" + chapter_cont["prompt_block"]
+        except Exception:
+            logger.debug("跳过章节跨窗口续接上下文组装")
     from app.services.coach_conversation_search import recent_conversations_block
     recent = ("" if context_builder.source_diagnostics.get("zero_hit") else
               await recent_conversations_block(db, user_id, body.conversation_id))
@@ -1645,6 +1658,19 @@ async def chat_send_sync(
             det_mat = chapter_focus.get("detected_material")
             if det_mat and not any(d.get("id") == det_mat["id"] for d in detected):
                 detected.append(det_mat)
+        try:
+            from app.services.chapter_continuation_service import build_chapter_continuation_context
+            chapter_cont = await build_chapter_continuation_context(
+                db,
+                user_id=user_id,
+                chapter_id=int(conv_obj_sync.chapter_id),
+                current_conversation_id=int(conv_obj_sync.id),
+                current_history_count=len(history_rows),
+            )
+            if chapter_cont and chapter_cont.get("prompt_block"):
+                system_prompt += "\n" + chapter_cont["prompt_block"]
+        except Exception:
+            logger.debug("跳过同步章节跨窗口续接上下文组装")
     from app.services.coach_conversation_search import recent_conversations_block
     recent = ("" if context_builder.source_diagnostics.get("zero_hit") else
               await recent_conversations_block(db, user_id, body.conversation_id))

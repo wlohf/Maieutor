@@ -9,6 +9,12 @@ export interface AnkiCardItem {
   source: 'manual' | 'ai' | string
   tags?: string | null
   note?: string | null
+  chapter_id?: number | null
+  concept_id?: number | null
+  source_conversation_id?: number | null
+  evidence_message_ids?: number[]
+  distill_tier?: 'explicit_self_report' | 'verified_gap' | string | null
+  retracted_at?: string | null
   due_at?: string | null
   interval_days: number
   ease_factor: number
@@ -57,6 +63,17 @@ export async function updateAnkiCard(
 
 export async function deleteAnkiCard(cardId: number): Promise<void> {
   await apiFetch(`/api/anki/cards/${cardId}`, { method: 'DELETE' })
+}
+
+export async function retractAnkiCard(
+  cardId: number,
+  reason?: string,
+): Promise<{ ok: boolean; card: AnkiCardItem }> {
+  return await apiFetch<{ ok: boolean; card: AnkiCardItem }>(`/api/anki/cards/${cardId}/retract`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(reason ? { reason } : {}),
+  })
 }
 
 /** Call when a card is shown for review; an unconfirmed earlier attempt is kept for retry. */

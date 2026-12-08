@@ -316,7 +316,8 @@ async def prepare_context_window(db: AsyncSession, user_id: int, conversation_id
     await db.rollback()
     try:
         updated = await digest_history_slice(provider=provider, previous=existing,
-                                             messages=dropped, time_line=time_line, locale=locale)
+                                             messages=dropped, time_line=time_line, locale=locale,
+                                             conversation_id=conversation_id)
         if not updated:
             raise RuntimeError('empty coach digest')
     except Exception as exc:

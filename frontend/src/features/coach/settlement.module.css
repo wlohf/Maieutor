@@ -1,0 +1,252 @@
+/* Phase 3: Session settlement bar & 3-layer chapter continuation banners */
+
+.settlementWrap {
+  margin: 1.5rem 0 0.75rem;
+  border: 1px solid var(--mx-border);
+  border-radius: 14px;
+  background: var(--mx-surface);
+  overflow: hidden;
+}
+
+.settlementBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  padding: 0.65rem 0.9rem;
+  background: color-mix(in srgb, var(--mx-sunken) 70%, var(--mx-surface));
+}
+
+.settlementLeft {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+  color: var(--mx-text-2);
+  font-size: 0.8125rem;
+}
+
+.settlementLeft svg {
+  color: var(--mx-ink-text);
+  flex: none;
+}
+
+.settlementNote {
+  color: var(--mx-text);
+  font-weight: 500;
+}
+
+.settlementMeta {
+  color: var(--mx-text-3);
+  font-size: 0.75rem;
+}
+
+.retractBanner {
+  padding: 0.45rem 0.9rem;
+  border-top: 1px solid var(--mx-border);
+  background: color-mix(in srgb, var(--mx-success) 10%, var(--mx-surface));
+  color: var(--mx-text-2);
+  font-size: 0.78rem;
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.settlementList {
+  list-style: none;
+  margin: 0;
+  padding: 0.5rem 0.75rem 0.7rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  border-top: 1px solid var(--mx-border);
+}
+
+.settledCard {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.6rem 0.7rem;
+  border-radius: 10px;
+  border: 1px solid var(--mx-border);
+  background: var(--mx-raised);
+}
+
+.settledBody {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.settledTop {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.settledTitle {
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--mx-text);
+  line-height: 1.4;
+}
+
+.settledPreview {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--mx-text-2);
+  line-height: 1.45;
+  white-space: pre-line;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.settledActions {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex: none;
+  flex-wrap: wrap;
+}
+
+.inlineActionBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.25rem 0.55rem;
+  border-radius: 7px;
+  border: 1px solid var(--mx-border);
+  background: var(--mx-surface);
+  color: var(--mx-text-2);
+  font-size: 0.75rem;
+  line-height: 1.3;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.inlineActionBtn:hover {
+  background: var(--mx-hover);
+  color: var(--mx-text);
+  border-color: var(--mx-border-strong);
+}
+
+.inlineActionBtn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.inlineDangerBtn:hover {
+  color: var(--mx-danger);
+  border-color: color-mix(in srgb, var(--mx-danger) 45%, var(--mx-border));
+}
+
+/* Chapter continuation banners (top of stream) */
+.continuationStack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin-bottom: 0.75rem;
+}
+
+.nudgeBanner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  padding: 0.6rem 0.85rem;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--mx-warning) 35%, var(--mx-border));
+  background: color-mix(in srgb, var(--mx-warning) 8%, var(--mx-surface));
+  font-size: 0.8125rem;
+  color: var(--mx-text);
+}
+
+.nudgeText {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-width: 0;
+  flex: 1;
+}
+
+.handoffCard {
+  border-radius: 12px;
+  border: 1px solid var(--mx-border);
+  background: color-mix(in srgb, var(--mx-ink-line) 7%, var(--mx-surface));
+  overflow: hidden;
+}
+
+.handoffToggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  padding: 0.55rem 0.85rem;
+  border: 0;
+  background: transparent;
+  color: var(--mx-text);
+  font-size: 0.8125rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.handoffToggle:hover {
+  background: var(--mx-hover);
+}
+
+.handoffHeadLeft {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-width: 0;
+}
+
+.handoffStopPreview {
+  color: var(--mx-text-2);
+  font-size: 0.78rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 26rem;
+}
+
+.handoffBody {
+  padding: 0.55rem 0.85rem 0.75rem;
+  border-top: 1px solid var(--mx-border);
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  font-size: 0.8rem;
+  color: var(--mx-text-2);
+}
+
+.handoffRow {
+  display: flex;
+  align-items: baseline;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  line-height: 1.45;
+}
+
+.handoffLabel {
+  color: var(--mx-text);
+  font-weight: 600;
+  flex: none;
+}
+
+.handoffLinks {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+  margin-top: 0.15rem;
+}
