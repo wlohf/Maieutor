@@ -21,6 +21,7 @@ class ChatProject(Base):
 
     conversations = relationship("ChatConversation", back_populates="project")
     materials = relationship("ChatProjectMaterial", back_populates="project", cascade="all, delete-orphan")
+    folders = relationship("ChatProjectFolder", back_populates="project", cascade="all, delete-orphan")
 
 
 class ChatProjectMaterial(Base):
@@ -33,6 +34,22 @@ class ChatProjectMaterial(Base):
     created_at = Column(DateTime, server_default=func.now())
 
     project = relationship("ChatProject", back_populates="materials")
+
+
+class ChatProjectFolder(Base):
+    """项目-文件夹动态绑定表（文件夹内已有及后续新增资料自动归入该项目）"""
+    __tablename__ = "chat_project_folders"
+    __table_args__ = (
+        UniqueConstraint("project_id", "folder_path", name="uq_chat_project_folders_project_path"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    project_id = Column(Integer, ForeignKey("chat_projects.id", ondelete="CASCADE"), nullable=False, index=True)
+    folder_path = Column(String(400), nullable=False, comment="规范化的虚拟文件夹路径，例如 深入理解agent 或 课程/AI")
+    include_subfolders = Column(Boolean, nullable=False, default=True, server_default="1", comment="是否包含子文件夹内资料")
+    created_at = Column(DateTime, server_default=func.now())
+
+    project = relationship("ChatProject", back_populates="folders")
 
 
 class ChatConversation(Base):

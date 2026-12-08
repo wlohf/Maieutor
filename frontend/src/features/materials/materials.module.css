@@ -1740,3 +1740,117 @@
   color: var(--mx-text-4);
   font-size: var(--mx-type-caption);
 }
+
+.treeProjectDots {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+}
+
+.treeProjectDots > i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.folderProjectBody {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
+.folderProjectHint {
+  margin: 0;
+  font-size: var(--mx-type-meta);
+  color: var(--mx-text-2);
+  line-height: 1.55;
+}
+
+.folderProjectEmpty {
+  margin: 0;
+  padding: 0.85rem;
+  border: 1px dashed var(--mx-border);
+  border-radius: var(--mx-r-sm);
+  font-size: var(--mx-type-meta);
+  color: var(--mx-text-3);
+  text-align: center;
+}
+
+.folderProjectList {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  max-height: 220px;
+  overflow: auto;
+}
+
+.folderProjectRow {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 0.65rem;
+  border: 1px solid var(--mx-border);
+  border-radius: var(--mx-r-sm);
+  background: var(--mx-surface);
+  cursor: pointer;
+  font-size: var(--mx-type-meta);
+  color: var(--mx-text);
+}
+
+.folderProjectRow:hover {
+  background: var(--mx-hover);
+}
+
+.folderProjectRow[data-checked='true'] {
+  border-color: var(--mx-ink-line);
+  background: color-mix(in srgb, var(--mx-ink-line) 8%, var(--mx-surface));
+}
+
+.folderProjectDot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.folderProjectName {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 540;
+}
+
+.folderProjectSyncPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.22rem;
+  padding: 0.08rem 0.42rem;
+  border-radius: 999px;
+  border: 0.5px solid var(--mx-ink-line);
+  background: color-mix(in srgb, var(--mx-ink-line) 12%, var(--mx-surface));
+  color: var(--mx-ink-text);
+  font-size: 11px;
+  font-weight: 550;
+  flex: none;
+}
+
+.folderProjectDetach {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: var(--mx-type-caption);
+  color: var(--mx-text-3);
+  cursor: pointer;
+}
+
+.folderProjectFootNote {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: var(--mx-type-caption);
+  color: var(--mx-text-3);
+}

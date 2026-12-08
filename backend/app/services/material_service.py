@@ -22,6 +22,7 @@ from app.utils.file_extract import (
     split_long_chapter_sections,
 )
 from app.services.chapter_mindmap_service import build_book_outline_mindmap
+from app.services.project_folder_service import sync_material_to_bound_project_folders
 from app.utils.prompt_safety import wrap_untrusted_context
 from app.utils.error_safety import safe_exception_summary
 from app.services.background_runner import material_projection_runner
@@ -272,6 +273,11 @@ class MaterialService:
                     material.content_hash = hashlib.sha256(material.content.strip().encode("utf-8")).hexdigest()
             except Exception as exc:
                 logger.warning("PDF 图片提取降级: %s", safe_exception_summary(exc))
+        await sync_material_to_bound_project_folders(
+            self.db,
+            user_id=int(user_id),
+            material=material,
+        )
         if is_image_material:
             await self.db.commit()
             await self.db.refresh(material)
@@ -382,6 +388,11 @@ class MaterialService:
         is_image_material = (material.file_type or "").lower().lstrip(".") in _IMAGE_FILE_TYPES
         if title is not None:
             material.title = title
+            await sync_material_to_bound_project_folders(
+                self.db,
+                user_id=int(user_id),
+                material=material,
+            )
         if content is not None:
             material.content = content
             material.content_hash = hashlib.sha256(content.strip().encode("utf-8")).hexdigest() if content.strip() else None

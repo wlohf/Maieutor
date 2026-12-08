@@ -713,9 +713,10 @@ async def _ingest_saved_material(
         )
         mat_id = int(material.id)
         projection = await material_service.projections.get_projection(uid, mat_id)
+        project_ids = await material_service.projections.project_ids(mat_id, uid)
         response = _build_material_response(
             material,
-            project_ids=[],
+            project_ids=project_ids,
             retrieval_projection=serialize_projection(projection),
             knowledge_extraction=await _material_extraction_summary(
                 db,
@@ -1006,9 +1007,10 @@ async def create_material(
         )
         mat_id = int(material.id)
         projection = await material_service.projections.get_projection(uid, mat_id)
+        project_ids = await material_service.projections.project_ids(mat_id, uid)
         return _build_material_response(
             material,
-            project_ids=[],
+            project_ids=project_ids,
             retrieval_projection=serialize_projection(projection),
             knowledge_extraction=await _material_extraction_summary(
                 db,

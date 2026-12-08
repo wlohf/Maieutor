@@ -62,8 +62,31 @@ export interface ChatProject {
   is_archived: boolean
   conversation_count: number
   material_ids?: number[]
+  folder_paths?: string[]
   created_at: string
   updated_at: string
+}
+
+export interface ProjectFolderSummary {
+  folder_path: string
+  material_count: number
+  project_ids: number[]
+}
+
+export interface ProjectFolderSyncResult {
+  ok: boolean
+  project_id: number
+  folder_paths: string[]
+  added_materials: number
+  removed_materials: number
+}
+
+export interface ProjectFolderAssignOnceResult {
+  ok: boolean
+  project_id: number
+  folder_path: string
+  added_materials: number
+  total_matched: number
 }
 
 // ---- Conversation API ----
@@ -280,4 +303,47 @@ export interface MaterialArchiveResult {
 
 export async function archiveUnassignedMaterials(): Promise<MaterialArchiveResult> {
   return await apiFetch<MaterialArchiveResult>(`${PROJ_BASE}/materials/archive-unassigned`, { method: 'POST' })
+}
+
+export async function listProjectFolders(): Promise<ProjectFolderSummary[]> {
+  return await apiFetch<ProjectFolderSummary[]>(`${PROJ_BASE}/folders`)
+}
+
+export async function updateProjectFolders(
+  projectId: number,
+  body: {
+    folder_paths?: string[]
+    add_folders?: string[]
+    remove_folders?: string[]
+    detach_removed_materials?: boolean
+  },
+): Promise<ProjectFolderSyncResult> {
+  return await apiFetch<ProjectFolderSyncResult>(`${PROJ_BASE}/${projectId}/folders`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+}
+
+export async function assignFolderOnceToProject(
+  projectId: number,
+  folderPath: string,
+  includeSubfolders = true,
+): Promise<ProjectFolderAssignOnceResult> {
+  return await apiFetch<ProjectFolderAssignOnceResult>(`${PROJ_BASE}/${projectId}/folders/assign-once`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ folder_path: folderPath, include_subfolders: includeSubfolders }),
+  })
+}
+
+export async function renameBoundProjectFolders(
+  oldFolder: string,
+  newFolder: string,
+): Promise<{ ok: boolean; updated: number }> {
+  return await apiFetch<{ ok: boolean; updated: number }>(`${PROJ_BASE}/folders/rename`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ old_folder: oldFolder, new_folder: newFolder }),
+  })
 }

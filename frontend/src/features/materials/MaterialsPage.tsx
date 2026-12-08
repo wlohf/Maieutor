@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { CheckCircle2, ChevronRight, ChevronsDownUp, ChevronsUpDown, CircleAlert, FilePlus2, FileSearch, FileUp, Folder, FolderInput, FolderPlus, FolderUp, Library, Link2, ListChecks, Loader2, MessageSquareText, MoreHorizontal, Pencil, Plus, RefreshCw, Search, SquarePen, TextSearch, Trash2, Upload, X } from 'lucide-react'
+import { useQueryClient } from '@tanstack/react-query'
+import { CheckCircle2, ChevronRight, ChevronsDownUp, ChevronsUpDown, CircleAlert, FilePlus2, FileSearch, FileUp, Folder, FolderInput, FolderKanban, FolderPlus, FolderUp, Library, Link2, ListChecks, Loader2, MessageSquareText, MoreHorizontal, Pencil, Plus, RefreshCw, Search, SquarePen, TextSearch, Trash2, Upload, X } from 'lucide-react'
 import { useAuthStore } from '../../stores/authStore'
+import { qk } from '../../app/queryClient'
+import { renameBoundProjectFolders, type ChatProject } from '../../services/conversationApi'
 import { Button, Confirm, Dialog, Empty, Field, IconButton, Input, Menu, Notice, Select, Skeleton, toast } from '../../ui'
 import { getApiErrorMessage } from '../../services/apiClient'
 import type { MaterialItem } from '../../services/materialApi'
@@ -31,14 +34,17 @@ import { MATERIAL_LIMIT, useContentSearch, useMaterialsLibrary, type UploadJob }
 import { useMaterialUploadStore } from './materialUploadStore'
 import { MaterialReader } from './MaterialReader'
 import { MaterialBulkTools } from './MaterialBulkTools'
+import { FolderProjectDialog } from './FolderProjectDialog'
 import s from './materials.module.css'
 
 type ProjectFilter = 'all' | 'none' | number
 
 export function MaterialsPage() {
   const navigate = useNavigate()
+  const qc = useQueryClient()
   const [params, setParams] = useSearchParams()
   const lib = useMaterialsLibrary({ subscribeUploadBatch: false })
+  const [projectLinkingFolder, setProjectLinkingFolder] = useState<{ path: string; count: number } | null>(null)
   const [query, setQuery] = useState('')
   const [mode, setMode] = useState<'title' | 'content'>('title')
   const [project, setProject] = useState<ProjectFilter>('all')
@@ -321,6 +327,9 @@ export function MaterialsPage() {
     try {
       await lib.renameOrMoveFolder(renamingFolder, nextPath)
       remapFolderPaths(renamingFolder, nextPath)
+      void renameBoundProjectFolders(renamingFolder, nextPath)
+        .then(() => qc.invalidateQueries({ queryKey: qk.projects }))
+        .catch(() => undefined)
       setRenamingFolder(null)
       setRenameFolderName('')
       toast.success(`已重命名为「${nextPath}」`)
@@ -342,6 +351,9 @@ export function MaterialsPage() {
     try {
       await lib.renameOrMoveFolder(movingFolder, nextPath)
       remapFolderPaths(movingFolder, nextPath)
+      void renameBoundProjectFolders(movingFolder, nextPath)
+        .then(() => qc.invalidateQueries({ queryKey: qk.projects }))
+        .catch(() => undefined)
       setMovingFolder(null)
       setMoveFolderCustom('')
       toast.success(cleanParent ? `已移动到「${cleanParent}」` : '已移至根目录')
@@ -666,6 +678,8 @@ export function MaterialsPage() {
                     onToggleBulk={toggleBulkSelected}
                     onCreateFileInFolder={folderPath => void handleCreateMarkdown(folderPath)}
                     onCreateSubfolder={openNewFolderDialog}
+                    projects={lib.projects.data ?? []}
+                    onLinkFolderToProjects={folderNode => setProjectLinkingFolder({ path: folderNode.path, count: folderNode.totalCount })}
                     onRenameFolder={folderPath => {
                       const leaf = folderPath.split(FOLDER_SEP).filter(Boolean).pop() ?? folderPath
                       setRenamingFolder(folderPath)
@@ -1254,6 +1268,13 @@ export function MaterialsPage() {
         onRetryFailedBatch={() => void handleRetryFailedBatch()}
       />
 
+      <FolderProjectDialog
+        folderPath={projectLinkingFolder?.path ?? null}
+        fileCount={projectLinkingFolder?.count ?? 0}
+        projects={lib.projects.data ?? []}
+        onClose={() => setProjectLinkingFolder(null)}
+      />
+
       <Dialog
         open={urlDialogOpen}
         onOpenChange={v => !urlImporting && setUrlDialogOpen(v)}
@@ -1440,6 +1461,8 @@ function MaterialTreeBranch({
   onToggleBulk,
   onCreateFileInFolder,
   onCreateSubfolder,
+  projects,
+  onLinkFolderToProjects,
   onRenameFolder,
   onMoveFolder,
   onDeleteFolder,
@@ -1465,6 +1488,8 @@ function MaterialTreeBranch({
   onToggleBulk: (id: number, checked: boolean) => void
   onCreateFileInFolder: (path: string) => void
   onCreateSubfolder: (path: string) => void
+  projects: ChatProject[]
+  onLinkFolderToProjects: (node: MaterialTreeNode<MaterialItem>) => void
   onRenameFolder: (path: string) => void
   onMoveFolder: (path: string) => void
   onDeleteFolder: (node: MaterialTreeNode<MaterialItem>) => void
@@ -1478,6 +1503,7 @@ function MaterialTreeBranch({
   onDropOnFolder: (e: DragEvent, folderPath: string) => void
 }) {
   const expanded = expandedFolders.has(node.path)
+  const boundProjects = projects.filter(p => (p.folder_paths ?? []).includes(node.path))
   return (
     <li className={s.treeBranch}>
       <div
@@ -1500,6 +1526,17 @@ function MaterialTreeBranch({
             aria-hidden="true"
           />
           <span className={s.treeFolderName}>{node.name}</span>
+          {boundProjects.length > 0 && (
+            <span
+              className={s.treeProjectDots}
+              title={`动态同步到项目：${boundProjects.map(p => p.name).join('、')}`}
+              aria-label={`动态同步到项目：${boundProjects.map(p => p.name).join('、')}`}
+            >
+              {boundProjects.slice(0, 3).map(p => (
+                <i key={p.id} style={{ backgroundColor: p.color }} aria-hidden />
+              ))}
+            </span>
+          )}
           <span className={s.treeCount}>{node.totalCount}</span>
         </button>
         {!bulkMode && (
@@ -1540,6 +1577,12 @@ function MaterialTreeBranch({
                   label: '新建子文件夹',
                   icon: <FolderPlus />,
                   onSelect: () => onCreateSubfolder(node.path),
+                },
+                {
+                  key: 'link-project',
+                  label: boundProjects.length > 0 ? '管理关联项目' : '关联到项目',
+                  icon: <FolderKanban />,
+                  onSelect: () => onLinkFolderToProjects(node),
                 },
                 {
                   key: 'rename',
@@ -1585,6 +1628,8 @@ function MaterialTreeBranch({
               onToggleBulk={onToggleBulk}
               onCreateFileInFolder={onCreateFileInFolder}
               onCreateSubfolder={onCreateSubfolder}
+              projects={projects}
+              onLinkFolderToProjects={onLinkFolderToProjects}
               onRenameFolder={onRenameFolder}
               onMoveFolder={onMoveFolder}
               onDeleteFolder={onDeleteFolder}

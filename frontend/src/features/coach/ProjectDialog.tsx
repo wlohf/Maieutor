@@ -1,16 +1,24 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { Search, Upload, X } from 'lucide-react'
+import { Folder, Search, Upload, X } from 'lucide-react'
 import { Button, Dialog, Input, toast } from '../../ui'
 import {
   batchUpdateProjectMaterials,
   createProject,
   getProject,
+  listProjectFolders,
   updateProject,
+  updateProjectFolders,
   type ChatProject,
+  type ProjectFolderSummary,
 } from '../../services/conversationApi'
 import { listMaterials, type MaterialItem } from '../../services/materialApi'
-import { extractDroppedFilesWithMeta, MAX_DROPPED_FILES, type CollectedUploadFile } from '../materials/folderDrop'
+import {
+  extractDroppedFilesWithMeta,
+  MAX_DROPPED_FILES,
+  parseMaterialPath,
+  type CollectedUploadFile,
+} from '../materials/folderDrop'
 import { uploadCollectedToLibrary } from '../materials/projectUploadHelper'
 import { qk } from '../../app/queryClient'
 import s from './projectWorkspace.module.css'
@@ -42,6 +50,10 @@ export function ProjectDialog({
   const [materials, setMaterials] = useState<MaterialItem[]>([])
   const [selectedIds, setSelectedIds] = useState<number[]>([])
   const [originalIds, setOriginalIds] = useState<number[]>([])
+  const [folders, setFolders] = useState<ProjectFolderSummary[]>([])
+  const [selectedFolders, setSelectedFolders] = useState<string[]>([])
+  const [originalFolders, setOriginalFolders] = useState<string[]>([])
+  const [detachRemovedFolderMaterials, setDetachRemovedFolderMaterials] = useState(false)
   const [loadingMaterials, setLoadingMaterials] = useState(false)
   const [materialsError, setMaterialsError] = useState<string | null>(null)
   const [search, setSearch] = useState('')
@@ -60,18 +72,30 @@ export function ProjectDialog({
     setMaterials([])
     setSelectedIds([])
     setOriginalIds([])
+    setFolders([])
+    setSelectedFolders([])
+    setOriginalFolders([])
+    setDetachRemovedFolderMaterials(false)
     setSearch('')
     setMaterialsError(null)
     setLoadingMaterials(true)
 
     let live = true
-    void Promise.all([listMaterials(500), id !== null ? getProject(id) : Promise.resolve(null)])
-      .then(([docs, detail]) => {
+    void Promise.all([
+      listMaterials(500),
+      id !== null ? getProject(id) : Promise.resolve(null),
+      listProjectFolders().catch(() => [] as ProjectFolderSummary[]),
+    ])
+      .then(([docs, detail, folderList]) => {
         if (!live) return
         const ids = detail?.material_ids ?? []
+        const boundFolders = detail?.folder_paths ?? project?.folder_paths ?? []
         setMaterials(docs)
         setSelectedIds([...ids])
         setOriginalIds([...ids])
+        setFolders(folderList)
+        setSelectedFolders([...boundFolders])
+        setOriginalFolders([...boundFolders])
         setLoadingMaterials(false)
       })
       .catch(error => {
@@ -83,6 +107,59 @@ export function ProjectDialog({
       live = false
     }
   }, [open, project])
+
+  const availableFolders = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const item of folders) {
+      if (item.folder_path) counts.set(item.folder_path, item.material_count)
+    }
+    const liveCounts = new Map<string, number>()
+    for (const m of materials) {
+      const folder = parseMaterialPath(m.title).folder
+      if (!folder) continue
+      const parts = folder.split('/')
+      for (let d = 1; d <= parts.length; d += 1) {
+        const prefix = parts.slice(0, d).join('/')
+        liveCounts.set(prefix, (liveCounts.get(prefix) ?? 0) + 1)
+      }
+    }
+    for (const [prefix, cnt] of liveCounts.entries()) {
+      counts.set(prefix, cnt)
+    }
+    for (const bound of selectedFolders) {
+      if (!counts.has(bound)) counts.set(bound, 0)
+    }
+    return [...counts.entries()]
+      .sort(([a], [b]) => a.localeCompare(b, 'zh-CN'))
+      .map(([folder_path, material_count]) => ({ folder_path, material_count }))
+  }, [folders, materials, selectedFolders])
+
+  const folderMatchesTitle = (title: string, folderPath: string) => {
+    const f = parseMaterialPath(title).folder
+    return f === folderPath || f.startsWith(`${folderPath}/`)
+  }
+
+  const toggleFolder = (folderPath: string, checked: boolean) => {
+    setSelectedFolders(prev => {
+      const set = new Set(prev)
+      if (checked) set.add(folderPath)
+      else set.delete(folderPath)
+      return [...set]
+    })
+    if (checked) {
+      const matchedIds = materials
+        .filter(m => folderMatchesTitle(m.title, folderPath))
+        .map(m => m.id)
+      if (matchedIds.length) {
+        setSelectedIds(prev => Array.from(new Set([...prev, ...matchedIds])))
+      }
+    }
+  }
+
+  const hasRemovedBoundFolder = useMemo(
+    () => originalFolders.some(f => !selectedFolders.includes(f)),
+    [originalFolders, selectedFolders],
+  )
 
   const filteredMaterials = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -163,8 +240,28 @@ export function ProjectDialog({
       }
       const isNew = projectId === null
       const saved = isNew ? await createProject(payload) : await updateProject(projectId, payload)
+      const foldersChanged =
+        selectedFolders.length !== originalFolders.length
+        || selectedFolders.some(f => !originalFolders.includes(f))
+      if (foldersChanged) {
+        try {
+          await updateProjectFolders(saved.id, {
+            folder_paths: selectedFolders,
+            detach_removed_materials: detachRemovedFolderMaterials,
+          })
+        } catch (error) {
+          setProjectId(saved.id)
+          toast.error('项目基本信息已保存，但文件夹动态绑定失败：' + errorMessage(error))
+          return
+        }
+      }
       const additions = selectedIds.filter(id => !originalIds.includes(id))
-      const removals = originalIds.filter(id => !selectedIds.includes(id))
+      const removals = originalIds.filter(id => {
+        if (selectedIds.includes(id)) return false
+        const doc = materials.find(m => m.id === id)
+        if (doc && selectedFolders.some(f => folderMatchesTitle(doc.title, f))) return false
+        return true
+      })
       if (additions.length || removals.length) {
         try {
           await batchUpdateProjectMaterials(saved.id, additions, removals)
@@ -177,6 +274,7 @@ export function ProjectDialog({
       await Promise.all([
         qc.invalidateQueries({ queryKey: qk.projects }),
         qc.invalidateQueries({ queryKey: ['project-detail', saved.id] }),
+        qc.invalidateQueries({ queryKey: ['project-folders'] }),
         qc.invalidateQueries({ queryKey: ['conversations'] }),
         qc.invalidateQueries({ queryKey: qk.materials }),
       ])
@@ -308,6 +406,51 @@ export function ProjectDialog({
               }}
             />
           </div>
+
+          {availableFolders.length > 0 && (
+            <div className={s.folderBindSection} aria-label="动态绑定文件夹">
+              <div className={s.folderBindHead}>
+                <span>按文件夹动态绑定（选中后文件夹内已有及后续新增资料自动归入本项目）</span>
+                {selectedFolders.length > 0 && (
+                  <span className={s.sourceCount}>已绑定 {selectedFolders.length} 个文件夹</span>
+                )}
+              </div>
+              <div className={s.folderBindList}>
+                {availableFolders.map(item => {
+                  const checked = selectedFolders.includes(item.folder_path)
+                  return (
+                    <label
+                      key={item.folder_path}
+                      className={s.folderBindItem}
+                      data-checked={checked ? 'true' : undefined}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={e => toggleFolder(item.folder_path, e.target.checked)}
+                      />
+                      <Folder size={14} className={s.folderBindIcon} aria-hidden="true" />
+                      <span className={s.materialTitle} title={item.folder_path}>
+                        {item.folder_path}
+                      </span>
+                      <span className={s.materialType}>{item.material_count} 份</span>
+                      {checked && <span className={s.folderSyncTag}>自动同步</span>}
+                    </label>
+                  )
+                })}
+              </div>
+              {hasRemovedBoundFolder && (
+                <label className={s.folderDetachCheck}>
+                  <input
+                    type="checkbox"
+                    checked={detachRemovedFolderMaterials}
+                    onChange={e => setDetachRemovedFolderMaterials(e.target.checked)}
+                  />
+                  <span>取消绑定时，同时移出该文件夹下当前已关联到本项目的资料</span>
+                </label>
+              )}
+            </div>
+          )}
 
           {selectedMaterials.length > 0 && (
             <div className={s.selectedChips} aria-label="已选资料">
