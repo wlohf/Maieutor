@@ -376,6 +376,9 @@ class Settings(BaseSettings):
     MATERIAL_EXTRACT_MAX_CHARS: int = Field(default=2_000_000, ge=10_000, le=20_000_000)
     MATERIAL_EXTRACT_TIMEOUT_SECONDS: float = Field(default=20.0, ge=2.0, le=300.0)
     MATERIAL_ARCHIVE_MAX_UNCOMPRESSED_MB: int = Field(default=50, ge=5, le=500)
+    PDF_LAZY_PAGE_THRESHOLD: int = Field(default=40, ge=5, le=2000)
+    PDF_LAZY_SIZE_MB: int = Field(default=5, ge=1, le=200)
+    CHAPTER_SUBSPLIT_CHARS: int = Field(default=25_000, ge=4_000, le=200_000)
 
     # App Update
     APP_VERSION: str = "2.2.0"

@@ -1,0 +1,178 @@
+.heroCard {
+  width: 100%;
+  max-width: 720px;
+  margin: 1.5rem auto 0;
+  padding: 1.25rem 1.4rem;
+  border: 1px solid var(--mx-border);
+  border-radius: var(--mx-r-card);
+  background: var(--mx-surface);
+  box-shadow: var(--mx-shadow-xs);
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.heroHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.breadcrumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: var(--mx-type-meta);
+  color: var(--mx-text-3);
+}
+
+.headActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.pageChip {
+  padding: 0.08rem 0.4rem;
+  border-radius: 999px;
+  border: 0.5px solid var(--mx-border);
+  background: var(--mx-sunken);
+  color: var(--mx-text-3);
+  font-family: var(--mx-font-mono);
+  font-size: 11px;
+}
+
+.linkBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28rem;
+  padding: 0.22rem 0.52rem;
+  border: 1px solid var(--mx-border);
+  border-radius: var(--mx-r-sm);
+  background: var(--mx-raised);
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-caption);
+  cursor: pointer;
+}
+
+.linkBtn:hover {
+  border-color: var(--mx-border-strong);
+  color: var(--mx-text);
+}
+
+.closeBtn {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: var(--mx-r-xs);
+  background: transparent;
+  color: var(--mx-text-3);
+  cursor: pointer;
+}
+
+.closeBtn:hover {
+  background: var(--mx-hover);
+  color: var(--mx-text);
+}
+
+.chapterTitle {
+  margin: 0;
+  font-size: 1.25rem;
+  font-weight: 650;
+  color: var(--mx-text);
+  line-height: 1.35;
+}
+
+.chapterHint {
+  margin: 0;
+  font-size: var(--mx-type-meta);
+  color: var(--mx-text-2);
+  line-height: 1.55;
+}
+
+.inlineIcon {
+  display: inline;
+  vertical-align: -2px;
+  margin-right: 0.3rem;
+}
+
+.resumeStrip {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  flex-wrap: wrap;
+  padding: 0.55rem 0.75rem;
+  border: 1px solid var(--mx-border);
+  border-radius: var(--mx-r-sm);
+  background: var(--mx-sunken);
+  font-size: var(--mx-type-meta);
+  color: var(--mx-text-2);
+}
+
+.resumeStrip > span {
+  flex: 1;
+  min-width: 140px;
+}
+
+.mindmapPreview {
+  margin-top: 0.1rem;
+}
+
+.entryButtons {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+  padding-top: 0.25rem;
+}
+
+.activeBanner {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  width: 100%;
+  max-width: 820px;
+  margin: 0 auto 0.65rem;
+  padding: 0.45rem 0.75rem;
+  border: 1px solid var(--mx-border);
+  border-radius: var(--mx-r-sm);
+  background: var(--mx-sunken);
+  font-size: var(--mx-type-caption);
+  color: var(--mx-text-2);
+}
+
+.activeBannerText {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.activeBannerText > strong {
+  color: var(--mx-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.activeBannerBook {
+  color: var(--mx-text-3);
+  white-space: nowrap;
+}
+
+.modeBadge {
+  padding: 0.08rem 0.42rem;
+  border-radius: 999px;
+  border: 0.5px solid var(--mx-ink-line);
+  background: color-mix(in srgb, var(--mx-ink-line) 12%, var(--mx-surface));
+  color: var(--mx-ink-text);
+  font-size: 11px;
+  font-weight: 550;
+}

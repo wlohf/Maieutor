@@ -9,6 +9,7 @@ import { BookOpen, Brain, Compass, Lightbulb, MessagesSquare, X } from 'lucide-r
 import { BrandMark, Button, Dialog, Field, Input, Skeleton, Textarea, toast, useSoftReveal } from '../../ui'
 import { parseConversationRouteId, getConversationPath } from '../../services/conversationRoute'
 import { listProjects, type ChatProject } from '../../services/conversationApi'
+import { saveChapterMindmap } from '../../services/materialApi'
 import { getLearningFocus, type LearningFocusHook } from '../../services/coachApi'
 import { createNote, suggestNoteMetadata } from '../../services/noteApi'
 import { mergeQuoteMetadata, type QuoteDraft } from './quoteMetadata'
@@ -31,6 +32,7 @@ import { createSideThread, type SideThreadItem } from '../../services/sideThread
 import { useCompanion } from '../companion/companionStore'
 import { displayTitle } from '../materials/materialModel'
 import { WriteDraftDialog } from './WriteDraftDialog'
+import { ChapterFocusBanner, ChapterFocusHero } from './ChapterFocusHero'
 import { useChatController } from './useChatController'
 import { getStoredChatModelSelection, readStoredChatWebSearch, readStoredReasoningEffort } from './chatModelOptions'
 import s from './coach.module.css'
@@ -164,6 +166,7 @@ export function CoachPage() {
   }
 
   const [activeProbe, setActiveProbe] = useState<EphemeralOpeningProbe | null>(null)
+  const [pendingChapterFocus, setPendingChapterFocus] = useState<{ materialId: number; chapterId: number } | null>(null)
   const [draftHasText, setDraftHasText] = useState(false)
   const muteKey = `mx_coach_hooks_muted:${user?.id ?? 0}:${localDay()}`
   const [hooksMuted, setHooksMuted] = useState(() => {
@@ -256,6 +259,27 @@ export function CoachPage() {
     window.addEventListener('mousemove', onMove)
     window.addEventListener('mouseup', onUp)
   }
+
+  // Chapter-focused entry (/coach?material_id=X&chapter_id=Y) shows the dual-entry hero.
+  useEffect(() => {
+    const rawMat = Number(searchParams.get('material_id'))
+    const rawChap = Number(searchParams.get('chapter_id'))
+    if (routeId !== null || !Number.isSafeInteger(rawMat) || rawMat <= 0 || !Number.isSafeInteger(rawChap) || rawChap <= 0) return
+    setPendingChapterFocus({ materialId: rawMat, chapterId: rawChap })
+    setProjectId(null)
+    setActiveProbe(null)
+    setSearchParams(prev => {
+      const next = new URLSearchParams(prev)
+      next.delete('material_id')
+      next.delete('chapter_id')
+      return next
+    }, { replace: true })
+  }, [routeId, searchParams, setSearchParams])
+
+  // Clear pending chapter focus once navigating into a concrete conversation.
+  useEffect(() => {
+    if (routeId !== null) setPendingChapterFocus(null)
+  }, [routeId])
 
   // A new chat launched from a sidebar project must use that project's ID.
   // Clear the navigation hint after applying it so future plain chats do not
@@ -413,7 +437,7 @@ export function CoachPage() {
   }, [chat.messages])
 
   const empty = chat.messages.length === 0 && !chat.busy && !chat.loadingConversation
-  const showProjectWorkspace = empty && Boolean(activeProject) && !activeProbe
+  const showProjectWorkspace = empty && Boolean(activeProject) && !activeProbe && !pendingChapterFocus
   const { target: selectionTarget, dismiss: dismissSelection } = useCoachTurnSelection(
     streamRef,
     !empty && !chat.loadingConversation,
@@ -499,6 +523,41 @@ export function CoachPage() {
     return `关于《${title}》${loc}的这段原文：\n> ${text}\n\n`
   }
 
+  const activeBinding = chat.conversationBinding
+  const handleSaveChapterMindmap = useMemo(() => {
+    const matId = activeBinding?.materialId
+    const chId = activeBinding?.chapterId
+    if (!matId || !chId) return undefined
+    return async (nextSource: string) => {
+      await saveChapterMindmap(matId, chId, nextSource)
+      void qc.invalidateQueries({ queryKey: ['material', 'workspace', matId] })
+    }
+  }, [activeBinding?.chapterId, activeBinding?.materialId, qc])
+
+  const startChapterStudyMode = useCallback((
+    mode: 'guided' | 'diagnostic',
+    meta: { materialTitle: string; chapterTitle: string },
+  ) => {
+    if (!pendingChapterFocus) return
+    const { materialId, chapterId } = pendingChapterFocus
+    const sel = getStoredChatModelSelection()
+    const openingText = mode === 'guided'
+      ? `请先为「${meta.chapterTitle}」画出细粒度思维导图，然后从第 1 个核心知识点开始，用大白话和现实小例子带我学。`
+      : `「${meta.chapterTitle}」我之前学过，请直接用交互表单题卡给我出 2–3 道核心测漏题，我提交后你再针对薄弱点精讲。`
+    setPendingChapterFocus(null)
+    void chat.send(openingText, {
+      materialId,
+      chapterId,
+      studyMode: mode,
+      conversationTitle: `${meta.chapterTitle} · ${mode === 'guided' ? '精讲' : '测漏'}`.slice(0, 120),
+      providerName: sel.providerName,
+      model: sel.model,
+      reasoningEffort: readStoredReasoningEffort(),
+      webSearch: readStoredChatWebSearch(),
+      excludeStudySession: detached,
+    })
+  }, [chat, detached, pendingChapterFocus])
+
   const effectiveProjectId = showProjectWorkspace && activeProject ? activeProject.id : projectId
   const buildSendOptions = (v: ComposerSubmit) => ({
     images: v.images,
@@ -508,6 +567,9 @@ export function CoachPage() {
     webSearch: v.webSearch,
     skillId: v.skillId,
     projectId: effectiveProjectId,
+    materialId: pendingChapterFocus?.materialId,
+    chapterId: pendingChapterFocus?.chapterId,
+    studyMode: pendingChapterFocus ? ('free' as const) : undefined,
     materialIds: readerOpen && readerMaterialId ? [readerMaterialId] : undefined,
     excludeStudySession: detached,
   })
@@ -636,6 +698,16 @@ export function CoachPage() {
                 />
               }
             />
+          ) : empty && pendingChapterFocus ? (
+            <div ref={heroRef} className={s.hero}>
+              <ChapterFocusHero
+                materialId={pendingChapterFocus.materialId}
+                chapterId={pendingChapterFocus.chapterId}
+                busy={chat.busy || chat.writeBusy}
+                onStartMode={startChapterStudyMode}
+                onExit={() => setPendingChapterFocus(null)}
+              />
+            </div>
           ) : empty ? (
             <div ref={heroRef} className={s.hero}>
               <BrandMark size={36} className={s.editorialMark} />
@@ -646,6 +718,13 @@ export function CoachPage() {
             </div>
           ) : (
             <div ref={streamRef} className={s.stream} aria-live="polite" aria-busy={chat.busy}>
+              {activeBinding?.materialId && activeBinding?.chapterId && (
+                <ChapterFocusBanner
+                  materialId={activeBinding.materialId}
+                  chapterId={activeBinding.chapterId}
+                  studyMode={activeBinding.studyMode}
+                />
+              )}
               {chat.messages.map((m, i) =>
                 m.role === 'user' ? (
                   <UserTurn
@@ -720,6 +799,7 @@ export function CoachPage() {
                     onImportRoadmap={() => navigate('/roadmap', { state: { roadmapOutline: m.content } })}
                     onOpenRoadmapDraft={path => navigate(path)}
                     onConnectAI={() => setConnectAI(true)}
+                    onSaveMindmap={handleSaveChapterMindmap}
                   />
                 ),
               )}

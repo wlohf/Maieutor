@@ -24,6 +24,7 @@ import {
   forkConversation,
   getConversation,
   truncateConversation,
+  type ConversationStudyMode,
 } from '../../services/conversationApi'
 import { getConversationPath } from '../../services/conversationRoute'
 import { draftAgentWrite, executeAgentWrite, type AgentWriteDraftResponse } from '../../services/agentApi'
@@ -174,6 +175,12 @@ export const shouldCheckAgentWrite = (text: string) => WRITE_TRIGGERS.some(t => 
 
 export type OpeningProbeAttribution = Omit<OpeningProbeAnswerPayload, 'conversation_id' | 'turn_id'>
 
+export interface ConversationBinding {
+  materialId: number | null
+  chapterId: number | null
+  studyMode: ConversationStudyMode | null
+}
+
 /** The server is the source of truth for an active learning session. */
 export interface SendOptions {
   excludeStudySession?: boolean
@@ -184,6 +191,10 @@ export interface SendOptions {
   reasoningEffort?: ReasoningEffort
   webSearch?: boolean
   projectId?: number | null
+  materialId?: number | null
+  chapterId?: number | null
+  studyMode?: ConversationStudyMode | null
+  conversationTitle?: string
   skillId?: string
   steerRedirect?: boolean
   openingProbe?: OpeningProbeAttribution
@@ -208,6 +219,11 @@ export function useChatController(conversationId: number | null, options: ChatCo
   const qc = useQueryClient()
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [conversationTitle, setConversationTitle] = useState<string | null>(null)
+  const [conversationBinding, setConversationBinding] = useState<ConversationBinding>({
+    materialId: null,
+    chapterId: null,
+    studyMode: null,
+  })
   const [loadingConversation, setLoadingConversation] = useState(false)
   const [streaming, setStreaming] = useState('')
   const [busy, setBusy] = useState(false)
@@ -323,6 +339,7 @@ export function useChatController(conversationId: number | null, options: ChatCo
     if (conversationId === null) {
       setMessages([])
       setConversationTitle(null)
+      setConversationBinding({ materialId: null, chapterId: null, studyMode: null })
       setTurn(EMPTY_CTX)
       return
     }
@@ -387,6 +404,11 @@ export function useChatController(conversationId: number | null, options: ChatCo
       .then(detail => {
         if (cancelled || (abortRef.current && convRef.current === conversationId)) return
         setConversationTitle(detail.title?.trim() || null)
+        setConversationBinding({
+          materialId: detail.material_id ?? null,
+          chapterId: detail.chapter_id ?? null,
+          studyMode: (detail.study_mode as ConversationStudyMode | null) ?? null,
+        })
         setQuestionSetConversationId(detail.question_sets_available ? conversationId : null)
         setMessages(detail.messages.map(m => ({ id: m.id, ui_blocks: m.ui_blocks, role: m.role, content: m.content, image_data: m.image_data || undefined, status: m.status, turn_id: m.turn_id, process: m.process, timeline: m.timeline, consulted: m.consulted, stop_reason: m.stop_reason, memory_events: m.memory_events, drafts: m.drafts })))
         if (optionsRef.current.embedded) return
@@ -420,14 +442,28 @@ export function useChatController(conversationId: number | null, options: ChatCo
     projectId?: number | null,
     controller?: AbortController,
     deferNavigate = false,
+    binding?: { materialId?: number | null; chapterId?: number | null; studyMode?: ConversationStudyMode | null; title?: string },
   ): Promise<number> => {
     if (convRef.current) return convRef.current
     const scope = captureApiSession()
     const before = convRef.current
-    const conv = await createConversation({ ...(optionsRef.current.newTitle ? { title: optionsRef.current.newTitle } : {}), project_id: projectId ?? undefined })
+    const resolvedTitle = binding?.title || optionsRef.current.newTitle
+    const conv = await createConversation({
+      ...(resolvedTitle ? { title: resolvedTitle } : {}),
+      project_id: projectId ?? undefined,
+      ...(binding?.materialId ? { material_id: binding.materialId } : {}),
+      ...(binding?.chapterId ? { chapter_id: binding.chapterId } : {}),
+      ...(binding?.studyMode ? { study_mode: binding.studyMode } : {}),
+    })
     scope.assertActive()
     if (!mounted.current || convRef.current !== before || (controller && (abortRef.current !== controller || controller.signal.aborted))) throw new DOMException('会话已切换或生成已停止', 'AbortError')
     convRef.current = conv.id
+    setConversationTitle(conv.title?.trim() || null)
+    setConversationBinding({
+      materialId: conv.material_id ?? binding?.materialId ?? null,
+      chapterId: conv.chapter_id ?? binding?.chapterId ?? null,
+      studyMode: (conv.study_mode as ConversationStudyMode | null) ?? binding?.studyMode ?? null,
+    })
     if (before === null) {
       const targetKey = convKey(conv.id)
       const pendingNew = queuesRef.current['new']
@@ -692,7 +728,17 @@ export function useChatController(conversationId: number | null, options: ChatCo
     }
     controller.signal.addEventListener('abort', () => finish('interrupted', '生成已停止'), { once: true })
     try {
-      const convId = opts.conversationId ?? (await ensureConversation(opts.projectId, controller))
+      const convId = opts.conversationId ?? (await ensureConversation(
+        opts.projectId,
+        controller,
+        false,
+        {
+          materialId: opts.materialId,
+          chapterId: opts.chapterId,
+          studyMode: opts.studyMode,
+          title: opts.conversationTitle,
+        },
+      ))
       if (!attached()) return false
       bgEntry = {
         conversationId: convId,
@@ -1430,6 +1476,7 @@ export function useChatController(conversationId: number | null, options: ChatCo
   return {
     messages,
     conversationTitle,
+    conversationBinding,
     loadingConversation,
     streaming,
     busy,

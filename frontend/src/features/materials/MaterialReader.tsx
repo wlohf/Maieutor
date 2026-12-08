@@ -8,6 +8,7 @@ import { createSideThread } from '../../services/sideThreadsApi'
 import { createNote } from '../../services/noteApi'
 import { uploadImage } from '../../services/imageApi'
 import { ChapterQuizDialog } from '../learning/ChapterQuizDialog'
+import { MaterialWorkspacePanel } from './MaterialWorkspacePanel'
 import { SelectionPopover, type SelectionTarget } from '../coach/SelectionPopover'
 import { useCompanion } from '../companion/companionStore'
 import { useNavigate, useSearchParams } from 'react-router-dom'
@@ -260,6 +261,19 @@ export const MaterialReader = memo(function MaterialReader({
   const [alreadyPlanned, setAlreadyPlanned] = useState(false)
   const [retrying, setRetrying] = useState(false)
   const [imageLightboxOpen, setImageLightboxOpen] = useState(false)
+  const urlView = routeParams.get('view')
+  const [readerViewChoice, setReaderViewChoice] = useState<{ materialId: number; view: 'read' | 'mindmap' | 'roadmap' } | null>(null)
+  const defaultReaderView: 'read' | 'mindmap' | 'roadmap' =
+    urlView === 'mindmap' || urlView === 'roadmap'
+      ? urlView
+      : (material.content_status === 'partial' && (material.outline_status === 'ready' || material.outline_status === 'scanned')
+        ? 'mindmap'
+        : 'read')
+  const readerView: 'read' | 'mindmap' | 'roadmap' =
+    readerViewChoice && readerViewChoice.materialId === material.id ? readerViewChoice.view : defaultReaderView
+  const setReaderView = useCallback((nextView: 'read' | 'mindmap' | 'roadmap') => {
+    setReaderViewChoice({ materialId: material.id, view: nextView })
+  }, [material.id])
   const [pdfChoice, setPdfChoice] = useState<{ materialId: number; mode: 'text' | 'pdf' } | null>(null)
   const [limit, setLimit] = useState(RENDER_CHUNK)
   const [pendingJump, setPendingJump] = useState<{ entry: OutlineEntry; nonce: number } | null>(null)
@@ -857,9 +871,27 @@ export const MaterialReader = memo(function MaterialReader({
                   )}
                 </div>
               )}
+
+              {!editing && kind !== 'image' && (
+                <div style={{ marginTop: '0.65rem' }}>
+                  <Segmented
+                    size="sm"
+                    ariaLabel={tr('资料视图切换')}
+                    value={readerView}
+                    onChange={setReaderView}
+                    options={[
+                      { value: 'read', label: tr('原文阅读') },
+                      { value: 'mindmap', label: tr('全书知识导图') },
+                      { value: 'roadmap', label: tr('AI 推荐学习路线') },
+                    ]}
+                  />
+                </div>
+              )}
             </header>
 
-            {editing ? (
+            {!editing && readerView !== 'read' ? (
+              <MaterialWorkspacePanel materialId={material.id} view={readerView} />
+            ) : editing ? (
               <div className={s.editorHost}>
                 <Suspense fallback={<Skeleton height={320} radius={10} />}>
                   <MarkdownLiveEditor
@@ -934,7 +966,7 @@ export const MaterialReader = memo(function MaterialReader({
               <MaterialText materialId={material.id} content={shown} markdown={isMarkdown} outlineCount={outline.length} />
             )}
 
-            {!editing && !(kind === 'pdf' && pdfViewMode === 'pdf') && content.length > limit && (
+            {!editing && readerView === 'read' && !(kind === 'pdf' && pdfViewMode === 'pdf') && content.length > limit && (
               <div className={s.truncated}>
                 <p>
                   还有约 {formatCount(textLength(content.slice(limit)))} 字没有显示。
@@ -946,12 +978,13 @@ export const MaterialReader = memo(function MaterialReader({
             )}
           </article>
 
-          {!editing && outline.length >= 2 && (
+          {!editing && readerView === 'read' && outline.length >= 2 && (
             <Outline
               items={outline}
               scrollRoot={scrollRef}
               chapters={chapters.data}
               onJump={handleOutlineJump}
+              onStudyChapter={chapterId => navigate(`/coach?material_id=${material.id}&chapter_id=${chapterId}`)}
               onReadingChapterChange={setReadingChapterId}
             />
           )}
@@ -1067,12 +1100,14 @@ function Outline({
   chapters,
   onJump,
   onReadingChapterChange,
+  onStudyChapter,
 }: {
   items: ReturnType<typeof outlineOf>
   scrollRoot: React.RefObject<HTMLDivElement | null>
   chapters?: MaterialChapter[]
   onJump: (entry: OutlineEntry) => void
   onReadingChapterChange?: (id: number | null) => void
+  onStudyChapter?: (chapterId: number) => void
 }) {
   const [active, setActive] = useState(0)
   const minLevel = Math.min(...items.map(i => i.level))
@@ -1155,7 +1190,14 @@ function Outline({
               const concepts = projection?.concepts
               const fresh = glow.get(c.id)
               return <li key={c.id} className={s.chapter} data-has-dots={String(!!concepts?.length)}>
-                <span title={c.title}>{c.title}{fresh && <span className={s.chapterFresh}>{trf('新进展 {0}', [fresh.size])}</span>}</span>
+                <button
+                  type="button"
+                  style={{ all: 'unset', cursor: onStudyChapter ? 'pointer' : 'default', minWidth: 0, flex: 1 }}
+                  title={c.title}
+                  onClick={() => onStudyChapter?.(c.id)}
+                >
+                  {c.title}{fresh && <span className={s.chapterFresh}>{trf('新进展 {0}', [fresh.size])}</span>}
+                </button>
                 {concepts?.length
                   ? <ConceptDotsMini after={projection as ChapterProgressSnapshot} glowIds={fresh} className={s.chapterDots} />
                   : <span>{c.mastery_level != null

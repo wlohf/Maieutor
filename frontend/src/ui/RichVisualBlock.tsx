@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
-import { BookmarkPlus, Check, Code2, Copy, Download, Eye, Loader2, Maximize2, Minimize2, NotebookPen, ZoomIn, ZoomOut } from 'lucide-react'
+import { BookmarkPlus, Check, Code2, Copy, Download, Eye, Loader2, Maximize2, Minimize2, NotebookPen, Pencil, RotateCcw, Save, ZoomIn, ZoomOut } from 'lucide-react'
 import DOMPurify from 'dompurify'
 import { tr } from '../i18n'
 import { appendToQuickNote } from '../app/shell/RightUtilityRail'
@@ -147,6 +147,8 @@ export function RichVisualBlock({
   kind,
   autoPreview,
   streaming,
+  onSaveMindmap,
+  saveMindmapLabel,
   children,
 }: {
   lang: string
@@ -154,6 +156,8 @@ export function RichVisualBlock({
   kind: VisualKind
   autoPreview: boolean
   streaming?: boolean
+  onSaveMindmap?: (nextSource: string) => Promise<void>
+  saveMindmapLabel?: string
   children: ReactNode
 }) {
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '')
@@ -164,15 +168,24 @@ export function RichVisualBlock({
   const [svg, setSvg] = useState<string>('')
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set())
   const [mindmapMode, setMindmapMode] = useState<MindmapLayoutMode>('balanced')
+  const [editingMindmap, setEditingMindmap] = useState(false)
+  const [editedCode, setEditedCode] = useState(code)
+  const [savingChapterMindmap, setSavingChapterMindmap] = useState(false)
+  const [savedChapterMindmap, setSavedChapterMindmap] = useState(false)
   const [savingNote, setSavingNote] = useState(false)
   const [savedNote, setSavedNote] = useState(false)
   const [renderError, setRenderError] = useState<string>('')
   const [frameHeight, setFrameHeight] = useState(320)
   const [dark, setDark] = useState(isDarkMode)
   const copyTimer = useRef<number | null>(null)
+  useEffect(() => {
+    setEditedCode(code)
+    setSavedChapterMindmap(false)
+  }, [code])
+  const effectiveCode = editingMindmap || editedCode !== code ? editedCode : code
   const parsedMindmap = useMemo(
-    () => (kind === 'mermaid' && !streaming && isMindmapSource(lang, code) ? parseMermaidMindmap(code) : null),
-    [kind, lang, code, streaming],
+    () => (kind === 'mermaid' && !streaming && isMindmapSource(lang, effectiveCode) ? parseMermaidMindmap(effectiveCode) : null),
+    [kind, lang, effectiveCode, streaming],
   )
   const toggleCollapse = (id: string) => {
     setCollapsedIds(prev => {
@@ -325,18 +338,33 @@ export function RichVisualBlock({
   }, [expanded])
 
   const copySource = () => {
-    void navigator.clipboard?.writeText(code).then(() => {
+    void navigator.clipboard?.writeText(effectiveCode).then(() => {
       setCopied(true)
       if (copyTimer.current) window.clearTimeout(copyTimer.current)
       copyTimer.current = window.setTimeout(() => setCopied(false), 1400)
     })
   }
 
+  const saveMindmapBack = async () => {
+    if (!onSaveMindmap || savingChapterMindmap || !parsedMindmap) return
+    setSavingChapterMindmap(true)
+    try {
+      const normalized = normalizeMermaidSource(lang, effectiveCode)
+      await onSaveMindmap(normalized)
+      setSavedChapterMindmap(true)
+      toast.success(tr('已保存回本章导图，全书总导图已同步更新'))
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : tr('保存导图失败，请稍后重试'))
+    } finally {
+      setSavingChapterMindmap(false)
+    }
+  }
+
   const saveToNote = async () => {
     if (savingNote || !parsedMindmap) return
     setSavingNote(true)
     try {
-      const normalized = normalizeMermaidSource(lang, code)
+      const normalized = normalizeMermaidSource(lang, effectiveCode)
       const created = await createNote({
         title: `思维导图：${parsedMindmap.label}`.slice(0, 120),
         content: `\`\`\`mindmap\n${normalized}\n\`\`\`\n`,
@@ -431,6 +459,28 @@ export function RichVisualBlock({
                   <button
                     type="button"
                     className={s.tab}
+                    style={{ border: '1px solid var(--mx-border)', background: editingMindmap ? 'var(--mx-hover)' : 'var(--mx-raised)' }}
+                    onClick={() => setEditingMindmap(v => !v)}
+                    title={tr('在线编辑思维导图节点与层级')}
+                  >
+                    <Pencil size={12} aria-hidden />
+                    <span>{editingMindmap ? tr('收起编辑') : tr('编辑导图')}</span>
+                  </button>
+                  {onSaveMindmap && (
+                    <button
+                      type="button"
+                      className={s.mindmapSaveBtn}
+                      disabled={savingChapterMindmap}
+                      onClick={() => void saveMindmapBack()}
+                      title={tr('保存为本章定稿导图，自动合并进全书总导图')}
+                    >
+                      {savedChapterMindmap ? <Check size={12} aria-hidden /> : <Save size={12} aria-hidden />}
+                      <span>{savedChapterMindmap ? tr('已更新本章导图') : (saveMindmapLabel || tr('存为本章导图'))}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className={s.tab}
                     style={{ border: '1px solid var(--mx-border)', background: 'var(--mx-raised)' }}
                     disabled={savingNote}
                     onClick={() => void saveToNote()}
@@ -443,7 +493,7 @@ export function RichVisualBlock({
                     type="button"
                     className={s.iconBtn}
                     onClick={() => {
-                      const normalized = code.trim().replace(/^```[a-z]*\n?/i, '').replace(/\n?```$/, '').trim()
+                      const normalized = normalizeMermaidSource(lang, effectiveCode)
                       appendToQuickNote(`\`\`\`mindmap\n${normalized}\n\`\`\``, `思维导图：${parsedMindmap.label}`.slice(0, 120))
                       toast.success(tr('已追加到侧边栏随手笔记'))
                     }}
@@ -482,6 +532,52 @@ export function RichVisualBlock({
           </button>
         </div>
       </div>
+
+      {editingMindmap && kind === 'mermaid' && !streaming && (
+        <div className={s.mindmapEditor}>
+          <div className={s.mindmapEditorHead}>
+            <span>{tr('使用 2 空格缩进调整节点层级，下方思维导图实时预览')}</span>
+            <div className={s.mindmapEditorActions}>
+              {editedCode !== code && (
+                <button
+                  type="button"
+                  className={s.tab}
+                  style={{ border: '1px solid var(--mx-border)', background: 'var(--mx-raised)' }}
+                  onClick={() => {
+                    setEditedCode(code)
+                    setSavedChapterMindmap(false)
+                  }}
+                >
+                  <RotateCcw size={12} aria-hidden />
+                  <span>{tr('恢复原文')}</span>
+                </button>
+              )}
+              {onSaveMindmap && (
+                <button
+                  type="button"
+                  className={s.mindmapSaveBtn}
+                  disabled={savingChapterMindmap || !parsedMindmap}
+                  onClick={() => void saveMindmapBack()}
+                >
+                  <Save size={12} aria-hidden />
+                  <span>{tr('保存回本章导图')}</span>
+                </button>
+              )}
+            </div>
+          </div>
+          <textarea
+            className={s.mindmapTextarea}
+            aria-label={tr('思维导图源码编辑')}
+            value={editedCode}
+            onChange={e => {
+              setEditedCode(e.target.value)
+              setSavedChapterMindmap(false)
+              setSavedNote(false)
+            }}
+            spellCheck={false}
+          />
+        </div>
+      )}
 
       {showVisual ? (
         kind === 'mermaid' ? (

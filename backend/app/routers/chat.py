@@ -996,6 +996,7 @@ async def chat_send(
     selected_skill = await resolve_chat_skill_for_user(db, user_id, body.skill_id, body.message)
 
     # Verify conversation ownership if conversation_id is provided
+    conv_obj: Optional[ChatConversation] = None
     if body.conversation_id:
         conv_check = await db.execute(
             select(ChatConversation).where(
@@ -1003,7 +1004,8 @@ async def chat_send(
                 ChatConversation.user_id == user_id,
             )
         )
-        if not conv_check.scalar_one_or_none():
+        conv_obj = conv_check.scalar_one_or_none()
+        if not conv_obj:
             raise HTTPException(status_code=404, detail="对话不存在")
 
     # A06: never trust a client-supplied StudySession id. A stopped, timed
@@ -1025,6 +1027,8 @@ async def chat_send(
         manual_ids.append(body.material_id)
     if not manual_ids and session_task and session_task.get("material_id"):
         manual_ids.append(int(session_task["material_id"]))
+    if conv_obj and conv_obj.chapter_id and conv_obj.material_id:
+        manual_ids = [mid for mid in manual_ids if int(mid) != int(conv_obj.material_id)]
 
     # One opt-in JEV route decides optional note RAG and main-model tools.
     # Explicit attachments, owner scope and actual tool execution stay app-owned.
@@ -1076,6 +1080,20 @@ async def chat_send(
     history_rows = await load_coach_history(db, user_id, body.conversation_id,
                                             exclude_turn_id=str(body.turn_id))
     messages = [entry.wire() for entry in history_rows]
+    if conv_obj and conv_obj.chapter_id:
+        from app.services.chapter_focus_service import build_chapter_focus_context
+        chapter_focus = await build_chapter_focus_context(
+            db,
+            user_id=user_id,
+            chapter_id=int(conv_obj.chapter_id),
+            study_mode=conv_obj.study_mode,
+            is_opening_turn=(len(history_rows) == 0),
+        )
+        if chapter_focus:
+            system_prompt += "\n" + chapter_focus["prompt_block"]
+            det_mat = chapter_focus.get("detected_material")
+            if det_mat and not any(d.get("id") == det_mat["id"] for d in detected):
+                detected.append(det_mat)
     from app.services.coach_conversation_search import recent_conversations_block
     recent = ("" if context_builder.source_diagnostics.get("zero_hit") else
               await recent_conversations_block(db, user_id, body.conversation_id))
@@ -1561,6 +1579,7 @@ async def chat_send_sync(
     selected_skill = await resolve_chat_skill_for_user(db, user_id, body.skill_id, body.message)
 
     # Verify conversation ownership if conversation_id is provided
+    conv_obj_sync: Optional[ChatConversation] = None
     if body.conversation_id:
         conv_check = await db.execute(
             select(ChatConversation).where(
@@ -1568,13 +1587,16 @@ async def chat_send_sync(
                 ChatConversation.user_id == user_id,
             )
         )
-        if not conv_check.scalar_one_or_none():
+        conv_obj_sync = conv_check.scalar_one_or_none()
+        if not conv_obj_sync:
             raise HTTPException(status_code=404, detail="对话不存在")
 
     # 合并手动选择的资料 ID
     manual_ids: List[int] = list(body.material_ids or [])
     if body.material_id and body.material_id not in manual_ids:
         manual_ids.append(body.material_id)
+    if conv_obj_sync and conv_obj_sync.chapter_id and conv_obj_sync.material_id:
+        manual_ids = [mid for mid in manual_ids if int(mid) != int(conv_obj_sync.material_id)]
 
     context_builder = ContextBuilder()
     system_prompt, detected, auto_selected = await _resolve_materials_and_build_prompt(
@@ -1609,6 +1631,20 @@ async def chat_send_sync(
     history_rows = await load_coach_history(db, user_id, body.conversation_id,
                                             exclude_turn_id=str(body.turn_id))
     messages = [entry.wire() for entry in history_rows]
+    if conv_obj_sync and conv_obj_sync.chapter_id:
+        from app.services.chapter_focus_service import build_chapter_focus_context
+        chapter_focus = await build_chapter_focus_context(
+            db,
+            user_id=user_id,
+            chapter_id=int(conv_obj_sync.chapter_id),
+            study_mode=conv_obj_sync.study_mode,
+            is_opening_turn=(len(history_rows) == 0),
+        )
+        if chapter_focus:
+            system_prompt += "\n" + chapter_focus["prompt_block"]
+            det_mat = chapter_focus.get("detected_material")
+            if det_mat and not any(d.get("id") == det_mat["id"] for d in detected):
+                detected.append(det_mat)
     from app.services.coach_conversation_search import recent_conversations_block
     recent = ("" if context_builder.source_diagnostics.get("zero_hit") else
               await recent_conversations_block(db, user_id, body.conversation_id))

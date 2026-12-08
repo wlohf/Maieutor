@@ -22,11 +22,13 @@ function CodeBlock({
   streaming,
   resolveImageSrc,
   onOpenMaterial,
+  onSaveMindmap,
 }: {
   children: ReactNode
   streaming?: boolean
   resolveImageSrc?: (src: string) => string
   onOpenMaterial?: (materialId: number) => void
+  onSaveMindmap?: (nextSource: string) => Promise<void>
 }) {
   const [copied, setCopied] = useState(false)
   const [expanded, setExpanded] = useState(false)
@@ -65,6 +67,7 @@ function CodeBlock({
         kind={visual.kind}
         autoPreview={visual.autoPreview}
         streaming={streaming}
+        onSaveMindmap={onSaveMindmap}
       >
         {children}
       </RichVisualBlock>
@@ -404,6 +407,7 @@ interface ProseContextValue {
   streaming?: boolean
   resolveImageSrc?: (src: string) => string
   onOpenMaterial?: (materialId: number) => void
+  onSaveMindmap?: (nextSource: string) => Promise<void>
 }
 
 const ProseContext = createContext<ProseContextValue>({})
@@ -434,12 +438,13 @@ function ProseImageSlot({ src, alt }: { src?: string; alt?: string }) {
 }
 
 function ProsePreSlot({ children }: { children?: ReactNode }) {
-  const { streaming, resolveImageSrc, onOpenMaterial } = useContext(ProseContext)
+  const { streaming, resolveImageSrc, onOpenMaterial, onSaveMindmap } = useContext(ProseContext)
   return (
     <CodeBlock
       streaming={streaming}
       resolveImageSrc={resolveImageSrc}
       onOpenMaterial={onOpenMaterial}
+      onSaveMindmap={onSaveMindmap}
     >
       {children}
     </CodeBlock>
@@ -469,20 +474,22 @@ export const Prose = memo(function Prose({
   className,
   resolveImageSrc,
   onOpenMaterial,
+  onSaveMindmap,
 }: {
   children: string
   streaming?: boolean
   className?: string
   resolveImageSrc?: (src: string) => string
   onOpenMaterial?: (materialId: number) => void
+  onSaveMindmap?: (nextSource: string) => Promise<void>
 }) {
   const normalized = useMemo(
     () => normalizeModelMarkdown(resolveImageSrc ? normalizeWikiImages(children) : children),
     [children, resolveImageSrc],
   )
   const proseCtx = useMemo(
-    () => ({ streaming, resolveImageSrc, onOpenMaterial }),
-    [onOpenMaterial, resolveImageSrc, streaming],
+    () => ({ streaming, resolveImageSrc, onOpenMaterial, onSaveMindmap }),
+    [onOpenMaterial, onSaveMindmap, resolveImageSrc, streaming],
   )
   return (
     <div className={cx(s.prose, className)}>

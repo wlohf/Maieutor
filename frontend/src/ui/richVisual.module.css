@@ -167,3 +167,68 @@
   border: 0 !important;
   border-radius: 0 !important;
 }
+
+.mindmapEditor {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  padding: 0.7rem 0.85rem;
+  border-bottom: 1px solid var(--mx-border);
+  background: var(--mx-canvas);
+}
+
+.mindmapEditorHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  font-size: var(--mx-type-caption);
+  color: var(--mx-text-3);
+}
+
+.mindmapEditorActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.mindmapTextarea {
+  width: 100%;
+  min-height: 140px;
+  max-height: 280px;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--mx-border);
+  border-radius: var(--mx-r-sm);
+  background: var(--mx-surface);
+  color: var(--mx-text);
+  font-family: var(--mx-font-mono);
+  font-size: 12.5px;
+  line-height: 1.55;
+  resize: vertical;
+}
+
+.mindmapTextarea:focus {
+  outline: none;
+  border-color: var(--mx-border-strong);
+}
+
+.mindmapSaveBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28rem;
+  padding: 0.22rem 0.6rem;
+  border: 1px solid var(--mx-ink-line);
+  border-radius: var(--mx-r-xs);
+  background: color-mix(in srgb, var(--mx-ink-line) 12%, var(--mx-surface));
+  color: var(--mx-ink-text);
+  font-size: var(--mx-type-caption);
+  font-weight: 560;
+  cursor: pointer;
+}
+
+.mindmapSaveBtn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+

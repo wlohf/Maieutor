@@ -286,6 +286,7 @@ export const CoachTurn = memo(function CoachTurn({
   onOpenRoadmapDraft,
   onConnectAI,
   onResumed,
+  onSaveMindmap,
   questionSets,
 }: {
   content: string
@@ -313,6 +314,7 @@ export const CoachTurn = memo(function CoachTurn({
   onOpenRoadmapDraft?: (path: string) => void
   onConnectAI?: () => void
   onResumed?: () => void | Promise<void>
+  onSaveMindmap?: (nextSource: string) => Promise<void>
   questionSets?: { userId: number; messageId: number; blocks: unknown; onAppend: (text: string, source: string) => boolean }
 }) {
   const [copied, setCopied] = useState(false)
@@ -452,6 +454,7 @@ export const CoachTurn = memo(function CoachTurn({
                       streaming={!!streaming && idx === timeline.length - 1}
                       resolveImageSrc={resolveCoachImageSrc}
                       onOpenMaterial={onOpenMaterial ? openCitedMaterial : undefined}
+                      onSaveMindmap={onSaveMindmap}
                     >
                       {item.text}
                     </Prose>
@@ -487,6 +490,7 @@ export const CoachTurn = memo(function CoachTurn({
                     streaming={streaming}
                     resolveImageSrc={resolveCoachImageSrc}
                     onOpenMaterial={onOpenMaterial ? openCitedMaterial : undefined}
+                    onSaveMindmap={onSaveMindmap}
                   >
                     {content}
                   </Prose>

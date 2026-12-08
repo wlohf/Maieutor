@@ -473,3 +473,361 @@ def extract_text_isolated(file_path: Path, max_chars: int, timeout_seconds: floa
     if file_path.suffix.lower() in _IN_PROCESS_EXTENSIONS:
         return extract_text(file_path, max_chars)
     return run_in_killable_subprocess(extract_text, (file_path, max_chars), timeout_seconds)
+
+
+_TOC_LINE_RE = re.compile(
+    r"^\s*((?:第[一二三四五六七八九十百零\d]+[章节篇部分]|Chapter\s+(?:\d+|[IVXLCDM]+)|[1-9]\d?(?:\.\d+){0,2})[^\n]{0,90}?)\s*(?:\.{2,}|·{2,}|…+|\s{2,})\s*(\d{1,5})\s*$",
+    re.IGNORECASE,
+)
+_SUB_HEADING_RE = re.compile(
+    r"^\s*(?:#{2,4}\s+(.+?)\s*#*|((?:第[一二三四五六七八九十百零\d]+节|[1-9]\d?\.[1-9]\d?(?:\.\d+)?)\s+[^\n]{2,80}))\s*$"
+)
+
+
+def _flatten_pdf_outline_items(reader: Any, outline: Any, level: int = 1, max_level: int = 2) -> list[tuple[str, int, int]]:
+    items: list[tuple[str, int, int]] = []
+    if not isinstance(outline, list):
+        return items
+    for entry in outline:
+        if isinstance(entry, list):
+            if level < max_level:
+                items.extend(_flatten_pdf_outline_items(reader, entry, level + 1, max_level))
+            continue
+        if level > max_level:
+            continue
+        title = str(getattr(entry, "title", "") or (entry.get("/Title") if isinstance(entry, dict) else "")).strip()
+        title = " ".join(title.split())
+        if not title:
+            continue
+        try:
+            page_idx = reader.get_destination_page_number(entry)
+        except Exception:
+            continue
+        if page_idx is not None and int(page_idx) >= 0:
+            items.append((title[:180], level, int(page_idx) + 1))
+    return items
+
+
+def _assign_page_ranges(raw_entries: list[tuple[str, int, int]], page_count: int, max_chapters: int) -> list[dict[str, Any]]:
+    """Assign 1-based inclusive [page_start, page_end] to hierarchical TOC entries."""
+    if not raw_entries or page_count <= 0:
+        return []
+    # Keep entries in ascending page order without exact duplicates on same title+page.
+    deduped: list[tuple[str, int, int]] = []
+    seen: set[tuple[str, int]] = set()
+    for title, level, p_start in raw_entries:
+        clamped = max(1, min(page_count, int(p_start)))
+        key = (title.casefold(), clamped)
+        if key in seen:
+            continue
+        seen.add(key)
+        deduped.append((title, level, clamped))
+        if len(deduped) >= max_chapters:
+            break
+
+    # Compute top-level end boundaries first so children never spill into the next chapter.
+    top_indices = [i for i, (_, lvl, _) in enumerate(deduped) if lvl == 1]
+    top_end: dict[int, int] = {}
+    for pos, idx in enumerate(top_indices):
+        p_start = deduped[idx][2]
+        if pos + 1 < len(top_indices):
+            next_start = deduped[top_indices[pos + 1]][2]
+            p_end = max(p_start, next_start - 1 if next_start > p_start else p_start)
+        else:
+            p_end = page_count
+        top_end[idx] = min(page_count, p_end)
+
+    entries: list[dict[str, Any]] = []
+    current_parent_end = page_count
+    for idx, (title, level, p_start) in enumerate(deduped):
+        if level == 1:
+            p_end = top_end.get(idx, page_count)
+            current_parent_end = p_end
+        else:
+            next_start = deduped[idx + 1][2] if idx + 1 < len(deduped) else current_parent_end + 1
+            candidate_end = next_start - 1 if next_start > p_start else p_start
+            p_end = max(p_start, min(current_parent_end, candidate_end))
+        entries.append({
+            "title": title,
+            "level": level,
+            "page_start": p_start,
+            "page_end": min(page_count, max(p_start, p_end)),
+        })
+    return entries
+
+
+def extract_pdf_toc_fast(
+    file_path: Path,
+    max_toc_scan_pages: int = 15,
+    max_chapters: int = 80,
+) -> dict[str, Any]:
+    """Fast O(TOC) PDF chapter skeleton extractor that never parses an entire 500+ page book.
+
+    Priority:
+      1. Built-in PDF bookmarks (``reader.outline``) — sub-second even on 100MB+ PDFs.
+      2. First ``max_toc_scan_pages`` pages text-based TOC scan.
+      3. Deterministic 25-page chunks so bookmarkless large PDFs still open immediately.
+    Also probes up to 5 early pages to detect image-only scanned PDFs.
+    """
+    from pypdf import PdfReader
+
+    reader = PdfReader(str(file_path))
+    page_count = len(reader.pages)
+    if page_count <= 0:
+        return {"entries": [], "page_count": 0, "source": "none", "is_scanned": False, "sample_text": ""}
+
+    # 1. Probe up to 5 sample pages for text-layer presence & opening preview.
+    probe_indices: list[int] = []
+    for candidate in (0, 1, 2, 4, 9, page_count // 2):
+        if 0 <= candidate < page_count and candidate not in probe_indices:
+            probe_indices.append(candidate)
+        if len(probe_indices) >= 5:
+            break
+
+    probe_texts: dict[int, str] = {}
+    total_non_ws = 0
+    for idx in probe_indices:
+        try:
+            txt = (reader.pages[idx].extract_text() or "").strip()
+        except Exception:
+            txt = ""
+        probe_texts[idx] = txt
+        total_non_ws += len(re.sub(r"\s+", "", txt))
+
+    is_scanned = total_non_ws < 30
+
+    # 2. Try built-in PDF bookmarks first (never extracts all pages).
+    bookmark_raw: list[tuple[str, int, int]] = []
+    try:
+        outline = reader.outline
+        if outline:
+            bookmark_raw = _flatten_pdf_outline_items(reader, outline, level=1, max_level=2)
+    except Exception:
+        bookmark_raw = []
+
+    entries: list[dict[str, Any]] = []
+    source = "none"
+    if bookmark_raw:
+        entries = _assign_page_ranges(bookmark_raw, page_count, max_chapters)
+        source = "pdf_bookmarks"
+
+    # 3. Bookmarkless fallback: scan ONLY the first `max_toc_scan_pages` pages for TOC lines.
+    toc_scan_texts: list[str] = []
+    if not entries and not is_scanned:
+        scan_limit = min(page_count, max_toc_scan_pages)
+        parsed_toc: list[tuple[str, int, int]] = []
+        for idx in range(scan_limit):
+            txt = probe_texts.get(idx)
+            if txt is None:
+                try:
+                    txt = (reader.pages[idx].extract_text() or "").strip()
+                except Exception:
+                    txt = ""
+            if txt:
+                toc_scan_texts.append(f"[第 {idx + 1} 页]\n{txt}")
+                for line in txt.splitlines():
+                    m = _TOC_LINE_RE.match(line.strip())
+                    if not m:
+                        continue
+                    title = " ".join(m.group(1).strip().split())
+                    try:
+                        p_num = int(m.group(2))
+                    except ValueError:
+                        continue
+                    if 1 <= p_num <= page_count and len(title) >= 2:
+                        lvl = 2 if re.match(r"^\d+\.\d+", title) else 1
+                        parsed_toc.append((title[:180], lvl, p_num))
+        # Filter to a monotonically non-decreasing sequence of at least 3 TOC rows.
+        monotonic: list[tuple[str, int, int]] = []
+        last_p = 0
+        for row in parsed_toc:
+            if row[2] >= last_p:
+                monotonic.append(row)
+                last_p = row[2]
+        if len(monotonic) >= 3:
+            entries = _assign_page_ranges(monotonic, page_count, max_chapters)
+            source = "pdf_toc_scan"
+
+    # 4. Final fallback for bookmarkless / scanned large PDFs: clean ~25-page sections.
+    if not entries and page_count >= 1:
+        chunk_pages = 25 if page_count > 30 else page_count
+        part = 1
+        start = 1
+        while start <= page_count and len(entries) < max_chapters:
+            end = min(page_count, start + chunk_pages - 1)
+            entries.append({
+                "title": f"第 {part} 部分（第 {start}–{end} 页）" if page_count > chunk_pages else f"全文（第 1–{page_count} 页）",
+                "level": 1,
+                "page_start": start,
+                "page_end": end,
+            })
+            start = end + 1
+            part += 1
+        source = "pdf_scanned" if is_scanned else "pdf_page_chunks"
+
+    # Assemble a lightweight preview text (<= 6,000 chars) for quick browsing & AI routing.
+    preview_parts: list[str] = []
+    if entries:
+        toc_lines = [
+            f"{'  ' if e['level'] > 1 else ''}- {e['title']} (P.{e['page_start']}-{e['page_end']})"
+            for e in entries[:50]
+        ]
+        preview_parts.append("## 目录骨架\n" + "\n".join(toc_lines))
+    if toc_scan_texts:
+        preview_parts.append("\n\n".join(toc_scan_texts[:3]))
+    else:
+        for idx in sorted(probe_texts)[:3]:
+            if probe_texts[idx]:
+                preview_parts.append(f"[第 {idx + 1} 页]\n{probe_texts[idx][:1600]}")
+    sample_text = "\n\n".join(part for part in preview_parts if part.strip())[:6000]
+
+    return {
+        "entries": entries,
+        "page_count": page_count,
+        "source": source,
+        "is_scanned": is_scanned,
+        "sample_text": sample_text,
+    }
+
+
+def extract_pdf_toc_fast_isolated(
+    file_path: Path,
+    max_toc_scan_pages: int = 15,
+    max_chapters: int = 80,
+    timeout_seconds: float = 12.0,
+) -> dict[str, Any]:
+    """Run ``extract_pdf_toc_fast`` in a killable child process with a strict deadline."""
+    return run_in_killable_subprocess(
+        extract_pdf_toc_fast,
+        (file_path, max_toc_scan_pages, max_chapters),
+        timeout_seconds,
+    )
+
+
+def extract_pdf_page_range(
+    file_path: Path,
+    page_start: int,
+    page_end: int,
+    max_chars: int = 180_000,
+) -> str:
+    """Extract text ONLY from the inclusive 1-based page range [page_start, page_end]."""
+    from pypdf import PdfReader
+
+    reader = PdfReader(str(file_path))
+    total_pages = len(reader.pages)
+    if total_pages <= 0:
+        return ""
+    start = max(1, min(total_pages, int(page_start)))
+    end = max(start, min(total_pages, int(page_end)))
+
+    blocks: list[str] = []
+    total = 0
+    for page_no in range(start, end + 1):
+        try:
+            raw = (reader.pages[page_no - 1].extract_text() or "").strip()
+        except Exception:
+            raw = ""
+        if not raw:
+            continue
+        remaining = max_chars - total
+        if remaining <= 0:
+            break
+        marked = f"[第 {page_no} 页]\n{raw}"
+        piece = marked[:remaining]
+        blocks.append(piece)
+        total += len(piece)
+    return "\n\n".join(blocks)
+
+
+def extract_pdf_page_range_isolated(
+    file_path: Path,
+    page_start: int,
+    page_end: int,
+    max_chars: int = 180_000,
+    timeout_seconds: float = 15.0,
+) -> str:
+    """Extract a PDF page range inside a bounded killable child process."""
+    return run_in_killable_subprocess(
+        extract_pdf_page_range,
+        (file_path, page_start, page_end, max_chars),
+        timeout_seconds,
+    )
+
+
+def split_long_chapter_sections(
+    content: str,
+    *,
+    threshold: int = 25_000,
+    max_sections: int = 12,
+) -> list[dict[str, Any]]:
+    """Auto-split an oversized chapter (> threshold chars) into focused child sub-sections."""
+    text = (content or "").strip()
+    if len(text) <= threshold:
+        return []
+
+    # First try detecting sub-headings inside the chapter text.
+    hits: list[tuple[int, str]] = []
+    cursor = 0
+    for line in text.splitlines(keepends=True):
+        m = _SUB_HEADING_RE.match(line.rstrip("\r\n"))
+        if m:
+            title = (m.group(1) or m.group(2) or "").strip()
+            if title and (not hits or cursor - hits[-1][0] >= 1800):
+                hits.append((cursor, title[:120]))
+        cursor += len(line)
+
+    sections: list[dict[str, Any]] = []
+    if len(hits) >= 2:
+        # Merge adjacent headings if there are more than max_sections.
+        if len(hits) > max_sections:
+            step = max(1, len(hits) // max_sections)
+            hits = hits[::step][:max_sections]
+        for idx, (start, title) in enumerate(hits):
+            end = hits[idx + 1][0] if idx + 1 < len(hits) else len(text)
+            body = text[start:end].strip()
+            if not body:
+                continue
+            pages = extract_page_numbers(body, limit=500)
+            sections.append({
+                "title": title,
+                "content": body,
+                "page_start": min(pages) if pages else None,
+                "page_end": max(pages) if pages else None,
+            })
+        if len(sections) >= 2:
+            return sections
+
+    # Fallback: split cleanly on [第 N 页] boundaries or paragraphs into ~18,000-char parts.
+    target_parts = min(max_sections, max(2, (len(text) + 17_999) // 18_000))
+    chunk_size = max(4_000, len(text) // target_parts)
+    pos = 0
+    part_no = 1
+    while pos < len(text) and part_no <= max_sections:
+        if part_no == max_sections or pos + chunk_size >= len(text):
+            end = len(text)
+        else:
+            # Prefer snapping to a page marker or double newline near target boundary.
+            window_start = pos + int(chunk_size * 0.75)
+            window_end = min(len(text), pos + int(chunk_size * 1.25))
+            page_match = _PAGE_MARKER_RE.search(text, window_start, window_end)
+            if page_match:
+                end = page_match.start()
+            else:
+                para = text.find("\n\n", window_start, window_end)
+                end = para + 2 if para >= 0 else min(len(text), pos + chunk_size)
+        body = text[pos:end].strip()
+        if body:
+            pages = extract_page_numbers(body, limit=500)
+            p_start = min(pages) if pages else None
+            p_end = max(pages) if pages else None
+            suffix = f"（P.{p_start}-{p_end}）" if p_start and p_end else ""
+            sections.append({
+                "title": f"第 {part_no} 小节{suffix}",
+                "content": body,
+                "page_start": p_start,
+                "page_end": p_end,
+            })
+            part_no += 1
+        pos = end
+    return sections if len(sections) >= 2 else []
+

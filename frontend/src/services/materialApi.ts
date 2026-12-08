@@ -16,6 +16,9 @@ export interface MaterialItem {
   file_type?: string | null
   content?: string | null
   content_status?: string | null
+  outline_status?: string | null
+  page_count?: number | null
+  book_mindmap_source?: string | null
   created_at: string
   updated_at: string
   project_ids?: number[] | null
@@ -51,6 +54,13 @@ export interface MaterialChapter {
   title: string
   parent_id?: number | null
   order_index?: number | null
+  page_start?: number | null
+  page_end?: number | null
+  content_status?: string | null
+  has_content?: boolean
+  has_mindmap?: boolean
+  mindmap_source?: string | null
+  mindmap_updated_at?: string | null
   mastery_level?: number | null
   mastery_projection?: import('./learningApi').ChapterMasteryProjection
 }
@@ -254,4 +264,136 @@ export async function deleteMaterial(materialId: number): Promise<void> {
 
 export async function listMaterialChapters(materialId: number): Promise<MaterialChapter[]> {
   return apiFetch<MaterialChapter[]>(`/api/materials/${materialId}/chapters`)
+}
+
+export interface DynamicRoadmapStep {
+  order: number
+  chapter_id: number
+  title: string
+  stage: string
+  priority: 'core' | 'recommended' | 'optional'
+  skippable: boolean
+  skip_reason?: string | null
+  reason: string
+  prerequisites: number[]
+  estimated_minutes: number
+}
+
+export interface DynamicMaterialRoadmap {
+  generated_by: 'ai' | 'rules'
+  reordered: boolean
+  summary: string
+  user_intent?: string | null
+  updated_at?: string | null
+  steps: DynamicRoadmapStep[]
+}
+
+export interface MaterialWorkspace {
+  material_id: number
+  title: string
+  file_type?: string | null
+  page_count?: number | null
+  outline_status: string
+  is_scanned: boolean
+  goal_id?: number | null
+  book_mindmap_source: string
+  merged_mindmap_source: string
+  chapters_with_mindmap: number
+  dynamic_roadmap: DynamicMaterialRoadmap
+  chapters: MaterialChapter[]
+}
+
+export interface ChapterExtractResult {
+  chapter_id: number
+  material_id: number
+  title: string
+  page_start?: number | null
+  page_end?: number | null
+  content_status: string
+  content: string
+  extracted_now: boolean
+  is_scanned: boolean
+  subchapters_created: number
+  subchapters: Array<{
+    id: number
+    title: string
+    page_start?: number | null
+    page_end?: number | null
+    content_status?: string | null
+  }>
+}
+
+export interface ChapterMindmapSaveResult {
+  material_id: number
+  chapter_id: number
+  title: string
+  mindmap_source: string
+  mindmap_updated_at?: string | null
+  merged_mindmap_source: string
+  chapters_with_mindmap: number
+  total_chapters: number
+}
+
+export interface MergedMindmapResult {
+  material_id: number
+  title: string
+  merged_mindmap_source: string
+  chapters_with_mindmap: number
+  total_chapters: number
+}
+
+export interface ExportMindmapNoteResult {
+  note_id: number
+  title: string
+  material_id: number
+  chapter_id?: number | null
+  scope: 'chapter' | 'merged'
+}
+
+export async function getMaterialWorkspace(materialId: number): Promise<MaterialWorkspace> {
+  return apiFetch<MaterialWorkspace>(`/api/materials/${materialId}/workspace`)
+}
+
+export async function prepareMaterialWorkspace(
+  materialId: number,
+  options: { user_intent?: string; force_refresh?: boolean } = {},
+): Promise<MaterialWorkspace> {
+  return apiFetch<MaterialWorkspace>(`/api/materials/${materialId}/workspace/prepare`, {
+    method: 'POST',
+    body: JSON.stringify(options),
+  })
+}
+
+export async function extractMaterialChapter(
+  materialId: number,
+  chapterId: number,
+): Promise<ChapterExtractResult> {
+  return apiFetch<ChapterExtractResult>(`/api/materials/${materialId}/chapters/${chapterId}/extract`, {
+    method: 'POST',
+  })
+}
+
+export async function saveChapterMindmap(
+  materialId: number,
+  chapterId: number,
+  mindmapSource: string,
+): Promise<ChapterMindmapSaveResult> {
+  return apiFetch<ChapterMindmapSaveResult>(`/api/materials/${materialId}/chapters/${chapterId}/mindmap`, {
+    method: 'PUT',
+    body: JSON.stringify({ mindmap_source: mindmapSource }),
+  })
+}
+
+export async function getMergedMaterialMindmap(materialId: number): Promise<MergedMindmapResult> {
+  return apiFetch<MergedMindmapResult>(`/api/materials/${materialId}/mindmap/merged`)
+}
+
+export async function exportMaterialMindmapToNote(
+  materialId: number,
+  body: { scope: 'chapter' | 'merged'; chapter_id?: number; title?: string },
+): Promise<ExportMindmapNoteResult> {
+  return apiFetch<ExportMindmapNoteResult>(`/api/materials/${materialId}/mindmap/export-note`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
 }
