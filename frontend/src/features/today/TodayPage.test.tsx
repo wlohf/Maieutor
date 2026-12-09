@@ -10,7 +10,10 @@ import { TodayPage } from './TodayPage'
 const mocks = vi.hoisted(() => ({
   getLearningFocus: vi.fn(),
   listCoachNudges: vi.fn(),
+  listCoachInsights: vi.fn(),
   markCoachNudgeShown: vi.fn(),
+  markCoachInsightShown: vi.fn(),
+  respondToCoachInsight: vi.fn(),
   getCoachPersonas: vi.fn(),
   listGoals: vi.fn(),
   updateGoalTask: vi.fn(),
@@ -28,7 +31,10 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../../services/coachApi', () => ({
   getLearningFocus: mocks.getLearningFocus,
   listCoachNudges: mocks.listCoachNudges,
+  listCoachInsights: mocks.listCoachInsights,
   markCoachNudgeShown: mocks.markCoachNudgeShown,
+  markCoachInsightShown: mocks.markCoachInsightShown,
+  respondToCoachInsight: mocks.respondToCoachInsight,
   getCoachPersonas: mocks.getCoachPersonas,
   recordCoachNudgeFeedback: vi.fn(),
   startCoachNudgeAction: vi.fn(),
@@ -157,6 +163,7 @@ beforeEach(() => {
   root = createRoot(host)
   mocks.getLearningFocus.mockResolvedValue(null)
   mocks.listCoachNudges.mockResolvedValue([])
+  mocks.listCoachInsights.mockResolvedValue(null)
   mocks.markCoachNudgeShown.mockResolvedValue({ id: 'cn_1', status: 'shown' })
   mocks.getCoachPersonas.mockResolvedValue([{ id: 'p1', name: '严格导师', active: true }])
   mocks.listGoals.mockResolvedValue([{ id: 1, title: '数据库内核', status: 'active' }])

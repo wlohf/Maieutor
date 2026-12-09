@@ -574,6 +574,25 @@ async def _resolve_materials_and_build_prompt(
         except Exception as _ape:
             logger.warning("无感方法模板自动激活失败: %s", safe_exception_summary(_ape))
 
+    # Structural retrieval and GROW continuation share the real main-chat path.
+    if chat_mode in ("normal", "coach"):
+        try:
+            from app.services.coach_preference_service import get_or_create_coach_preferences
+            from app.services.cross_domain_transfer_service import (
+                find_cross_domain_transfer_bridges, build_transfer_prompt,
+            )
+            from app.services.metacognitive_synthesis_service import grow_conversation_context
+            async with db.begin_nested():
+                transfer_prefs = await get_or_create_coach_preferences(db, user_id)
+                if transfer_prefs["cross_domain_transfer_enabled"]:
+                    bridges = await find_cross_domain_transfer_bridges(
+                        db, user_id, message=message, material_ids=all_ids,
+                    )
+                    system_prompt += build_transfer_prompt(bridges)
+                system_prompt += await grow_conversation_context(db, user_id, conversation_id)
+        except Exception as exc:
+            logger.warning("结构迁移或觉察上下文暂不可用 error_type=%s", type(exc).__name__)
+
     # 记忆和摘要
     if chat_mode in ("normal", "coach"):
         try:

@@ -38,6 +38,9 @@ class Concept(Base):
     name = Column(String(120), nullable=False, comment="概念名（展示用）")
     name_normalized = Column(String(120), nullable=False, index=True, comment="归一化名（去重用）")
     description = Column(Text, nullable=True, comment="概念简述")
+    domain_tag = Column(String(60), nullable=True, index=True)
+    structural_archetype = Column(String(60), nullable=True, index=True)
+    mechanism_abstract = Column(Text, nullable=True)
     mastery = Column(
         Float,
         nullable=False,
@@ -62,7 +65,8 @@ class ConceptEdge(Base):
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
     from_concept_id = Column(Integer, ForeignKey("concepts.id", ondelete="CASCADE"), nullable=False, index=True)
     to_concept_id = Column(Integer, ForeignKey("concepts.id", ondelete="CASCADE"), nullable=False, index=True)
-    edge_type = Column(String(30), nullable=False, comment="prerequisite_of | related_to")
+    edge_type = Column(String(30), nullable=False, comment="prerequisite_of | related_to | analogous_to")
+    rationale = Column(Text, nullable=True)
     confidence = Column(Float, nullable=False, default=0.6, comment="关系置信度 0-1")
     source = Column(String(40), nullable=False, default="extract")
     review_status = Column(String(20), nullable=False, default="confirmed", server_default="confirmed")

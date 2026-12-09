@@ -16,7 +16,7 @@ import { CompanionArtwork } from '../../companion/CompanionArtwork'
 import { useShell } from '../../../app/shell/shellStore'
 import { useAuthStore } from '../../../stores/authStore'
 import { tr, trf } from '../../../i18n'
-import { parseServerTime } from '../../../lib/dates'
+import { formatStamp, parseServerTime } from '../../../lib/dates'
 
 const ORB_STYLES: Array<{ value: CoachOrbStyle; label: string; hint: string }> = [
   { value: 'lantern', label: '书斋提灯', hint: '悬空宣纸风灯' },
@@ -82,6 +82,7 @@ export function CoachSection() {
       study_window_time: previous?.study_window_time,
       study_window_default: previous?.study_window_default,
       dependency_notice_due: previous?.dependency_notice_due,
+      last_awakened_at: updated.last_awakened_at ?? previous?.last_awakened_at,
     }))
     setOrbAppearance({
       orbName: updated.orb_name ?? null,
@@ -204,13 +205,13 @@ export function CoachSection() {
   }
   return <>
     <Group title="教练性格" desc="只改变说话方式，不会改变教学原则和评分。"><CoachPersonaSelector /></Group>
-    <Group title="主动程度" desc="教练宁可少说一句，也不想变成另一个通知收件箱。">
-      {!p.enabled && <Notice>教练已关闭，只在你提问时回应。</Notice>}
-      <fieldset aria-label="主动程度" disabled={!p.enabled || saving} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
+    <Group title="主动开口频率与渠道" desc="只控制教练是否及多久主动开口提醒（今日卡片、伙伴气泡、桌面通知），不影响后台静默思考与记忆整理。">
+      {!p.enabled && <Notice>教练已关闭主动提醒，只在你提问时回应；后台静默记忆整理不受影响。</Notice>}
+      <fieldset aria-label="主动开口频率与渠道" disabled={!p.enabled || saving} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
         <div className={s.stack}>
-          <Segmented ariaLabel="主动程度" value={level} options={[{value:'quiet',label:'安静'},{value:'medium',label:'中等'},{value:'active',label:'积极'}]}
+          <Segmented ariaLabel="主动开口频率" value={level} options={[{value:'quiet',label:'安静'},{value:'medium',label:'中等'},{value:'active',label:'积极'}]}
             onChange={v => set({proactivity_level:v, proactive_enabled:v !== 'quiet', max_nudges_per_day:CAPS[v]})} />
-          <p style={{ margin: 0 }}>{level === 'quiet' ? tr('只保留晚上的复习提醒，教练不会主动找你。')
+          <p style={{ margin: 0 }}>{level === 'quiet' ? tr('只保留晚上的复习提醒，教练不会主动找你；后台记忆整理与洞察仍可独立开启。')
             : level === 'medium' ? tr('每天最多 3 条 · 中午 12:30、学习前、晚上 21:30')
             : tr('每天最多 5 条 · 9:00、12:30、16:00、学习前、21:30')}</p>
           {level !== 'quiet' && <>
@@ -228,6 +229,52 @@ export function CoachSection() {
           </>}
         </div>
       </fieldset>
+    </Group>
+    <Group title="后台静默思考与记忆整理" desc="即使关闭主动打扰，教练仍可在后台安静整理记忆与串联知识规律，随时供对话调用。">
+      <Rows>
+        <div className={s.row}>
+          <SwitchField
+            label="后台静默复盘与盲区洞察"
+            description="会话结算与每日学习结束后，跨对话、错题、复测与番茄钟静默提炼薄弱模式，不弹窗打扰。"
+            checked={p.silent_reflection_enabled ?? true}
+            onCheckedChange={v => set({ silent_reflection_enabled: v })}
+          />
+        </div>
+        <div className={s.row}>
+          <div className={s.stack} style={{ flex: 1 }}>
+            <Field
+              label="记忆自动精简合并"
+              hint="半自动模式会静默合并纯重复与细节补充（可随时一键撤销），冲突或弱点演进会先交给你拍板；手动锁定的记忆永远不动。"
+            >
+              <Segmented
+                ariaLabel="记忆自动精简合并"
+                value={p.memory_compaction_mode ?? 'semi_auto'}
+                options={[
+                  { value: 'semi_auto', label: '半自动精简' },
+                  { value: 'manual', label: '仅生成提案' },
+                  { value: 'off', label: '关闭' },
+                ]}
+                onChange={v => set({ memory_compaction_mode: v })}
+              />
+            </Field>
+          </div>
+        </div>
+        <div className={s.row}>
+          <SwitchField
+            label="跨学科结构类比迁移"
+            description="学习新概念时，自动关联你此前在其它学科已掌握的同构旧知，点清共通逻辑与差异边界。"
+            checked={p.cross_domain_transfer_enabled ?? true}
+            onCheckedChange={v => set({ cross_domain_transfer_enabled: v })}
+          />
+        </div>
+        {p.last_awakened_at && (
+          <div className={s.row}>
+            <span className={s.rowHint} role="status">
+              {trf('最近后台整理：{0}', [formatStamp(p.last_awakened_at)])}
+            </span>
+          </div>
+        )}
+      </Rows>
     </Group>
     <Group title="复习提醒"><Rows><div className={s.row}>
       <SwitchField label="每天晚上提醒我复习" description="还有到期复习时提醒，遵守免打扰时段。" checked={p.review_reminder_enabled} onCheckedChange={v => set({review_reminder_enabled:v})} />

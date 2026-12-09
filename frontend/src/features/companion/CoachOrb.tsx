@@ -5,10 +5,19 @@ import { MoreHorizontal, X } from 'lucide-react'
 import { Button, IconButton, Menu, toast } from '../../ui'
 import { useAuthStore } from '../../stores/authStore'
 import { useShell } from '../../app/shell/shellStore'
-import { routeWithCoachAttempt, safeInternalRoute } from '../../app/coachRoutes'
+import { coachInsightDiscussRoute, routeWithCoachAttempt, safeInternalRoute } from '../../app/coachRoutes'
 import { shouldInterrupt } from '../../app/shell/globalBehaviours'
-import { getCoachPreferences, markCoachNudgeShown, recordCoachNudgeFeedback, startCoachNudgeAction } from '../../services/coachApi'
+import {
+  getCoachPreferences,
+  listCoachInsights,
+  markCoachInsightShown,
+  markCoachNudgeShown,
+  recordCoachNudgeFeedback,
+  respondToCoachInsight,
+  startCoachNudgeAction,
+} from '../../services/coachApi'
 import { qk } from '../../app/queryClient'
+import { parseServerTime } from '../../lib/dates'
 import { getNotificationUnreadCount, listNotifications, markNotificationRead } from '../../services/notificationApi'
 import { captureApiSession } from '../../services/sessionScope'
 import { refreshNotifications } from '../notifications/NotificationBell'
@@ -203,11 +212,55 @@ function AccountOrb({ userId, ready }: { userId: number; ready: boolean }) {
     }, userId)
   }, [createdAt, speakable.data, userId])
 
-  // Count a suggestion as shown only after the bubble can actually appear.
+  // Low-disturbance metacognitive whisper: only surface unseen orb_whisper or high-severity insights.
+  const insightsQuery = useQuery({
+    queryKey: qk.coachInsights('active'),
+    queryFn: () => listCoachInsights('active', 5),
+    enabled: ready && enabled && typeof listCoachInsights === 'function',
+    staleTime: 60_000,
+    retry: false,
+  })
   useEffect(() => {
-    if (prompt?.kind !== 'coach' || shown.current.has(prompt.nudgeId)) return
-    shown.current.add(prompt.nudgeId)
-    void markCoachNudgeShown(prompt.nudgeId)
+    if (!shouldInterrupt('high', createdAt)) return
+    const now = Date.now()
+    const item = (insightsQuery.data?.items ?? []).find(i => {
+      if (i.status !== 'pending') return false
+      if (i.delivery_mode !== 'orb_whisper' && i.severity !== 'high') return false
+      if (i.expires_at) {
+        const exp = parseServerTime(i.expires_at)
+        if (!exp || exp.getTime() <= now) return false
+      }
+      return !useCompanion.getState().said.includes(`insight:${i.id}`)
+    })
+    if (!item) return
+    useCompanion.getState().say({
+      kind: 'insight',
+      insightId: item.id,
+      title: item.title,
+      body: item.reflection_question,
+      route: null,
+      patternLabel: item.pattern_label,
+      quickReplies: item.quick_replies?.slice(0, 2),
+      actionLabel: '聊聊这个',
+      expiresAt: Date.now() + BUBBLE_MS,
+    }, userId)
+  }, [createdAt, insightsQuery.data, userId])
+
+  // Count a suggestion or whisper as shown only after the bubble can actually appear.
+  useEffect(() => {
+    if (prompt?.kind === 'coach' && !shown.current.has(prompt.nudgeId)) {
+      shown.current.add(prompt.nudgeId)
+      void markCoachNudgeShown(prompt.nudgeId)
+      return
+    }
+    if (prompt?.kind === 'insight') {
+      const key = `insight:${prompt.insightId}`
+      if (shown.current.has(key)) return
+      shown.current.add(key)
+      if (typeof markCoachInsightShown === 'function') {
+        void markCoachInsightShown(prompt.insightId)
+      }
+    }
   }, [prompt])
 
   // Hidden tabs, overlays and full-screen learning don't consume the reading time.
@@ -222,7 +275,30 @@ function AccountOrb({ userId, ready }: { userId: number; ready: boolean }) {
     return () => window.clearTimeout(timer)
   }, [canSpeak, expired, holding, hush, prompt])
 
+  const respondInsight = async (
+    u: Extract<Utterance, { kind: 'insight' }>,
+    action: 'discuss' | 'dismiss',
+    replyText?: string,
+  ) => {
+    hush()
+    if (typeof respondToCoachInsight !== 'function') return
+    const res = await respondToCoachInsight(u.insightId, {
+      action,
+      ...(replyText ? { reply_text: replyText } : {}),
+    })
+    if (scope.signal.aborted) return
+    void qc.invalidateQueries({ queryKey: ['coach', 'insights'] })
+    if (action === 'discuss') {
+      if (res) navigate(coachInsightDiscussRoute(res))
+      else toast.error('暂时无法开启反思对话，请稍后再试')
+    }
+  }
+
   const start = async (u: Utterance) => {
+    if (u.kind === 'insight') {
+      await respondInsight(u, 'discuss')
+      return
+    }
     hush()
     if (u.kind === 'day_completion') {
       u.openSummary()
@@ -396,35 +472,67 @@ function AccountOrb({ userId, ready }: { userId: number; ready: boolean }) {
           onFocus={() => setHolding(true)}
           onBlur={() => setHolding(false)}
         >
-          <span className={s.bubbleFrom}>{displayName}</span>
+          <div className={s.bubbleHeader}>
+            <span className={s.bubbleFrom}>{displayName}</span>
+            {prompt.kind === 'insight' && prompt.patternLabel && (
+              <span className={s.bubblePattern}>{prompt.patternLabel}</span>
+            )}
+          </div>
           <h3>{prompt.title}</h3>
           {prompt.body && <p>{prompt.body}</p>}
+          {prompt.kind === 'insight' && prompt.quickReplies && prompt.quickReplies.length > 0 && (
+            <div className={s.bubbleQuickReplies}>
+              {prompt.quickReplies.slice(0, 2).map(reply => (
+                <button
+                  key={reply}
+                  type="button"
+                  className={s.bubbleQuickBtn}
+                  onClick={() => void respondInsight(prompt, 'discuss', reply)}
+                >
+                  {reply}
+                </button>
+              ))}
+            </div>
+          )}
           <span className={s.bubbleClose}>
             <IconButton label="收起" size="sm" onClick={hush}>
               <X />
             </IconButton>
           </span>
           <div className={s.bubbleActions}>
-            <Button size="sm" variant="primary" onClick={() => void start(prompt)}>
-              {prompt.actionLabel || (prompt.kind === 'review' ? '去复习' : '开始')}
-            </Button>
-            {prompt.kind === 'coach' && <>
-              <Button size="sm" variant="soft" onClick={() => askAbout(prompt.title)}>问问{displayName}</Button>
-              <span className={s.spacer} />
-              <Menu
-                side="top"
-                align="end"
-                trigger={
-                  <IconButton label="更多反馈" size="sm" noTooltip>
-                    <MoreHorizontal />
-                  </IconButton>
-                }
-                items={[
-                  { key: 'later', label: '稍后', onSelect: () => void feedback(prompt, 'later') },
-                  { key: 'too_disruptive', label: '太打扰', onSelect: () => void feedback(prompt, 'too_disruptive') },
-                ]}
-              />
-            </>}
+            {prompt.kind === 'insight' ? (
+              <>
+                <Button size="sm" variant="primary" onClick={() => void respondInsight(prompt, 'discuss')}>
+                  {prompt.actionLabel || '聊聊这个'}
+                </Button>
+                <Button size="sm" variant="ghost" onClick={() => void respondInsight(prompt, 'dismiss')}>
+                  暂不聊
+                </Button>
+              </>
+            ) : (
+              <>
+                <Button size="sm" variant="primary" onClick={() => void start(prompt)}>
+                  {prompt.actionLabel || (prompt.kind === 'review' ? '去复习' : '开始')}
+                </Button>
+                {prompt.kind === 'coach' && <>
+                  <Button size="sm" variant="soft" onClick={() => askAbout(prompt.title)}>问问{displayName}</Button>
+                  <span className={s.spacer} />
+                  <Menu
+                    side="top"
+                    align="end"
+                    trigger={
+                      <IconButton label="更多反馈" size="sm" noTooltip>
+                        <MoreHorizontal />
+                      </IconButton>
+                    }
+                    items={[
+                      { key: 'later', label: '稍后', onSelect: () => void feedback(prompt, 'later') },
+                      { key: 'too_disruptive', label: '太打扰', onSelect: () => void feedback(prompt, 'too_disruptive') },
+                    ]}
+                  />
+                </>}
+              </>
+            )}
           </div>
         </aside>
       )}

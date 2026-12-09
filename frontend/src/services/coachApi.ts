@@ -573,7 +573,78 @@ export interface CoachPreferences {
   proactive_last_evaluated_at?: string | null
   proactive_next_evaluate_at?: string | null
   proactive_failure_count?: number
+  silent_reflection_enabled?: boolean
+  memory_compaction_mode?: 'semi_auto' | 'manual' | 'off'
+  cross_domain_transfer_enabled?: boolean
+  last_awakened_at?: string | null
   updated_at?: string | null
+}
+
+export type CoachInsightPatternType =
+  | 'passive_input_illusion'
+  | 'hint_dependency'
+  | 'recurring_root_gap'
+  | 'rhythm_mismatch'
+  | 'scope_drift'
+  | 'breakthrough_reinforce'
+  | 'cross_domain_transfer'
+
+export interface CoachInsightEvidenceRef {
+  type: string
+  id: string
+  label: string
+  route?: string | null
+}
+
+export interface CrossDomainTransferBridge {
+  source_domain: string
+  source_concept: string
+  source_material_title?: string | null
+  target_domain: string
+  target_concept: string
+  shared_mechanism: string
+  key_difference: string
+}
+
+export interface CoachMetacognitiveInsight {
+  id: string
+  pattern_type: CoachInsightPatternType | string
+  pattern_label: string
+  severity: 'gentle' | 'high' | string
+  title: string
+  observation: string
+  reflection_question: string
+  quick_replies: string[]
+  evidence_refs: CoachInsightEvidenceRef[]
+  transfer_bridge?: CrossDomainTransferBridge | null
+  delivery_mode: 'silent_board' | 'orb_whisper' | string
+  status: 'pending' | 'shown' | 'discussed' | 'dismissed' | 'inaccurate' | 'snoozed' | string
+  conversation_id?: number | null
+  created_at: string
+  expires_at?: string | null
+}
+
+export interface CoachInsightsResponse {
+  items: CoachMetacognitiveInsight[]
+  last_awakened_at?: string | null
+  silent_reflection_enabled?: boolean
+}
+
+export interface CoachInsightRefreshResponse {
+  ok: boolean
+  created: number
+  items: CoachMetacognitiveInsight[]
+  no_blindspot_message?: string | null
+  awakened_at?: string | null
+}
+
+export interface CoachInsightRespondResponse {
+  ok: boolean
+  id: string
+  status: string
+  conversation_id?: number | null
+  route?: string | null
+  prefill_message?: string | null
 }
 
 export async function recordCoachEvent(body: {
@@ -736,6 +807,56 @@ export async function updateCoachPreferences(patch: Partial<CoachPreferences>): 
       method: 'PATCH',
       body: JSON.stringify(patch),
     })
+  } catch {
+    return null
+  }
+}
+
+export async function listCoachInsights(
+  status: 'active' | 'all' | 'discussed' | 'dismissed' = 'active',
+  limit = 10,
+): Promise<CoachInsightsResponse | null> {
+  try {
+    const qs = new URLSearchParams({ status, limit: String(limit) })
+    return await apiFetch<CoachInsightsResponse>(`/api/coach/insights?${qs.toString()}`)
+  } catch {
+    return null
+  }
+}
+
+export async function refreshCoachInsights(): Promise<CoachInsightRefreshResponse | null> {
+  try {
+    return await apiFetch<CoachInsightRefreshResponse>('/api/coach/insights/refresh', {
+      method: 'POST',
+    })
+  } catch {
+    return null
+  }
+}
+
+export async function markCoachInsightShown(insightId: string): Promise<boolean> {
+  try {
+    await apiFetch(`/api/coach/insights/${encodeURIComponent(insightId)}/shown`, {
+      method: 'POST',
+    })
+    return true
+  } catch {
+    return false
+  }
+}
+
+export async function respondToCoachInsight(
+  insightId: string,
+  body: { action: 'discuss' | 'dismiss' | 'inaccurate' | 'snooze'; reply_text?: string; reason?: string },
+): Promise<CoachInsightRespondResponse | null> {
+  try {
+    return await apiFetch<CoachInsightRespondResponse>(
+      `/api/coach/insights/${encodeURIComponent(insightId)}/respond`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    )
   } catch {
     return null
   }

@@ -42,7 +42,7 @@ import { appendTasks, checklistOf, toggleLine } from '../plans/planModel'
 import { useCompanion } from '../companion/companionStore'
 import { EvidencePanel } from './EvidencePanel'
 import { TodayDataNotices } from './TodayDataNotices'
-import { CoachSuggestion, todayCoachSuggestion } from './CoachSuggestion'
+import { CoachSuggestion, todayCoachInsight, todayCoachSuggestion } from './CoachSuggestion'
 import { LearningHandoff } from './LearningHandoff'
 import { StudyHeatmap } from './StudyHeatmap'
 import { TodayPrimaryActionCard } from './TodayPrimaryActionCard'
@@ -104,6 +104,17 @@ export function TodayPage() {
     enabled: userId != null,
     staleTime: 60_000,
   })
+  const insights = useQuery({
+    queryKey: qk.coachInsights('active'),
+    queryFn: async () => {
+      const api = await import('../../services/coachApi')
+      return typeof api.listCoachInsights === 'function' ? api.listCoachInsights('active', 5) : null
+    },
+    enabled: userId != null,
+    staleTime: 20_000,
+    refetchOnWindowFocus: true,
+    retry: false,
+  })
   const nudges = useQuery({
     queryKey: ['today', 'coach-suggestion', userId],
     queryFn: async () => {
@@ -114,7 +125,10 @@ export function TodayPage() {
     staleTime: 20_000,
     refetchOnWindowFocus: true,
   })
-  const hasCoachSuggestion = Boolean(todayCoachSuggestion(nudges.data ?? null))
+  const hasCoachSuggestion = Boolean(
+    todayCoachInsight(insights.data?.items ?? null)
+    || todayCoachSuggestion(nudges.data ?? null),
+  )
 
   const activeDaysCount = useMemo(
     () => (heatmap.data ?? []).filter(d => (d?.total_minutes ?? 0) > 0).length,

@@ -121,11 +121,6 @@ const STOP_REASONS: Array<{ value: StopReason; title: string; description: strin
   { value: 'interrupted', title: '临时有事，被打断了', description: '保留本次用时，并标记为外部中断。' },
   { value: 'distracted', title: '状态不好，没学进去', description: '走神了。教练会帮你看看怎么调整下一轮。' },
 ]
-const STOP_TOAST: Record<StopReason, string> = {
-  early_done: '已记录提前完成和实际用时',
-  interrupted: '已记录为临时中断',
-  distracted: '没关系，先休息一下。教练会参考这次状态',
-}
 
 export function FocusPage() {
   const accountId = useAuthStore(st => st.user?.id)
@@ -289,7 +284,6 @@ function AccountFocusPage({ accountId }: { accountId: number | 'guest' }) {
       })
     }
     setStopOpen(false)
-    toast.info(STOP_TOAST[stopReason])
   }
 
   const closeStopDialog = () => {
@@ -307,13 +301,11 @@ function AccountFocusPage({ accountId }: { accountId: number | 'guest' }) {
     const cur = usePomodoroStore.getState()
     if (isBreak) {
       cur.resetTimer()
-      toast.success('休息结束')
       return
     }
     if (cur.cancelAccidentalStart()) {
       pausedByStopDialogRef.current = false
       setStopOpen(false)
-      toast.info(en ? 'Cancelled accidental start (not recorded)' : '已取消误触，不计入专注记录')
       return
     }
     if (isRunning && !isPaused) {

@@ -24,9 +24,9 @@ from app.utils.prompt_safety import wrap_untrusted_context
 
 logger = logging.getLogger(__name__)
 
-EDGE_TYPES = {"prerequisite_of", "part_of", "related_to", "example_of", "contradicts"}
+EDGE_TYPES = {"prerequisite_of", "part_of", "related_to", "example_of", "contradicts", "analogous_to"}
 # Undirected relations: A–B and B–A are the same edge.
-SYMMETRIC_EDGE_TYPES = {"related_to", "contradicts"}
+SYMMETRIC_EDGE_TYPES = {"related_to", "contradicts", "analogous_to"}
 LINK_TYPES = {"covers", "explains", "tests", "drills"}
 REVIEW_STATUSES = {"pending", "confirmed", "rejected"}
 MAX_CONCEPTS_PER_CHAPTER = 15
@@ -104,6 +104,8 @@ async def upsert_concept(
         source=source,
         review_status=(review_status if review_status in REVIEW_STATUSES else "pending"),
     )
+    from app.services.cross_domain_transfer_service import annotate_concept_structure
+    annotate_concept_structure(concept)
     db.add(concept)
     await db.flush()
     await ensure_concept_state(db, user_id, int(concept.id))

@@ -31,6 +31,87 @@ from app.models.user import User
 router = APIRouter()
 
 
+class CompactionScanRequest(BaseModel):
+    apply_safe_auto: bool | None = None
+
+
+class CompactionApplyRequest(BaseModel):
+    proposal_ids: list[str] = Field(default_factory=list, max_length=30)
+    proposal_id: str | None = Field(None, min_length=1, max_length=40)
+
+
+@router.get("/compaction/proposals")
+async def get_compaction_proposals(
+    db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    from app.services.memory_compaction_service import list_compaction_proposals
+    return await list_compaction_proposals(db, int(current_user.id))
+
+
+@router.post("/compaction/scan")
+async def scan_compaction(
+    body: CompactionScanRequest | None = None,
+    db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    from app.services.memory_compaction_service import scan_memory_compaction
+    result = await scan_memory_compaction(
+        db, int(current_user.id), apply_safe_auto=body.apply_safe_auto if body else None,
+    )
+    await db.commit()
+    return result
+
+
+@router.post("/compaction/apply")
+async def apply_compaction(
+    body: CompactionApplyRequest,
+    db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    from app.models.memory import MemoryCompactionProposal
+    from app.services.memory_compaction_service import apply_compaction_proposal
+    ids = list(dict.fromkeys(body.proposal_ids + ([body.proposal_id] if body.proposal_id else [])))
+    if not ids:
+        raise HTTPException(400, "参数无效")
+    owner = int(current_user.id)
+    from app.utils.mutation_lock import lock_user_mutation
+    await lock_user_mutation(db, owner)
+    rows = list((await db.scalars(select(MemoryCompactionProposal).where(
+        MemoryCompactionProposal.user_id == owner, MemoryCompactionProposal.id.in_(ids),
+    ))).all())
+    if len(rows) != len(ids):
+        raise HTTPException(404, "记忆不存在")
+    count, groups = 0, []
+    for proposal_id in ids:
+        was_pending = next(r for r in rows if r.id == proposal_id).status == "pending"
+        row = await apply_compaction_proposal(db, owner, proposal_id)
+        count += int(was_pending)
+        groups.append(row.merge_group_id)
+    await db.commit()
+    return {"ok": True, "applied_count": count, "merge_group_ids": groups}
+
+
+@router.post("/compaction/{proposal_id}/dismiss")
+async def dismiss_compaction_proposal(
+    proposal_id: str,
+    db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    from app.services.memory_compaction_service import dismiss_compaction
+    row = await dismiss_compaction(db, int(current_user.id), proposal_id)
+    result = {"ok": True, "proposal_id": row.id, "status": row.status}
+    await db.commit()
+    return result
+
+
+@router.post("/compaction/{merge_group_id}/undo")
+async def undo_compaction_group(
+    merge_group_id: str,
+    db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    from app.services.memory_compaction_service import undo_compaction
+    ids = await undo_compaction(db, int(current_user.id), merge_group_id)
+    await db.commit()
+    return {"ok": True, "merge_group_id": merge_group_id, "restored_ids": ids}
+
+
 def _safe_json_loads(text: str | None, fallback):
     if not text:
         return fallback

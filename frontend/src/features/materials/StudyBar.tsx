@@ -67,11 +67,6 @@ export function StudyBar({ taskId, materialId, chapterId }: {
       if (started.task) {
         if (!await adoptServerTask(started.task)) void syncEngine.syncAll()
       }
-      if (started.ended_session) {
-        toast.info(en
-          ? `Ended "${started.ended_session.task_title}". Now studying this task.`
-          : `已结束「${started.ended_session.task_title}」，开始学习本任务`)
-      }
       setPaused(false)
       await qc.invalidateQueries({ queryKey: qk.currentStudySession })
       void qc.invalidateQueries({ queryKey: qk.goals })
@@ -131,10 +126,6 @@ export function StudyBar({ taskId, materialId, chapterId }: {
       if (!ended) throw new Error(en ? 'Could not pause' : '暂停学习失败')
       setPaused(true)
       await qc.invalidateQueries({ queryKey: qk.currentStudySession })
-      const recap = ended.recap
-      toast.info(en
-        ? `Paused. Studied ${recap?.minutes ?? 0} min; ${recap?.chat_turns ?? 0} coach turns.`
-        : `已暂停。这次学了 ${recap?.minutes ?? 0} 分钟，和教练聊了 ${recap?.chat_turns ?? 0} 轮。`)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : (en ? 'Pause failed' : '暂停失败'))
     } finally {

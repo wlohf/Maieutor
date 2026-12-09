@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 
-from app.models.coach import CoachEvent, CoachNudge
+from app.models.coach import CoachEvent, CoachNudge, CoachMetacognitiveInsight
 from app.models.learning_event import LearningEvent
 from app.models.notification import UserNotification
 from app.services.coach_time_service import local_day_utc_bounds, normalize_coach_time_zone, is_quiet_time
@@ -161,6 +161,17 @@ async def proactive_policy_context(db, user_id: int, now: datetime, *, time_zone
                "window_key": ((n.explainability or {}).get("proactive") or {}).get("window_key"),
                "proactive": bool(((n.explainability or {}).get("proactive") or {}).get("source") in {"agent_runtime", "automatic"}
                                   or (e and e.source != "chat") or (not e and n.channel != "chat_inline"))} for n, e in rows]
+    insight_rows = (await db.scalars(select(CoachMetacognitiveInsight).where(
+        CoachMetacognitiveInsight.user_id == user_id,
+        CoachMetacognitiveInsight.delivery_mode == "orb_whisper",
+        CoachMetacognitiveInsight.created_at >= now - timedelta(days=14),
+        CoachMetacognitiveInsight.created_at <= now,
+    ))).all()
+    nudges.extend({
+        "skill_id": "metacognitive_insight", "channel": "orb_whisper", "concept_id": None,
+        "body": row.observation, "created_at": to_utc_iso(row.created_at),
+        "window_key": None, "proactive": True,
+    } for row in insight_rows)
     feedback = []
     ignored_skill, ignored_kind = {}, {}
     events = (await db.scalars(select(LearningEvent).where(LearningEvent.user_id == user_id,
@@ -198,6 +209,7 @@ async def proactive_policy_context(db, user_id: int, now: datetime, *, time_zone
     count = sum(1 for n, e in rows if n.channel != "silent_prep" and day_start <= n.created_at < day_end
         and (((n.explainability or {}).get("proactive") or {}).get("source") in {"agent_runtime", "automatic"}
              or (e and e.source != "chat") or (not e and n.channel != "chat_inline")))
+    count += sum(day_start <= r.created_at < day_end for r in insight_rows)
     return {"recent_nudges": nudges, "irrelevant_feedback": feedback, "recent_f11": bool(last_review),
             "commitment_push_counts": commitment_counts, "commitment_push_stopped": sorted(commitment_stopped),
             "today_proactive_count": count,

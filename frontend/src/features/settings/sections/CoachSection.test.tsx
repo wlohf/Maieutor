@@ -114,3 +114,41 @@ it('saves companion orb name immediately via inline button, Enter, or blur',asyn
   expect(api.updateCoachPreferences).toHaveBeenCalledTimes(1)
   expect(api.updateCoachPreferences).toHaveBeenCalledWith({orb_name:'青玉'})
 })
+
+it('decouples background silent reflection, compaction mode, and cross-domain transfer from proactive frequency', async () => {
+  prefs.enabled = false
+  prefs.proactivity_level = 'quiet'
+  prefs.proactive_enabled = false
+  prefs.silent_reflection_enabled = true
+  prefs.memory_compaction_mode = 'semi_auto'
+  prefs.cross_domain_transfer_enabled = true
+  prefs.last_awakened_at = '2026-11-12T10:30:00Z'
+  await render()
+
+  expect(document.body.textContent).toContain('后台静默思考与记忆整理')
+  expect(document.body.textContent).toContain('最近后台整理：')
+
+  // Even when proactive nudges are off, compaction mode and silent switches remain interactive.
+  const manualRadio = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="radio"]'))
+    .find(b => b.textContent?.trim() === '仅生成提案')!
+  expect(manualRadio.disabled).toBe(false)
+  await act(async () => { manualRadio.click() })
+
+  const switches = Array.from(document.querySelectorAll<HTMLButtonElement>('button[role="switch"]'))
+  const silentSwitch = switches.find(sw => sw.closest('label, div')?.textContent?.includes('后台静默复盘与盲区洞察'))
+    ?? document.querySelectorAll<HTMLButtonElement>('button[role="switch"]')[0]
+  const transferSwitch = switches.find(sw => sw.closest('label, div')?.textContent?.includes('跨学科结构类比迁移'))
+  expect(silentSwitch?.disabled).toBe(false)
+  expect(transferSwitch?.disabled).toBe(false)
+
+  await act(async () => { silentSwitch?.click() })
+  await act(async () => { transferSwitch?.click() })
+  await click('保存教练设置')
+  await act(async () => { await new Promise(r => setTimeout(r, 15)) })
+
+  expect(api.updateCoachPreferences).toHaveBeenCalledWith(expect.objectContaining({
+    memory_compaction_mode: 'manual',
+    silent_reflection_enabled: false,
+    cross_domain_transfer_enabled: false,
+  }))
+})

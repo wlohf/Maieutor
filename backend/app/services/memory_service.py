@@ -387,7 +387,7 @@ async def upsert_user_memories_from_turn(
             select(UserMemory).where(
                 UserMemory.memory_key == key,
                 UserMemory.user_id == user_id,
-                UserMemory.status != "ignored",
+                UserMemory.status.notin_(("ignored", "merged")),
                 UserMemory.review_status != CONFIRMED_REVIEW_STATUS,
             )
         )
@@ -443,7 +443,7 @@ async def list_memories(db: AsyncSession, user_id: int) -> List[dict]:
     await expire_memory_facts(db, user_id=user_id)
     result = await db.execute(
         select(UserMemory)
-        .where(UserMemory.user_id == user_id)
+        .where(UserMemory.user_id == user_id, UserMemory.status != "merged")
         .order_by(UserMemory.last_seen_at.desc(), UserMemory.id.desc())
         .limit(200)
     )
@@ -779,7 +779,7 @@ async def _upsert_reflection_memories(
             select(UserMemory).where(
                 UserMemory.memory_key == key,
                 UserMemory.user_id == user_id,
-                UserMemory.status != "ignored",
+                UserMemory.status.notin_(("ignored", "merged")),
                 UserMemory.review_status != CONFIRMED_REVIEW_STATUS,
             )
         )

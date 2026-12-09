@@ -12,6 +12,9 @@ import { useCompanion } from './companionStore'
 
 const coach = vi.hoisted(() => ({
   getCoachPreferences: vi.fn(),
+  listCoachInsights: vi.fn(),
+  markCoachInsightShown: vi.fn(),
+  respondToCoachInsight: vi.fn(),
   startCoachNudgeAction: vi.fn(), recordCoachNudgeFeedback: vi.fn(), markCoachNudgeShown: vi.fn(),
 }))
 const notes = vi.hoisted(() => ({ getNotificationUnreadCount: vi.fn(), listNotifications: vi.fn(), markNotificationRead: vi.fn() }))
@@ -79,6 +82,9 @@ beforeEach(() => {
   notes.listNotifications.mockImplementation(async () => ({ items: feed, has_more: false, unread_count: feed.length }))
   Object.values(coach).forEach(fn => fn.mockReset())
   coach.getCoachPreferences.mockResolvedValue({ orb_name: null, orb_avatar_url: null, orb_style: 'lantern' })
+  coach.listCoachInsights.mockResolvedValue(null)
+  coach.markCoachInsightShown.mockResolvedValue(true)
+  coach.respondToCoachInsight.mockResolvedValue({ ok: true, id: 'ci_1', status: 'discussed', conversation_id: 55 })
   coach.recordCoachNudgeFeedback.mockResolvedValue({ ok: true })
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   host = document.createElement('div'); document.body.append(host); root = createRoot(host)
@@ -425,4 +431,82 @@ it('tucks to peeking mode when a right rail or aside obstructs a freely placed r
   // asideOpen also triggers peeking.
   await act(async () => useShell.setState({ asideOpen: true }))
   expect(orb()?.dataset.peeking).toBe('right')
+})
+
+it('whispers unseen orb_whisper metacognitive insights gently and launches GROW dialogue on quick reply', async () => {
+  coach.listCoachInsights.mockResolvedValue({
+    items: [
+      {
+        id: 'ci_silent_only',
+        pattern_type: 'rhythm_mismatch',
+        pattern_label: '节奏偏移',
+        severity: 'gentle',
+        title: '仅看板展示',
+        observation: '不应弹窗',
+        reflection_question: '安静放看板',
+        quick_replies: [],
+        evidence_refs: [],
+        delivery_mode: 'silent_board',
+        status: 'pending',
+        created_at: new Date().toISOString(),
+      },
+      {
+        id: 'ci_whisper_1',
+        pattern_type: 'hint_dependency',
+        pattern_label: '提示依赖',
+        severity: 'high',
+        title: '连续 3 题都在看过提示后才作答',
+        observation: '最近三次变式题都先点了提示。',
+        reflection_question: '下一次遇到卡壳时，你愿意先停 30 秒写下自己的第一直觉吗？',
+        quick_replies: ['愿意先试 30 秒', '想聊聊我为什么总想看提示'],
+        evidence_refs: [],
+        delivery_mode: 'orb_whisper',
+        status: 'pending',
+        created_at: new Date().toISOString(),
+      },
+    ],
+  })
+  coach.respondToCoachInsight.mockResolvedValue({
+    ok: true,
+    id: 'ci_whisper_1',
+    status: 'discussed',
+    conversation_id: 77,
+    route: '/conversations/77',
+  })
+
+  let path = ''
+  function PathProbe() {
+    const loc = useLocation()
+    path = `${loc.pathname}${loc.search}`
+    return null
+  }
+  await act(async () => {
+    root.render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={['/materials']}>
+          <TooltipProvider>
+            <CoachOrb ready />
+            <PathProbe />
+          </TooltipProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+  })
+  await act(async () => { await new Promise(r => setTimeout(r, 30)) })
+
+  expect(host.textContent).toContain('提示依赖')
+  expect(host.textContent).toContain('连续 3 题都在看过提示后才作答')
+  expect(host.textContent).toContain('愿意先试 30 秒')
+  expect(host.textContent).not.toContain('仅看板展示')
+  expect(coach.markCoachInsightShown).toHaveBeenCalledWith('ci_whisper_1')
+
+  const quickBtn = Array.from(host.querySelectorAll('button')).find(b => b.textContent?.trim() === '愿意先试 30 秒')!
+  await act(async () => { quickBtn.click() })
+  await act(async () => { await new Promise(r => setTimeout(r, 20)) })
+
+  expect(coach.respondToCoachInsight).toHaveBeenCalledWith('ci_whisper_1', {
+    action: 'discuss',
+    reply_text: '愿意先试 30 秒',
+  })
+  expect(path).toBe('/conversations/77')
 })

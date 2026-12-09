@@ -1,18 +1,22 @@
-import { useMemo, useState, type CSSProperties } from 'react'
+import { useEffect, useMemo, useState, type CSSProperties } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { JournalList } from './JournalList'
 import { useAuthStore } from '../../stores/authStore'
 import { tr, trf } from '../../i18n'
 import { listCoachJournals } from '../../services/coachJournalApi'
+import { listCoachInsights } from '../../services/coachApi'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowRight, Brain, CircleDot, History, Lock, LockOpen, MoreHorizontal, Pencil, RotateCcw, ScanSearch, Sparkles, Trash2, Undo2, X } from 'lucide-react'
+import { ArrowRight, Brain, CircleDot, History, Layers, Lock, LockOpen, MoreHorizontal, Pencil, RotateCcw, ScanSearch, Sparkles, Trash2, Undo2, X } from 'lucide-react'
 import { Button, Confirm, Empty, IconButton, Menu, Notice, Skeleton, Tabs, toast, type MenuEntry } from '../../ui'
 import {
   deleteMemory,
+  getMemoryCompactionOverview,
   listMemories,
   listMemoryConflicts,
   reviewMemoryCandidate,
+  scanMemoryCompaction,
   updateMemory,
+  type MemoryCompactionScanResponse,
   type MemoryConflict,
   type MemoryItem,
 } from '../../services/memoryApi'
@@ -34,21 +38,47 @@ import {
   type MemoryView,
 } from './memoryModel'
 import { EditMemoryDialog, ProvenanceDrawer } from './MemoryPanels'
+import { MemoryCompactionPanel } from './MemoryCompactionPanel'
+import { CoachInsightsPanel } from './CoachInsightsPanel'
 import s from './memory.module.css'
+
+function tabToView(tab: string | null): MemoryView {
+  if (tab === 'journal' || tab === 'staged' || tab === 'insights' || tab === 'archive') return tab
+  return 'active'
+}
 
 export function MemoryPage() {
   const qc = useQueryClient()
   const userId = useAuthStore(st => st.user?.id)
   const list = useQuery({ queryKey: qk.memories, queryFn: listMemories, staleTime: 30_000 })
   const conflicts = useQuery({ queryKey: qk.memoryConflicts, queryFn: listMemoryConflicts, staleTime: 30_000 })
+  const compaction = useQuery({
+    queryKey: qk.memoryCompaction,
+    queryFn: getMemoryCompactionOverview,
+    staleTime: 30_000,
+    retry: false,
+  })
+  const activeInsights = useQuery({
+    queryKey: qk.coachInsights('active'),
+    queryFn: () => listCoachInsights('active', 10),
+    staleTime: 30_000,
+    retry: false,
+  })
   const [search, setSearch] = useSearchParams()
-  const [view, setView] = useState<MemoryView>(search.get('tab') === 'journal' ? 'journal' : search.get('tab') === 'staged' ? 'staged' : 'active')
+  const [view, setView] = useState<MemoryView>(() => tabToView(search.get('tab')))
+  const tabParam = search.get('tab')
+  useEffect(() => {
+    setView(tabToView(tabParam))
+  }, [tabParam])
   const journals = useQuery({ queryKey: ['coach', 'journal', 'list', userId, 0], queryFn: () => listCoachJournals(0), enabled: userId != null, staleTime: 30_000 })
   const [busy, setBusy] = useState<Record<number, boolean>>({})
   const [provenance, setProvenance] = useState<MemoryItem | null>(null)
   const [editing, setEditing] = useState<MemoryItem | null>(null)
   const [removing, setRemoving] = useState<MemoryItem | null>(null)
   const [learning, setLearning] = useState(false)
+  const [scanningCompaction, setScanningCompaction] = useState(false)
+  const [scanSummary, setScanSummary] = useState<MemoryCompactionScanResponse | null>(null)
+  const [compactionExpanded, setCompactionExpanded] = useState<boolean | null>(null)
 
   usePageChrome({ title: '长期记忆' })
 
@@ -58,6 +88,11 @@ export function MemoryPage() {
   const active = useMemo(() => items.filter(m => viewOf(m) === 'active'), [items])
   const archive = useMemo(() => items.filter(m => viewOf(m) === 'archive'), [items])
   const pendingCount = staged.length + conflictList.length
+  const pendingCompactionCount = (compaction.data?.proposals ?? []).filter(p => p.status === 'pending').length
+  const activeInsightsCount = (activeInsights.data?.items ?? []).filter(
+    i => i.status === 'pending' || i.status === 'shown',
+  ).length
+  const isCompactionExpanded = compactionExpanded ?? pendingCompactionCount > 0
 
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: ['memory'] })
@@ -121,7 +156,44 @@ export function MemoryPage() {
     }
   }
 
+  const runCompactionScan = async () => {
+    if (view !== 'active' && view !== 'staged') {
+      setView('active')
+      setSearch({}, { replace: true })
+    }
+    setScanningCompaction(true)
+    try {
+      const res = await scanMemoryCompaction()
+      if (!res) {
+        toast.error(tr('记忆精简服务暂不可用，请稍后重试'))
+        return
+      }
+      setScanSummary(res)
+      setCompactionExpanded(true)
+      qc.setQueryData(qk.memoryCompaction, {
+        proposals: res.proposals,
+        history: res.history,
+        last_scanned_at: res.last_scanned_at,
+      })
+      refresh()
+    } finally {
+      setScanningCompaction(false)
+    }
+  }
+
   const loading = list.isLoading || conflicts.isLoading
+
+  const compactionPanel = (
+    <MemoryCompactionPanel
+      overview={compaction.data}
+      scanning={scanningCompaction}
+      scanSummary={scanSummary}
+      expanded={isCompactionExpanded}
+      onExpandedChange={setCompactionExpanded}
+      onScan={runCompactionScan}
+      onMutated={refresh}
+    />
+  )
 
   return (
     <div className={s.page}>
@@ -143,9 +215,14 @@ export function MemoryPage() {
             )}
           </p>
         </div>
-        <Button variant="secondary" icon={<Sparkles />} loading={learning} onClick={() => void runLearning()}>
-          整理近期学习习惯
-        </Button>
+        <div className={s.headActions}>
+          <Button variant="secondary" icon={<Layers />} loading={scanningCompaction} onClick={() => void runCompactionScan()}>
+            精简合并重复记忆
+          </Button>
+          <Button variant="secondary" icon={<Sparkles />} loading={learning} onClick={() => void runLearning()}>
+            整理近期学习习惯
+          </Button>
+        </div>
       </header>
 
       <Tabs
@@ -156,12 +233,15 @@ export function MemoryPage() {
         items={[
           { value: 'active', label: '已记住', count: active.length },
           { value: 'staged', label: '需决策', count: pendingCount || undefined },
+          { value: 'insights', label: '旁观者洞察', count: activeInsightsCount || undefined },
           { value: 'journal', label: '手记', count: journals.data?.total ?? 0 },
           { value: 'archive', label: '已归档', count: archive.length || undefined },
         ]}
       />
 
-      {view === 'journal' ? (
+      {view === 'insights' ? (
+        <CoachInsightsPanel />
+      ) : view === 'journal' ? (
         <JournalList />
       ) : loading ? (
         <div className={s.skel} aria-busy="true" aria-label="正在加载记忆">
@@ -174,91 +254,97 @@ export function MemoryPage() {
           暂时连不上服务器，请稍后重试。
         </Notice>
       ) : view === 'staged' ? (
-        pendingCount === 0 ? (
-          <Empty icon={<Brain />} title="暂时没有需要你拍板的变动" body="常规学习偏好与习惯会自动沉淀生效；只有涉及长期方向变化或新旧说法冲突时，才会出现在这里。" />
-        ) : (
-          <>
-            {conflictList.length > 0 && (
-              <section className={s.section} aria-labelledby="conflicts-title">
-                <div className={s.sectionHead}>
-                  <h2 id="conflicts-title" className={s.sectionTitle}>
-                    说法变了
-                  </h2>
-                  <span className={s.sectionMeta}>同一件事出现了新旧两种说法，选一个作数</span>
-                </div>
-                {conflictList.map((c, i) => (
-                  <ConflictCard
-                    key={c.candidate_memory_id}
-                    conflict={c}
-                    index={i}
-                    busy={Boolean(busy[c.candidate_memory_id])}
-                    onAccept={() => void review(c.candidate_memory_id, 'confirm', '已采用新说法，旧的保留在历史里')}
-                    onKeep={() => void review(c.candidate_memory_id, 'inaccurate', '已保留原来的说法')}
+        <>
+          {compactionPanel}
+          {pendingCount === 0 ? (
+            <Empty icon={<Brain />} title="暂时没有需要你拍板的变动" body="常规学习偏好与习惯会自动沉淀生效；只有涉及长期方向变化或新旧说法冲突时，才会出现在这里。" />
+          ) : (
+            <>
+              {conflictList.length > 0 && (
+                <section className={s.section} aria-labelledby="conflicts-title">
+                  <div className={s.sectionHead}>
+                    <h2 id="conflicts-title" className={s.sectionTitle}>
+                      说法变了
+                    </h2>
+                    <span className={s.sectionMeta}>同一件事出现了新旧两种说法，选一个作数</span>
+                  </div>
+                  {conflictList.map((c, i) => (
+                    <ConflictCard
+                      key={c.candidate_memory_id}
+                      conflict={c}
+                      index={i}
+                      busy={Boolean(busy[c.candidate_memory_id])}
+                      onAccept={() => void review(c.candidate_memory_id, 'confirm', '已采用新说法，旧的保留在历史里')}
+                      onKeep={() => void review(c.candidate_memory_id, 'inaccurate', '已保留原来的说法')}
+                    />
+                  ))}
+                </section>
+              )}
+              {staged.length > 0 && (
+                <section className={s.section} aria-labelledby="staged-title">
+                  <div className={s.sectionHead}>
+                    <h2 id="staged-title" className={s.sectionTitle}>
+                      新发现
+                    </h2>
+                    <span className={s.sectionMeta}>确认后教练才会用它</span>
+                  </div>
+                  <Ledger
+                    items={staged}
+                    busy={busy}
+                    onProvenance={setProvenance}
+                    renderActions={m => (
+                      <>
+                        <Button size="sm" variant="primary" loading={busy[m.id]} onClick={() => void review(m.id, 'confirm', '已确认')}>
+                          确认
+                        </Button>
+                        <Button size="sm" variant="ghost" disabled={busy[m.id]} onClick={() => void review(m.id, 'inaccurate', '已标记为不准确')}>
+                          不准确
+                        </Button>
+                        <IconButton label="查看来源" size="sm" onClick={() => setProvenance(m)}>
+                          <ScanSearch />
+                        </IconButton>
+                      </>
+                    )}
                   />
-                ))}
-              </section>
-            )}
-            {staged.length > 0 && (
-              <section className={s.section} aria-labelledby="staged-title">
-                <div className={s.sectionHead}>
-                  <h2 id="staged-title" className={s.sectionTitle}>
-                    新发现
-                  </h2>
-                  <span className={s.sectionMeta}>确认后教练才会用它</span>
-                </div>
-                <Ledger
-                  items={staged}
-                  busy={busy}
-                  onProvenance={setProvenance}
-                  renderActions={m => (
-                    <>
-                      <Button size="sm" variant="primary" loading={busy[m.id]} onClick={() => void review(m.id, 'confirm', '已确认')}>
-                        确认
-                      </Button>
-                      <Button size="sm" variant="ghost" disabled={busy[m.id]} onClick={() => void review(m.id, 'inaccurate', '已标记为不准确')}>
-                        不准确
-                      </Button>
-                      <IconButton label="查看来源" size="sm" onClick={() => setProvenance(m)}>
-                        <ScanSearch />
-                      </IconButton>
-                    </>
-                  )}
-                />
-              </section>
-            )}
-          </>
-        )
+                </section>
+              )}
+            </>
+          )}
+        </>
       ) : view === 'active' ? (
-        active.length === 0 ? (
-          <Empty
-            icon={<Brain />}
-            title="还没有生效的记忆"
-            body="和教练多聊几次、完成几轮复习后，它会从中总结出你的目标、偏好和薄弱点，确认后记在这里。"
-            actions={
-              <Button variant="secondary" icon={<Sparkles />} loading={learning} onClick={() => void runLearning()}>
-                现在整理一次
-              </Button>
-            }
-          />
-        ) : (
-          <GroupedLedger
-            items={active}
-            busy={busy}
-            onProvenance={setProvenance}
-            menuFor={m => [
-              // Action feedback is an immutable structured event; editing its
-              // JSON as free text would corrupt later Agent feedback analysis.
-              ...(m.category === 'agent_feedback' ? [] : [{ key: 'edit', label: '修正', icon: <Pencil />, onSelect: () => setEditing(m) }]),
-              m.is_locked
-                ? { key: 'unlock', label: '解除锁定', icon: <LockOpen />, onSelect: () => void setFlag(m, { is_locked: 0 }, '已解除锁定') }
-                : { key: 'lock', label: '锁定，不许自动改写', icon: <Lock />, onSelect: () => void setFlag(m, { is_locked: 1 }, '已锁定') },
-              { key: 'source', label: '查看来源', icon: <History />, onSelect: () => setProvenance(m) },
-              { key: 'sep', type: 'separator' },
-              { key: 'ignore', label: '先不用这条', icon: <X />, onSelect: () => void setFlag(m, { status: 'ignored' }, '教练不会再参考这条') },
-              { key: 'delete', label: '删除', icon: <Trash2 />, tone: 'danger', onSelect: () => setRemoving(m) },
-            ]}
-          />
-        )
+        <>
+          {compactionPanel}
+          {active.length === 0 ? (
+            <Empty
+              icon={<Brain />}
+              title="还没有生效的记忆"
+              body="和教练多聊几次、完成几轮复习后，它会从中总结出你的目标、偏好和薄弱点，确认后记在这里。"
+              actions={
+                <Button variant="secondary" icon={<Sparkles />} loading={learning} onClick={() => void runLearning()}>
+                  现在整理一次
+                </Button>
+              }
+            />
+          ) : (
+            <GroupedLedger
+              items={active}
+              busy={busy}
+              onProvenance={setProvenance}
+              menuFor={m => [
+                // Action feedback is an immutable structured event; editing its
+                // JSON as free text would corrupt later Agent feedback analysis.
+                ...(m.category === 'agent_feedback' ? [] : [{ key: 'edit', label: '修正', icon: <Pencil />, onSelect: () => setEditing(m) }]),
+                m.is_locked
+                  ? { key: 'unlock', label: '解除锁定', icon: <LockOpen />, onSelect: () => void setFlag(m, { is_locked: 0 }, '已解除锁定') }
+                  : { key: 'lock', label: '锁定，不许自动改写', icon: <Lock />, onSelect: () => void setFlag(m, { is_locked: 1 }, '已锁定') },
+                { key: 'source', label: '查看来源', icon: <History />, onSelect: () => setProvenance(m) },
+                { key: 'sep', type: 'separator' },
+                { key: 'ignore', label: '先不用这条', icon: <X />, onSelect: () => void setFlag(m, { status: 'ignored' }, '教练不会再参考这条') },
+                { key: 'delete', label: '删除', icon: <Trash2 />, tone: 'danger', onSelect: () => setRemoving(m) },
+              ]}
+            />
+          )}
+        </>
       ) : archive.length === 0 ? (
         <Empty icon={<History />} title="没有归档的记忆" body="被忽略、过期或被新说法取代的记忆会留在这里，随时可以恢复。" />
       ) : (

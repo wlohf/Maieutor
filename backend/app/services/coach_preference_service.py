@@ -84,6 +84,10 @@ def coach_preferences_to_dict(row: CoachPreference | None) -> dict[str, Any]:
         "persona_id": row.persona_id or DEFAULT_PERSONA_ID,
         "enabled": bool(row.enabled),
         "proactive_enabled": bool(row.proactive_enabled),
+        "silent_reflection_enabled": bool(row.silent_reflection_enabled),
+        "memory_compaction_mode": row.memory_compaction_mode or "semi_auto",
+        "cross_domain_transfer_enabled": bool(row.cross_domain_transfer_enabled),
+        "last_awakened_at": _utc_iso(row.last_awakened_at),
         "proactivity_level": (row.proactivity_level if row.proactivity_level in {"medium", "active"} else "medium") if row.proactive_enabled else "quiet",
         "ai_judgement_enabled": bool(row.ai_judgement_enabled),
         "sleep_consolidation_enabled": bool(row.sleep_consolidation_enabled),
@@ -159,6 +163,15 @@ async def update_coach_preferences(db: AsyncSession, user_id: int, patch: dict[s
         row.proactive_enabled = bool(patch["proactive_enabled"])
         row.proactivity_level = "medium" if row.proactive_enabled else "quiet"
         row.proactivity_onboarded = True
+    for field in ("silent_reflection_enabled", "cross_domain_transfer_enabled"):
+        if field in patch:
+            if patch[field] is None:
+                raise ValueError(f"{field} must be a boolean")
+            setattr(row, field, bool(patch[field]))
+    if "memory_compaction_mode" in patch:
+        if patch["memory_compaction_mode"] not in {"semi_auto", "manual", "off"}:
+            raise ValueError("Invalid memory compaction mode")
+        row.memory_compaction_mode = patch["memory_compaction_mode"]
     if "sleep_consolidation_enabled" in patch:
         if patch["sleep_consolidation_enabled"] is None:
             raise ValueError("Sleep consolidation must be a boolean")

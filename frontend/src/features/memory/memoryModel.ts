@@ -7,7 +7,7 @@ import { getLocale, tr, trf } from '../../i18n'
  * keeps machine rows (system flags, the aggregate profile) out of the list.
  */
 
-export type MemoryState = 'active' | 'staged' | 'ignored' | 'expired' | 'superseded'
+export type MemoryState = 'active' | 'staged' | 'ignored' | 'expired' | 'superseded' | 'merged'
 
 export const CATEGORY_META: Record<string, { label: string; order: number }> = {
   goal: { label: '目标', order: 0 },
@@ -83,6 +83,7 @@ export function readableMemoryValue(m: Pick<MemoryItem, 'memory_key' | 'memory_v
 
 export function stateOf(m: Pick<MemoryItem, 'status' | 'review_status'>): MemoryState {
   if (m.review_status === 'staged' || m.status === 'staged') return 'staged'
+  if (m.status === 'merged' || m.review_status === 'merged') return 'merged'
   if (m.status === 'ignored' || m.review_status === 'ignored' || m.review_status === 'inaccurate') return 'ignored'
   if (m.status === 'expired' || m.review_status === 'expired') return 'expired'
   if (m.status === 'superseded' || m.review_status === 'superseded') return 'superseded'
@@ -95,9 +96,10 @@ export const STATE_META: Record<MemoryState, { label: string; tone: 'success' | 
   ignored: { label: '已忽略', tone: 'neutral' },
   expired: { label: '已过期', tone: 'warning' },
   superseded: { label: '已被取代', tone: 'neutral' },
+  merged: { label: '已合并', tone: 'neutral' },
 }
 
-export type MemoryView = 'active' | 'staged' | 'archive' | 'journal'
+export type MemoryView = 'active' | 'staged' | 'insights' | 'journal' | 'archive'
 
 export function viewOf(m: MemoryItem): MemoryView {
   const st = stateOf(m)
@@ -163,6 +165,7 @@ const SOURCE: Record<string, string> = {
   review: '复习',
   pomodoro: '专注记录',
   manual: '手动填写',
+  memory_compaction: '记忆精简合并',
   agent_feedback: '你对建议的反馈',
   showcase_seed: '示例数据',
   demo_seed: '示例数据',

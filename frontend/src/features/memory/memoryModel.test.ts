@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { MemoryConflict, MemoryDeclaration, MemoryItem } from '../../services/memoryApi'
 import { useLocaleStore } from '../../i18n'
 import {
+  STATE_META,
   categoryLabel,
   confidenceLabel,
   evidenceLines,
@@ -25,7 +26,11 @@ describe('state and visibility', () => {
     expect(stateOf({ status: 'staged', review_status: 'staged' })).toBe('staged')
     expect(stateOf({ status: 'active', review_status: 'inaccurate' })).toBe('ignored')
     expect(stateOf({ status: 'expired', review_status: 'confirmed' })).toBe('expired')
+    expect(stateOf({ status: 'merged', review_status: 'merged' })).toBe('merged')
+    expect(STATE_META.merged.label).toBe('已合并')
     expect(viewOf(mem({ id: 1, status: 'superseded' }))).toBe('archive')
+    expect(viewOf(mem({ id: 2, status: 'merged' }))).toBe('archive')
+    expect(sourceLabel('memory_compaction')).toBe('记忆精简合并')
   })
   it('hides system rows and the aggregate profile', () => {
     expect(isUserFacing({ category: 'system', memory_type: 'semantic', memory_key: 'x' })).toBe(false)

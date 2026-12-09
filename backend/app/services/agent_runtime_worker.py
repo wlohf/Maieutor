@@ -126,6 +126,16 @@ class AgentRuntimeWorker:
         observed_now = to_db_utc(now) if now is not None else utc_now_db()
         observed_now = observed_now.replace(microsecond=0)
         self._last_run_at = observed_now
+        # Discovery remains enabled in Quiet mode; interruption policy is
+        # evaluated only when an evidence-bound insight is delivered.
+        from app.services.metacognitive_synthesis_service import run_due_silent_reflections
+        try:
+            await run_due_silent_reflections(
+                self._session_factory, now=observed_now, limit=self._batch_size,
+                user_timeout_seconds=self._user_timeout_seconds,
+            )
+        except Exception as exc:
+            logger.warning("Silent reflection cycle failed: %s", safe_exception_summary(exc))
         from app.services.study_brief_prep_service import run_due_study_brief_prep_cycle
         try:
             await run_due_study_brief_prep_cycle(self._session_factory, now=observed_now)

@@ -90,6 +90,10 @@ class CoachPreference(Base):
     persona_id = Column(String(40), ForeignKey("coach_personas.id", ondelete="SET NULL"), nullable=True)
     enabled = Column(Boolean, nullable=False, default=True)
     proactive_enabled = Column(Boolean, nullable=False, default=False)
+    silent_reflection_enabled = Column(Boolean, nullable=False, default=True, server_default=true())
+    memory_compaction_mode = Column(String(20), nullable=False, default="semi_auto", server_default="semi_auto")
+    cross_domain_transfer_enabled = Column(Boolean, nullable=False, default=True, server_default=true())
+    last_awakened_at = Column(DateTime, nullable=True)
     proactivity_level = Column(String(10), nullable=False, default="quiet", server_default="quiet")
     ai_judgement_enabled = Column(Boolean, nullable=False, default=True, server_default=true())
     sleep_consolidation_enabled = Column(Boolean, nullable=False, default=True, server_default=true())
@@ -116,6 +120,31 @@ class CoachPreference(Base):
     orb_avatar_url = Column(String(500), nullable=True)
     orb_style = Column(String(24), nullable=False, default="classic", server_default="classic")
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), nullable=False)
+
+
+class CoachMetacognitiveInsight(Base):
+    """Evidence-bound observation, separate from interruption delivery policy."""
+
+    __tablename__ = "coach_metacognitive_insights"
+
+    id = Column(String(40), primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    pattern_type = Column(String(50), nullable=False, index=True)
+    pattern_label = Column(String(40), nullable=False)
+    severity = Column(String(20), nullable=False, default="gentle", server_default="gentle")
+    title = Column(String(120), nullable=False)
+    observation = Column(Text, nullable=False)
+    reflection_question = Column(Text, nullable=False)
+    quick_replies = Column(JSON, nullable=False, default=list)
+    evidence_refs = Column(JSON, nullable=False, default=list)
+    transfer_bridge = Column(JSON, nullable=True)
+    delivery_mode = Column(String(24), nullable=False, default="silent_board", server_default="silent_board")
+    status = Column(String(24), nullable=False, default="pending", server_default="pending", index=True)
+    conversation_id = Column(Integer, ForeignKey("chat_conversations.id"), nullable=True)
+    fingerprint = Column(String(64), nullable=False, index=True)
+    created_at = Column(DateTime, nullable=False, server_default=func.now())
+    expires_at = Column(DateTime, nullable=True)
+    updated_at = Column(DateTime, nullable=False, server_default=func.now(), onupdate=func.now())
 
 
 class CoachWorkflow(Base):

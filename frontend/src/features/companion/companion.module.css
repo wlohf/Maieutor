@@ -406,14 +406,53 @@
   line-height: 1.65;
   white-space: pre-line;
 }
+.bubbleHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  margin-bottom: 0.25rem;
+  padding-right: 1.5rem;
+}
 .bubbleFrom {
   display: inline-flex;
   align-items: center;
   gap: 0.35rem;
-  margin-bottom: 0.25rem;
   color: var(--mx-live, var(--mx-ink));
   font-size: var(--mx-type-caption);
   font-weight: 620;
+}
+.bubblePattern {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.08rem 0.45rem;
+  border: 1px solid var(--mx-evidence-line);
+  border-radius: var(--mx-r-full);
+  background: var(--mx-evidence-soft);
+  color: var(--mx-evidence);
+  font-size: var(--mx-type-xs);
+  font-weight: 600;
+}
+.bubbleQuickReplies {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-top: 0.6rem;
+}
+.bubbleQuickBtn {
+  padding: 0.24rem 0.55rem;
+  border: 1px solid var(--mx-border);
+  border-radius: var(--mx-r-full);
+  background: var(--mx-sunken);
+  color: var(--mx-text);
+  font: inherit;
+  font-size: var(--mx-type-caption);
+  cursor: pointer;
+  transition: background-color var(--mx-t-fast) var(--mx-ease), border-color var(--mx-t-fast) var(--mx-ease);
+}
+.bubbleQuickBtn:hover {
+  border-color: var(--mx-border-strong);
+  background: var(--mx-hover);
 }
 .bubbleClose {
   position: absolute;

@@ -34,7 +34,7 @@ from app.models.ai_model_preference import AIModelPreference, AIToolRouterSettin
 from app.models.search_settings import AISearchSettings  # noqa: F401
 from app.models.search_cache import WebSearchCache  # noqa: F401
 from app.models.ai_routing import AIRoutingSetting  # noqa: F401
-from app.models.memory import ConversationSummary, MemoryDeclaration, UserMemory, ChatMemoryEvent  # noqa: F401
+from app.models.memory import ConversationSummary, MemoryDeclaration, UserMemory, ChatMemoryEvent, MemoryCompactionProposal  # noqa: F401
 from app.models.progress import MaterialProfile, OutputEvaluation  # noqa: F401
 from app.models.chapter_quiz import ChapterQuizAttempt  # noqa: F401
 from app.models.daily_feedback import DayCompletionAck  # noqa: F401
@@ -44,7 +44,7 @@ from app.models.learning_event import LearningEvent  # noqa: F401
 from app.models.anki import AnkiCard  # noqa: F401
 from app.models.sync import SyncReceipt  # noqa: F401
 from app.models.agent import AgentActionConfirmation, AgentJob, AgentExecutionLog  # noqa: F401
-from app.models.coach import CoachActionAttempt, CoachEvent, CoachNudge, CoachPreference, CoachSkillStats, CoachWorkflow  # noqa: F401
+from app.models.coach import CoachActionAttempt, CoachEvent, CoachNudge, CoachPreference, CoachSkillStats, CoachWorkflow, CoachMetacognitiveInsight  # noqa: F401
 from app.models.coach_sleep import CoachJournalEntry, MemorySleepRun  # noqa: F401
 from app.models.coach_persona import CoachPersona  # noqa: F401
 from app.models.coach_persona_preview import CoachPersonaPreviewUsage  # noqa: F401

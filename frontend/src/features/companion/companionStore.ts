@@ -66,12 +66,14 @@ interface UtteranceContent {
 /** A learning prompt with the action appropriate to its source. */
 export type Utterance = UtteranceContent & (
   | { kind: 'coach'; nudgeId: string }
+  | { kind: 'insight'; insightId: string; patternLabel?: string; quickReplies?: string[]; expiresAt: number }
   | { kind: 'review'; notificationId: number; expiresAt: number }
   | { kind: 'day_completion'; day: string; expiresAt: number; openSummary: () => void }
 )
 
 function utteranceId(u: Utterance): string {
   if (u.kind === 'coach') return u.nudgeId
+  if (u.kind === 'insight') return `insight:${u.insightId}`
   if (u.kind === 'review') return `review:${u.notificationId}`
   return `day:${u.day}`
 }

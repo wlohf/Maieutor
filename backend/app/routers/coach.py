@@ -38,6 +38,56 @@ from app.services.notification_service import mark_source_read
 from app.utils.error_safety import redact_sensitive_text, safe_exception_summary
 
 router = APIRouter()
+
+
+class InsightRespondRequest(BaseModel):
+    action: Literal["discuss", "dismiss", "inaccurate", "snooze"]
+    reply_text: str | None = Field(None, max_length=4000)
+    reason: str | None = Field(None, max_length=1000)
+
+
+@router.get("/insights")
+async def get_insights(
+    status: Literal["active", "all", "discussed", "dismissed"] = "active",
+    limit: int = Query(10, ge=1, le=30),
+    db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    from app.services.metacognitive_synthesis_service import list_metacognitive_insights
+    result = await list_metacognitive_insights(db, int(current_user.id), status=status, limit=limit)
+    await db.commit()
+    return result
+
+
+@router.post("/insights/refresh")
+async def refresh_insights(
+    db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    from app.services.metacognitive_synthesis_service import refresh_metacognitive_insights
+    result = await refresh_metacognitive_insights(db, int(current_user.id))
+    await db.commit()
+    return result
+
+
+@router.post("/insights/{insight_id}/shown")
+async def show_insight(
+    insight_id: str,
+    db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    from app.services.metacognitive_synthesis_service import mark_insight_shown
+    result = await mark_insight_shown(db, int(current_user.id), insight_id)
+    await db.commit()
+    return result
+
+
+@router.post("/insights/{insight_id}/respond")
+async def respond_insight(
+    insight_id: str, body: InsightRespondRequest,
+    db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    from app.services.metacognitive_synthesis_service import respond_to_insight
+    result = await respond_to_insight(db, int(current_user.id), insight_id, **body.model_dump())
+    await db.commit()
+    return result
 from app.routers.coach_personas import router as persona_import_router
 router.include_router(persona_import_router)
 logger = logging.getLogger(__name__)
@@ -134,6 +184,9 @@ class CoachPreferencePatch(BaseModel):
     persona_id: str | None = Field(None, max_length=40)
     enabled: bool | None = None
     proactive_enabled: bool | None = None
+    silent_reflection_enabled: bool | None = None
+    memory_compaction_mode: Literal["semi_auto", "manual", "off"] | None = None
+    cross_domain_transfer_enabled: bool | None = None
     proactivity_level: Literal["quiet", "medium", "active"] | None = None
     ai_judgement_enabled: bool | None = None
     sleep_consolidation_enabled: bool | None = None
@@ -585,6 +638,7 @@ async def acknowledge_dependency(
     return {"show": await acknowledge_dependency_notice(db, int(current_user.id))}
 
 
+@router.put("/preferences")
 @router.patch("/preferences")
 async def patch_preferences(
     body: CoachPreferencePatch,

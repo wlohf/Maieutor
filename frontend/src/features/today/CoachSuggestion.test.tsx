@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import type { CoachNudge } from '../../services/coachApi'
+import type { CoachMetacognitiveInsight, CoachNudge } from '../../services/coachApi'
 import { localDay } from '../../lib/dates'
-import { todayCoachSuggestion } from './CoachSuggestion'
+import { todayCoachInsight, todayCoachSuggestion } from './CoachSuggestion'
 
 const NOW = new Date(2026, 10, 13, 14, 30)
 const today = localDay(NOW)
@@ -72,5 +72,30 @@ describe('Today proactive coach suggestion', () => {
   it('fails closed on invalid server timestamps', () => {
     expect(todayCoachSuggestion([nudge({ created_at: 'not-a-date' })], today, NOW)).toBeNull()
     expect(todayCoachSuggestion([nudge({ expires_at: 'not-a-date' })], today, NOW)).toBeNull()
+  })
+
+  it('selects the first active non-expired metacognitive insight', () => {
+    const base: CoachMetacognitiveInsight = {
+      id: 'ci_1',
+      pattern_type: 'passive_input_illusion',
+      pattern_label: '输入多于输出',
+      severity: 'gentle',
+      title: '最近看资料多，独立复述偏少',
+      observation: '连续 3 次学习都完成了阅读，但没有做复述检验。',
+      reflection_question: '下一轮学习结束前，你愿意先用自己的话讲清哪一个核心概念？',
+      quick_replies: ['我先试着口述 B+ 树', '给我出一道小测'],
+      evidence_refs: [],
+      delivery_mode: 'silent_board',
+      status: 'pending',
+      created_at: NOW.toISOString(),
+      expires_at: new Date(NOW.valueOf() + 60_000).toISOString(),
+    }
+    expect(todayCoachInsight([
+      { ...base, id: 'ci_done', status: 'discussed' },
+      { ...base, id: 'ci_expired', expires_at: new Date(NOW.valueOf() - 1000).toISOString() },
+      base,
+    ], NOW)?.id).toBe('ci_1')
+    expect(todayCoachInsight([{ ...base, status: 'dismissed' }], NOW)).toBeNull()
+    expect(todayCoachInsight(null, NOW)).toBeNull()
   })
 })

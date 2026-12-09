@@ -118,6 +118,7 @@ async def invalidate_derived_memory_profiles(
         select(UserMemory).where(
             UserMemory.user_id == user_id,
             UserMemory.memory_key == DERIVED_PROFILE_KEY,
+            UserMemory.is_locked == 0,
         )
     )
     removed = 0
