@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
-import { CheckCircle2, ChevronRight, ChevronsDownUp, ChevronsUpDown, CircleAlert, FilePlus2, FileSearch, FileUp, Folder, FolderInput, FolderKanban, FolderPlus, FolderUp, Library, Link2, ListChecks, Loader2, MessageSquareText, MoreHorizontal, Pencil, Plus, RefreshCw, Search, SquarePen, TextSearch, Trash2, Upload, X } from 'lucide-react'
+import { CheckCircle2, ChevronRight, ChevronsDownUp, ChevronsUpDown, CircleAlert, FilePlus2, FileSearch, FileUp, Folder, FolderInput, FolderKanban, FolderPlus, FolderUp, GitBranch, Library, Link2, ListChecks, Loader2, MessageSquareText, MoreHorizontal, Pencil, Plus, RefreshCw, Search, SquarePen, TextSearch, Trash2, Upload, X } from 'lucide-react'
+import { tr, trf } from '../../i18n'
 import { useAuthStore } from '../../stores/authStore'
 import { qk } from '../../app/queryClient'
 import { renameBoundProjectFolders, type ChatProject } from '../../services/conversationApi'
@@ -33,6 +34,7 @@ import {
 import { MATERIAL_LIMIT, useContentSearch, useMaterialsLibrary, type UploadJob } from './useMaterials'
 import { useMaterialUploadStore } from './materialUploadStore'
 import { MaterialReader } from './MaterialReader'
+import { FolderMindmapView } from './FolderMindmapView'
 import { MaterialBulkTools } from './MaterialBulkTools'
 import { FolderProjectDialog } from './FolderProjectDialog'
 import s from './materials.module.css'
@@ -117,9 +119,23 @@ export function MaterialsPage() {
   const projects = lib.projects.data ?? []
   const selectedId = Number(params.get('id')) || null
   const selected = items.find(m => m.id === selectedId) ?? null
+  const activeFolderMindmap = params.get('folder_mindmap') || null
+
+  const openFolderMindmap = (folderPath: string) => {
+    const next = new URLSearchParams(params)
+    next.set('folder_mindmap', folderPath)
+    setParams(next)
+  }
+
+  const closeFolderMindmap = () => {
+    const next = new URLSearchParams(params)
+    next.delete('folder_mindmap')
+    setParams(next, { replace: true })
+  }
 
   const select = (id: number | null) => {
     const next = new URLSearchParams(params)
+    next.delete('folder_mindmap')
     if (id !== selectedId) {
       // Chapter and task belong to the previous material's learning entry.
       next.delete('chapter')
@@ -132,12 +148,12 @@ export function MaterialsPage() {
 
   // Desktop: open the newest material by default so the reader is never blank.
   useEffect(() => {
-    if (selectedId == null && items.length > 0 && window.matchMedia('(min-width: 821px)').matches) {
+    if (!activeFolderMindmap && selectedId == null && items.length > 0 && window.matchMedia('(min-width: 821px)').matches) {
       const next = new URLSearchParams(params)
       next.set('id', String(sortMaterials(items, 'recent')[0].id))
       setParams(next, { replace: true })
     }
-  }, [items.length, selectedId])
+  }, [items.length, selectedId, activeFolderMindmap])
 
   // /materials?upload=1 (from 今天 / onboarding) opens the file picker.
   useEffect(() => {
@@ -418,7 +434,7 @@ export function MaterialsPage() {
   return (
     <div
       className={s.root}
-      data-open={selected ? true : undefined}
+      data-open={(selected || activeFolderMindmap) ? true : undefined}
       onDragEnter={onDragEnter}
       onDragOver={e => e.dataTransfer.types.includes('Files') && e.preventDefault()}
       onDragLeave={onDragLeave}
@@ -668,6 +684,8 @@ export function MaterialsPage() {
                     node={node}
                     expandedFolders={expandedFolders}
                     onToggleFolder={toggleFolder}
+                    activeFolderMindmap={activeFolderMindmap}
+                    onOpenFolderMindmap={openFolderMindmap}
                     selectedId={selected?.id ?? null}
                     semantic={semantic}
                     bulkMode={bulkMode}
@@ -887,7 +905,13 @@ export function MaterialsPage() {
         )}
       </aside>
 
-      {selected ? (
+      {activeFolderMindmap ? (
+        <FolderMindmapView
+          folderPath={activeFolderMindmap}
+          onBack={closeFolderMindmap}
+          onOpenMaterial={id => select(id)}
+        />
+      ) : selected ? (
         <MaterialReader
           key={selected.id}
           material={selected}
@@ -1451,6 +1475,8 @@ function MaterialTreeBranch({
   node,
   expandedFolders,
   onToggleFolder,
+  activeFolderMindmap,
+  onOpenFolderMindmap,
   selectedId,
   semantic,
   bulkMode,
@@ -1478,6 +1504,8 @@ function MaterialTreeBranch({
   node: MaterialTreeNode<MaterialItem>
   expandedFolders: Set<string>
   onToggleFolder: (path: string) => void
+  activeFolderMindmap: string | null
+  onOpenFolderMindmap: (path: string) => void
   selectedId: number | null
   semantic: boolean
   bulkMode: boolean
@@ -1509,6 +1537,7 @@ function MaterialTreeBranch({
       <div
         className={s.treeFolderRow}
         data-drop={dropFolderPath === node.path || undefined}
+        data-mindmap-active={activeFolderMindmap === node.path || undefined}
         onDragOver={e => onDragOverFolder(e, node.path)}
         onDragLeave={onDragLeaveFolder}
         onDrop={e => onDropOnFolder(e, node.path)}
@@ -1544,6 +1573,18 @@ function MaterialTreeBranch({
             <button
               type="button"
               className={s.treeRowActionBtn}
+              aria-label={trf('打开「{0}」文件夹思维导图', [node.name])}
+              title={tr('文件夹思维导图')}
+              onClick={e => {
+                e.stopPropagation()
+                onOpenFolderMindmap(node.path)
+              }}
+            >
+              <GitBranch />
+            </button>
+            <button
+              type="button"
+              className={s.treeRowActionBtn}
               aria-label={`在「${node.name}」下新建文档`}
               title="新建 Markdown 文档"
               onClick={e => {
@@ -1566,6 +1607,12 @@ function MaterialTreeBranch({
                 </button>
               }
               items={[
+                {
+                  key: 'folder-mindmap',
+                  label: tr('文件夹思维导图'),
+                  icon: <GitBranch />,
+                  onSelect: () => onOpenFolderMindmap(node.path),
+                },
                 {
                   key: 'new-file',
                   label: '新建文档',
@@ -1618,6 +1665,8 @@ function MaterialTreeBranch({
               node={child}
               expandedFolders={expandedFolders}
               onToggleFolder={onToggleFolder}
+              activeFolderMindmap={activeFolderMindmap}
+              onOpenFolderMindmap={onOpenFolderMindmap}
               selectedId={selectedId}
               semantic={semantic}
               bulkMode={bulkMode}
@@ -1740,6 +1789,9 @@ function TreeFileRow({
           <i className={s.treeStatusDot} data-tone={ready.tone} aria-label={ready.label} />
         )}
         <span className={s.treeFileTitle}>{fileName}</span>
+        {material.doc_role === 'exam' && (
+          <span className={s.treeFileRoleTag}>{tr('试卷')}</span>
+        )}
         {extBadge && <span className={s.treeFileExt}>{extBadge}</span>}
       </button>
       {!bulkMode && (

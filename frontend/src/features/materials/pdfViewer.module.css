@@ -93,9 +93,66 @@
   cursor: pointer;
 }
 
-.hint {
+.barEnd {
   margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.hint {
   color: var(--mx-text-3);
+}
+
+.askPageBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.32rem;
+  height: 26px;
+  padding: 0 0.6rem;
+  border: 0;
+  border-radius: var(--mx-r-xs);
+  background: var(--mx-btn-paper-bg);
+  color: var(--mx-text);
+  box-shadow: var(--mx-btn-paper-shadow);
+  font-size: var(--mx-type-caption);
+  font-weight: 560;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background var(--mx-t-fast) var(--mx-ease),
+    box-shadow var(--mx-t-fast) var(--mx-ease),
+    transform var(--mx-t-instant) var(--mx-ease-tactile);
+}
+
+.askPageBtn:hover:not(:disabled) {
+  background: var(--mx-btn-paper-bg-hover);
+  box-shadow: var(--mx-btn-paper-shadow-hover);
+}
+
+.askPageBtn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.askPageBtn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.askPageBtn:focus-visible {
+  outline: 2px solid var(--mx-focus-color);
+  outline-offset: 2px;
+}
+
+.spin {
+  animation: mx-pdf-spin 0.85s linear infinite;
+}
+
+@keyframes mx-pdf-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .stage {

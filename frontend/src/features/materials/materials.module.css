@@ -1570,7 +1570,11 @@
 .treeFolderRow:hover .treeFolderBtn,
 .treeFolderRow:focus-within .treeFolderBtn,
 .treeFolderRow:has([data-state='open']) .treeFolderBtn {
-  padding-right: 3.1rem;
+  padding-right: 4.5rem;
+}
+.treeFolderRow[data-mindmap-active='true'] .treeFolderBtn {
+  background: var(--mx-selected);
+  color: var(--mx-text);
 }
 .treeFileRow {
   position: relative;
@@ -1725,7 +1729,7 @@
     pointer-events: auto;
   }
   .treeFolderBtn {
-    padding-right: 3.1rem;
+    padding-right: 4.5rem;
   }
   .treeFileBtn {
     padding-right: 2.1rem;
@@ -1853,4 +1857,511 @@
   gap: 0.35rem;
   font-size: var(--mx-type-caption);
   color: var(--mx-text-3);
+}
+
+/* ---------- Material doc_role pill (kicker & sidebar) ---------- */
+
+.docRoleTrigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+  height: 1.375rem;
+  padding: 0 0.45rem;
+  border: 0.5px solid var(--mx-border);
+  border-radius: var(--mx-r-full);
+  background: var(--mx-surface);
+  color: var(--mx-text-2);
+  font: inherit;
+  font-size: var(--mx-type-xs);
+  font-weight: 560;
+  cursor: pointer;
+  transition:
+    background-color var(--mx-t-fast) var(--mx-ease),
+    border-color var(--mx-t-fast) var(--mx-ease),
+    color var(--mx-t-fast) var(--mx-ease);
+}
+
+.docRoleTrigger:hover:not(:disabled) {
+  background: var(--mx-hover);
+  border-color: var(--mx-border-strong);
+  color: var(--mx-text);
+}
+
+.docRoleTrigger[data-role='exam'] {
+  border-color: var(--mx-evidence-line);
+  background: var(--mx-evidence-soft);
+  color: var(--mx-evidence);
+}
+
+.docRoleTrigger:focus-visible {
+  outline: 2px solid var(--mx-focus-color);
+  outline-offset: 2px;
+}
+
+.treeFileRoleTag {
+  flex: none;
+  padding: 0.04rem 0.32rem;
+  border-radius: 4px;
+  border: 0.5px solid var(--mx-evidence-line);
+  background: var(--mx-evidence-soft);
+  color: var(--mx-evidence);
+  font-size: 0.625rem;
+  font-weight: 580;
+  line-height: 1.3;
+  transition: opacity var(--mx-t-fast) var(--mx-ease-tactile);
+}
+
+.treeFileRow:hover .treeFileRoleTag,
+.treeFileRow:focus-within .treeFileRoleTag,
+.treeFileRow:has([data-state='open']) .treeFileRoleTag {
+  opacity: 0;
+}
+
+/* ---------- Scanned PDF Lazy OCR Bar ---------- */
+
+.ocrBar {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  margin-bottom: 0.9rem;
+  padding: 0.7rem 0.85rem;
+  border: 0.5px solid var(--mx-border);
+  border-radius: var(--mx-r-card);
+  background: var(--mx-raised);
+  box-shadow: var(--mx-shadow-xs);
+}
+
+.ocrBar[data-compact='true'] {
+  margin: 0;
+  padding: 0.5rem 0.75rem;
+  border: 0;
+  border-bottom: 1px solid var(--mx-hairline);
+  border-radius: 0;
+  background: var(--mx-sunken);
+  box-shadow: none;
+}
+
+.ocrBar[data-running='true'] {
+  border-color: var(--mx-ink-line);
+}
+
+.ocrTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+}
+
+.ocrSummary {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-meta);
+  font-weight: 540;
+  min-width: 0;
+}
+
+.ocrIcon {
+  flex: none;
+  color: var(--mx-text-3);
+}
+
+.ocrSummaryText {
+  font-variant-numeric: tabular-nums;
+}
+
+.ocrActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+.ocrKeepHint {
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-caption);
+}
+
+.ocrChapterSelect {
+  max-width: 13.5rem;
+  height: 1.875rem;
+  padding: 0 0.5rem;
+  border: 1px solid var(--mx-border);
+  border-radius: var(--mx-r-sm);
+  background: var(--mx-surface);
+  color: var(--mx-text);
+  font-size: var(--mx-type-caption);
+}
+
+.ocrChapterSelect:focus-visible {
+  outline: 2px solid var(--mx-focus-color);
+  outline-offset: 1px;
+}
+
+.ocrProgressWrap {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+.ocrProgressTrack {
+  flex: 1;
+  height: 5px;
+  border-radius: var(--mx-r-full);
+  background: var(--mx-sunken);
+  overflow: hidden;
+}
+
+.ocrProgressFill {
+  height: 100%;
+  border-radius: var(--mx-r-full);
+  background: var(--mx-ink);
+  transition: width var(--mx-t-fast) var(--mx-ease);
+}
+
+.ocrProgressText {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-caption);
+  font-variant-numeric: tabular-nums;
+}
+
+.ocrSpin {
+  animation: mx-ocr-spin 0.9s linear infinite;
+}
+
+@keyframes mx-ocr-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.ocrErrorRow {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+  padding: 0.45rem 0.6rem;
+  border-radius: var(--mx-r-sm);
+  background: var(--mx-danger-soft);
+  color: var(--mx-danger);
+  font-size: var(--mx-type-caption);
+}
+
+.ocrErrorText {
+  flex: 1;
+  min-width: 0;
+}
+
+.ocrConfigLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.15rem 0.45rem;
+  border: 0.5px solid var(--mx-border-strong);
+  border-radius: var(--mx-r-xs);
+  background: var(--mx-surface);
+  color: var(--mx-text);
+  font-size: var(--mx-type-xs);
+  font-weight: 560;
+  cursor: pointer;
+}
+
+.ocrConfigLink:hover {
+  background: var(--mx-hover);
+}
+
+/* ---------- Folder-Level Multi-Document Mindmap ---------- */
+
+.folderMindmapBarPath {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-width: 0;
+  max-width: 24rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-caption);
+}
+
+.folderMindmapWrap {
+  max-width: 64rem;
+  margin: 0 auto;
+  padding: 1.5rem 2rem 3rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1.15rem;
+}
+
+.folderMindmapHead {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+  padding-bottom: 1rem;
+  border-bottom: 1px solid var(--mx-hairline);
+}
+
+.folderMindmapTitleRow {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  flex-wrap: wrap;
+}
+
+.folderMindmapTitle {
+  margin: 0;
+  color: var(--mx-text);
+  font-family: var(--mx-font-serif);
+  font-size: var(--mx-type-page);
+  font-weight: 650;
+  line-height: 1.3;
+}
+
+.folderMindmapTag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.12rem 0.5rem;
+  border-radius: var(--mx-r-full);
+  border: 0.5px solid var(--mx-border);
+  background: var(--mx-sunken);
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-xs);
+  font-weight: 560;
+}
+
+.folderMindmapTag[data-tone='ai'] {
+  border-color: var(--mx-ink-line);
+  background: var(--mx-ink-soft);
+  color: var(--mx-ink-text);
+}
+
+.folderMindmapStatusRow {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.folderMindmapStatusPill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.22rem 0.65rem;
+  border-radius: var(--mx-r-full);
+  border: 0.5px solid var(--mx-border);
+  background: var(--mx-raised);
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-caption);
+  font-weight: 540;
+  font-variant-numeric: tabular-nums;
+}
+
+.folderMindmapSubPill {
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-caption);
+}
+
+.folderMindmapToolbar {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.folderMindmapBody {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.folderMindmapEditor {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  padding: 0.75rem;
+  border: 0.5px solid var(--mx-border);
+  border-radius: var(--mx-r-card);
+  background: var(--mx-raised);
+}
+
+.folderMindmapEditorHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.folderMindmapEditorLabel {
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-caption);
+  font-weight: 580;
+}
+
+.folderMindmapEditorActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.folderMindmapTextarea {
+  width: 100%;
+  min-height: 11rem;
+  padding: 0.65rem 0.75rem;
+  border: 1px solid var(--mx-border);
+  border-radius: var(--mx-r-sm);
+  background: var(--mx-surface);
+  color: var(--mx-text);
+  font-family: var(--mx-font-mono);
+  font-size: var(--mx-type-caption);
+  line-height: 1.55;
+  resize: vertical;
+}
+
+.folderMindmapTextarea:focus {
+  outline: none;
+  border-color: var(--mx-border-strong);
+}
+
+/* Scope adjustment popover */
+
+.scopePopover {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.scopePopoverHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding-bottom: 0.4rem;
+  border-bottom: 1px solid var(--mx-hairline);
+}
+
+.scopePopoverTitle {
+  color: var(--mx-text);
+  font-size: var(--mx-type-meta);
+  font-weight: 600;
+}
+
+.scopePopoverCount {
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-caption);
+  font-variant-numeric: tabular-nums;
+}
+
+.scopePopoverEmpty {
+  margin: 0;
+  padding: 0.75rem 0;
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-caption);
+  text-align: center;
+}
+
+.scopeFileList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 18rem;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.scopeFileRow {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.4rem 0.45rem;
+  border-radius: var(--mx-r-sm);
+  border: 0.5px solid transparent;
+  transition: background-color var(--mx-t-fast) var(--mx-ease);
+}
+
+.scopeFileRow:hover {
+  background: var(--mx-hover);
+}
+
+.scopeFileRow[data-included='true'] {
+  background: var(--mx-surface);
+  border-color: var(--mx-hairline);
+}
+
+.scopeFileCheck {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  cursor: pointer;
+}
+
+.scopeFileInfo {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.08rem;
+}
+
+.scopeFileName {
+  color: var(--mx-text);
+  font-size: var(--mx-type-meta);
+  font-weight: 520;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.scopeFileMeta {
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-xs);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.scopeRoleBtn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.18rem;
+  height: 1.375rem;
+  padding: 0 0.42rem;
+  border: 0.5px solid var(--mx-border);
+  border-radius: var(--mx-r-full);
+  background: var(--mx-raised);
+  color: var(--mx-text-2);
+  font: inherit;
+  font-size: var(--mx-type-xs);
+  font-weight: 550;
+  cursor: pointer;
+}
+
+.scopeRoleBtn:hover:not(:disabled) {
+  border-color: var(--mx-border-strong);
+  color: var(--mx-text);
+}
+
+.scopeRoleBtn[data-role='exam'] {
+  border-color: var(--mx-evidence-line);
+  background: var(--mx-evidence-soft);
+  color: var(--mx-evidence);
+}
+
+.scopePopoverFoot {
+  margin: 0;
+  padding-top: 0.4rem;
+  border-top: 1px solid var(--mx-hairline);
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-xs);
+  line-height: 1.45;
 }

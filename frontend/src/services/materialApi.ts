@@ -1,4 +1,4 @@
-import { apiFetch } from './apiClient'
+import { ApiRequestError, apiFetch } from './apiClient'
 import type { RetrievalProjectionStatus } from './aiSettingsApi'
 
 export interface KnowledgeExtractionStatus {
@@ -19,6 +19,8 @@ export interface MaterialItem {
   outline_status?: string | null
   page_count?: number | null
   book_mindmap_source?: string | null
+  doc_role?: 'textbook' | 'notes' | 'exam' | 'reference' | string
+  doc_role_source?: 'auto' | 'manual' | string
   created_at: string
   updated_at: string
   project_ids?: number[] | null
@@ -396,4 +398,161 @@ export async function exportMaterialMindmapToNote(
     method: 'POST',
     body: JSON.stringify(body),
   })
+}
+
+export type MaterialDocRole = 'textbook' | 'notes' | 'exam' | 'reference'
+
+export interface MaterialOcrJob {
+  id: string
+  scope: 'full' | 'chapter' | 'toc' | 'pages' | string
+  chapter_id?: number | null
+  start_page: number
+  end_page: number
+  total_pages: number
+  completed_pages: number
+  cached_pages: number
+  failed_pages: number
+  status: 'running' | 'completed' | 'cancelled' | 'failed' | string
+  error_message?: string | null
+  created_at?: string | null
+  updated_at?: string | null
+}
+
+export interface MaterialOcrStatus {
+  material_id: number
+  is_scanned: boolean
+  page_count: number
+  recognized_pages: number
+  recognized_page_numbers: number[]
+  thin_doc_threshold: number
+  active_job: MaterialOcrJob | null
+  latest_job: MaterialOcrJob | null
+}
+
+export async function getMaterialOcrStatus(materialId: number): Promise<MaterialOcrStatus | null> {
+  try {
+    return await apiFetch<MaterialOcrStatus>(`/api/materials/${materialId}/ocr/status`, {
+      quiet: true,
+    })
+  } catch (err) {
+    if (err instanceof ApiRequestError && (err.status === 404 || err.status === 405)) {
+      return null
+    }
+    throw err
+  }
+}
+
+export async function startMaterialOcr(
+  materialId: number,
+  body: {
+    scope: 'full' | 'chapter' | 'toc' | 'pages'
+    chapter_id?: number
+    start_page?: number
+    end_page?: number
+  },
+): Promise<{ ok: boolean; job: MaterialOcrJob; status: MaterialOcrStatus }> {
+  return apiFetch<{ ok: boolean; job: MaterialOcrJob; status: MaterialOcrStatus }>(
+    `/api/materials/${materialId}/ocr/start`,
+    {
+      method: 'POST',
+      body: JSON.stringify(body),
+      quiet: true,
+    },
+  )
+}
+
+export async function cancelMaterialOcrJob(
+  materialId: number,
+  jobId: string,
+): Promise<{ ok: boolean; job: MaterialOcrJob }> {
+  return apiFetch<{ ok: boolean; job: MaterialOcrJob }>(
+    `/api/materials/${materialId}/ocr/jobs/${encodeURIComponent(jobId)}/cancel`,
+    {
+      method: 'POST',
+      quiet: true,
+    },
+  )
+}
+
+export async function updateMaterialDocRole(
+  materialId: number,
+  docRole: MaterialDocRole,
+): Promise<{ ok: boolean; id: number; doc_role: MaterialDocRole; doc_role_source: string }> {
+  return apiFetch<{ ok: boolean; id: number; doc_role: MaterialDocRole; doc_role_source: string }>(
+    `/api/materials/${materialId}/doc-role`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ doc_role: docRole }),
+    },
+  )
+}
+
+export interface FolderMindmapFileItem {
+  id: number
+  title: string
+  display_name: string
+  sub_folder: string
+  file_type: string
+  doc_role: MaterialDocRole | string
+  doc_role_source: string
+  included: boolean
+  has_detailed_mindmap: boolean
+  chapter_count: number
+  page_count?: number | null
+}
+
+export interface FolderMindmapResponse {
+  folder_path: string
+  folder_name: string
+  mindmap_source: string
+  is_custom_edited: boolean
+  included_count: number
+  skipped_exam_count: number
+  skipped_other_count: number
+  files: FolderMindmapFileItem[]
+  updated_at?: string | null
+  reorganized_by_ai?: boolean
+}
+
+export async function getFolderMindmap(folderPath: string): Promise<FolderMindmapResponse> {
+  return apiFetch<FolderMindmapResponse>(
+    `/api/materials/folders/mindmap?folder=${encodeURIComponent(folderPath)}`,
+  )
+}
+
+export async function updateFolderMindmap(body: {
+  folder_path: string
+  included_material_ids?: number[]
+  excluded_material_ids?: number[]
+  mindmap_source?: string
+  reset_to_merged?: boolean
+}): Promise<FolderMindmapResponse> {
+  return apiFetch<FolderMindmapResponse>('/api/materials/folders/mindmap', {
+    method: 'PUT',
+    body: JSON.stringify(body),
+  })
+}
+
+export async function reorganizeFolderMindmap(folderPath: string): Promise<FolderMindmapResponse> {
+  return apiFetch<FolderMindmapResponse>('/api/materials/folders/mindmap/reorganize', {
+    method: 'POST',
+    body: JSON.stringify({ folder_path: folderPath }),
+    timeoutMs: 120_000,
+  })
+}
+
+export async function exportFolderMindmapToNote(
+  folderPath: string,
+  title?: string,
+): Promise<{ ok: boolean; note_id: number; title: string; route: string }> {
+  return apiFetch<{ ok: boolean; note_id: number; title: string; route: string }>(
+    '/api/materials/folders/mindmap/export-note',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        folder_path: folderPath,
+        ...(title ? { title } : {}),
+      }),
+    },
+  )
 }

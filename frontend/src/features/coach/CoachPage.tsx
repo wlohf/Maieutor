@@ -1,4 +1,4 @@
-import { apiFetch } from '../../services/apiClient'
+import { apiFetch, getApiErrorMessage } from '../../services/apiClient'
 import type { CoachPracticeFeedback } from './PracticeFeedback'
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -432,7 +432,8 @@ export function CoachPage() {
       return
     }
     const ctx = searchParams.get('context')
-    const askKey = `${ask}\0${ctx ?? ''}\0${searchParams.get('coach_nudge') ?? ''}\0${searchParams.get('material_id') ?? ''}`
+    const hasCaptureImg = searchParams.get('capture_img') === '1'
+    const askKey = `${ask}\0${ctx ?? ''}\0${searchParams.get('coach_nudge') ?? ''}\0${searchParams.get('material_id') ?? ''}\0${hasCaptureImg ? '1' : ''}`
     if (lastHandledAsk.current === askKey) return
     lastHandledAsk.current = askKey
     const sourceId = Number(searchParams.get('material_id'))
@@ -440,16 +441,33 @@ export function CoachPage() {
       openReaderWithMaterial(sourceId)
     }
     if (ctx) setContext(ctx)
+    let handoffImages: string[] = []
+    if (hasCaptureImg) {
+      try {
+        const raw = sessionStorage.getItem('mx_pending_coach_images')
+        sessionStorage.removeItem('mx_pending_coach_images')
+        const parsed = raw ? JSON.parse(raw) : []
+        if (Array.isArray(parsed)) {
+          handoffImages = parsed.filter((u): u is string => typeof u === 'string' && u.startsWith('data:image/'))
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
     setSearchParams(prev => {
       const next = new URLSearchParams(prev)
       next.delete('ask')
       next.delete('context')
       next.delete('material_id')
       next.delete('reader')
+      next.delete('capture_img')
       next.delete('coach_attempt')
       next.delete('coach_nudge')
       return next
     }, { replace: true })
+    if (handoffImages.length) {
+      composerRef.current?.attachImages?.(handoffImages)
+    }
     composerRef.current?.fill(ask)
     composerRef.current?.focus()
   }, [projectId, searchParams, setSearchParams])
@@ -1011,6 +1029,31 @@ export function CoachPage() {
             onSideAskSelection={payload => {
               const term = payload.text.length <= 48 ? payload.text : payload.text.slice(0, 48)
               void launchSideThread(term, payload.text, payload.material.id)
+            }}
+            onAskPdfPage={async payload => {
+              const title = displayTitle(payload.material.title)
+              try {
+                const dataUrl = await new Promise<string>((resolve, reject) => {
+                  const reader = new FileReader()
+                  reader.onload = () => resolve(String(reader.result || ''))
+                  reader.onerror = () => reject(new Error(tr('读取当前页截图失败')))
+                  reader.readAsDataURL(payload.blob)
+                })
+                const currentModel = getStoredChatModelSelection()
+                const prompt = `帮我精讲《${title}》第 ${payload.page} 页的核心内容`
+                await chat.send(prompt, {
+                  images: [dataUrl],
+                  projectId,
+                  materialIds: [payload.material.id],
+                  excludeStudySession: detached,
+                  webSearch: readStoredChatWebSearch(),
+                  reasoningEffort: readStoredReasoningEffort(),
+                  providerName: currentModel.providerName,
+                  model: currentModel.model,
+                })
+              } catch (err) {
+                toast.error(getApiErrorMessage(err, tr('当前页截图发送失败，请稍后重试')))
+              }
             }}
             onQuickSkill={(skillId, material) => {
               const title = displayTitle(material.title)

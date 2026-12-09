@@ -281,6 +281,13 @@
   font-size: var(--mx-type-meta);
   font-weight: 560;
 }
+.routeHint {
+  grid-column: 1 / -1;
+  margin: -0.2rem 0 0;
+  font-size: var(--mx-type-caption);
+  color: var(--mx-text-3);
+  line-height: 1.45;
+}
 
 /* Prompts */
 .prompts {

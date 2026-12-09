@@ -38,6 +38,7 @@ SCENARIO_ALIASES = {
     "agent_planner": "chat_main",
     "note_assist": "note_metadata",
     "knowledge_reranker": "material_analyze",
+    "ocr": "pdf_ocr",
 }
 
 
@@ -150,12 +151,23 @@ class AIProviderFactory:
             if not resolved_provider_name and scenario:
                 from app.models.ai_routing import AIRoutingSetting
 
+                canonical_scenario = SCENARIO_ALIASES.get(scenario, scenario)
                 route_query = select(AIRoutingSetting).where(
-                    AIRoutingSetting.scenario == SCENARIO_ALIASES.get(scenario, scenario),
+                    AIRoutingSetting.scenario == canonical_scenario,
                     AIRoutingSetting.user_id == user_id,
                 )
                 route_result = await db.execute(route_query)
                 route_row = route_result.scalar_one_or_none()
+                if (
+                    canonical_scenario == "pdf_ocr"
+                    and (not route_row or (not route_row.provider_name and not route_row.model))
+                ):
+                    fallback_query = select(AIRoutingSetting).where(
+                        AIRoutingSetting.scenario == "chat_main",
+                        AIRoutingSetting.user_id == user_id,
+                    )
+                    fallback_result = await db.execute(fallback_query)
+                    route_row = fallback_result.scalar_one_or_none()
                 if route_row and route_row.provider_name:
                     resolved_provider_name = route_row.provider_name
                 if route_row and route_row.model and not model:

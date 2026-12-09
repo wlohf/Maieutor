@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { ChevronLeft, ChevronRight, FileText, ZoomIn, ZoomOut } from 'lucide-react'
+import { ChevronLeft, ChevronRight, FileText, Loader2, Sparkles, ZoomIn, ZoomOut } from 'lucide-react'
 import { tr, trf } from '../../i18n'
 import { materialFileUrl } from '../../services/materialApi'
 import { captureApiSession } from '../../services/sessionScope'
@@ -13,6 +13,7 @@ interface PdfViewerProps {
   onPageChange?: (page: number, total: number) => void
   onFallbackText?: () => void
   onSelection?: (text: string, page: number) => void
+  onAskCurrentPage?: (payload: { blob: Blob; page: number; totalPages: number }) => void | Promise<void>
   /** Let the material reader own vertical scrolling; side panels keep an internal stage. */
   embedded?: boolean
 }
@@ -34,7 +35,7 @@ async function loadPdfjs(): Promise<PdfModule> {
   return pdfjsPromise
 }
 
-export function PdfCanvasViewer({ materialId, targetPage, targetPageKey, onPageChange, onFallbackText, onSelection, embedded = false }: PdfViewerProps) {
+export function PdfCanvasViewer({ materialId, targetPage, targetPageKey, onPageChange, onFallbackText, onSelection, onAskCurrentPage, embedded = false }: PdfViewerProps) {
   const [doc, setDoc] = useState<PdfDocumentProxy | null>(null)
   const [numPages, setNumPages] = useState(0)
   const [page, setPage] = useState(1)
@@ -42,6 +43,7 @@ export function PdfCanvasViewer({ materialId, targetPage, targetPageKey, onPageC
   const [scale, setScale] = useState(1.1)
   const [loading, setLoading] = useState(true)
   const [rendering, setRendering] = useState(false)
+  const [capturing, setCapturing] = useState(false)
   const [error, setError] = useState('')
   const [stageWidth, setStageWidth] = useState(0)
 
@@ -230,6 +232,25 @@ export function PdfCanvasViewer({ materialId, targetPage, targetPageKey, onPageC
     if (picked.length >= 2) onSelection(picked.slice(0, 1200), page)
   }
 
+  const handleAskCurrentPage = async () => {
+    if (!onAskCurrentPage || capturing || loading || rendering || !canvasRef.current) return
+    setCapturing(true)
+    try {
+      const canvas = canvasRef.current
+      const blob = await new Promise<Blob | null>(resolve => {
+        if (typeof canvas.toBlob === 'function') {
+          canvas.toBlob(resolve, 'image/jpeg', 0.88)
+        } else {
+          resolve(null)
+        }
+      })
+      if (!blob) return
+      await onAskCurrentPage({ blob, page, totalPages: numPages })
+    } finally {
+      setCapturing(false)
+    }
+  }
+
   if (loading) {
     return <div className={s.state}>{tr('正在加载 PDF 原件…')}</div>
   }
@@ -319,7 +340,21 @@ export function PdfCanvasViewer({ materialId, targetPage, targetPageKey, onPageC
             <ZoomIn size={14} aria-hidden />
           </button>
         </div>
-        {rendering && <span className={s.hint}>{trf('第 {0} 页渲染中…', [page])}</span>}
+
+        <div className={s.barEnd}>
+          {rendering && <span className={s.hint}>{trf('第 {0} 页渲染中…', [page])}</span>}
+          {onAskCurrentPage && (
+            <button
+              type="button"
+              className={s.askPageBtn}
+              disabled={loading || rendering || capturing || numPages === 0}
+              onClick={() => void handleAskCurrentPage()}
+            >
+              {capturing ? <Loader2 size={13} className={s.spin} aria-hidden /> : <Sparkles size={13} aria-hidden />}
+              <span>{capturing ? tr('正在截取当前页…') : tr('让教练看当前页')}</span>
+            </button>
+          )}
+        </div>
       </div>
 
       <div className={s.stage} ref={stageRef} onMouseUp={reportSelection}>

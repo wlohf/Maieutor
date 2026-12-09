@@ -13,6 +13,11 @@ from app.models.question import Question, WrongQuestion, ReviewSchedule
 from app.models.session import StudySession
 from app.services.chapter_quiz_ai import generate_quiz, grade_quiz
 from app.services.chapter_mastery_service import get_chapter_mastery
+from app.services.folder_mindmap_service import (
+    FOLDER_SEP,
+    natural_sort_key,
+    parse_material_folder_parts,
+)
 from app.services.learner_model_service import record_evidence
 from app.services.learning_event_service import record_learning_event
 from app.services.review_schedule_identity import ensure_review_schedule
@@ -20,6 +25,79 @@ from app.utils.mutation_lock import lock_user_mutation
 from app.utils.utc import utc_now_db, to_utc_iso
 
 LEASE_SECONDS = 180
+
+
+async def get_sibling_exam_reference(
+    db,
+    uid: int,
+    material_id: int,
+    *,
+    max_materials: int = 2,
+    max_chars: int = 1200,
+) -> dict | None:
+    """Find up to ``max_materials`` sibling ``doc_role == 'exam'`` materials in the same folder.
+
+    Returns a bounded excerpt (<= ``max_chars``) used as optional style & difficulty
+    calibration when generating chapter quizzes, or ``None`` if no sibling exams exist.
+    """
+    material = await db.scalar(
+        select(Material).where(Material.id == int(material_id), Material.user_id == int(uid))
+    )
+    if material is None:
+        return None
+    folder_path, _leaf, _display = parse_material_folder_parts(material.title)
+    if not folder_path:
+        return None
+
+    candidates = list(
+        (
+            await db.scalars(
+                select(Material).where(
+                    Material.user_id == int(uid),
+                    Material.id != int(material_id),
+                    Material.doc_role == "exam",
+                )
+            )
+        ).all()
+    )
+    if not candidates:
+        return None
+
+    prefix = folder_path + FOLDER_SEP
+    same_dir: list[tuple[str, Material]] = []
+    sub_dir: list[tuple[str, Material]] = []
+    for cand in candidates:
+        if not (cand.content or "").strip():
+            continue
+        cand_folder, _cleaf, cand_display = parse_material_folder_parts(cand.title)
+        if cand_folder == folder_path:
+            same_dir.append((cand_display, cand))
+        elif cand_folder.startswith(prefix):
+            sub_dir.append((cand_display, cand))
+
+    same_dir.sort(key=lambda item: (natural_sort_key(item[0]), int(item[1].id)))
+    sub_dir.sort(key=lambda item: (natural_sort_key(item[0]), int(item[1].id)))
+    selected = (same_dir + sub_dir)[:max_materials]
+    if not selected:
+        return None
+
+    sep = "\n\n"
+    per_doc_budget = max(120, (max_chars - len(sep) * (len(selected) - 1)) // len(selected))
+    chunks: list[str] = []
+    titles: list[str] = []
+    for display_name, cand in selected:
+        titles.append(display_name)
+        header = f"[{display_name}]\n"
+        body_budget = max(40, per_doc_budget - len(header))
+        snippet = (cand.content or "").strip()[:body_budget]
+        chunks.append(header + snippet)
+
+    excerpt = sep.join(chunks)[:max_chars]
+    return {
+        "folder_path": folder_path,
+        "titles": titles,
+        "excerpt": excerpt,
+    }
 
 
 async def owned_chapter(db, uid, chapter_id):
@@ -110,14 +188,20 @@ async def start_quiz(db, uid, chapter_id, attempt_id, session_id=None):
         from app.services.feedback_continuity import quiz_followup
         linked = [{"id": c.id, "name": c.name} for c in concepts]
         followup = await quiz_followup(db, uid, chapter, linked)
+        exam_reference = await get_sibling_exam_reference(db, uid, chapter.material_id)
         excerpt = chapter.content[:16000]
+        source_payload = {
+            "chapter_id": chapter_id, "chapter_title": chapter.title, "content": excerpt,
+            "source_hash": hashlib.sha256(chapter.content.encode()).hexdigest(),
+            "source_excerpt_only": len(chapter.content) > len(excerpt),
+            "concepts": linked, "followup": followup,
+            "rubric_version": "chapter-quiz-v1",
+        }
+        if exam_reference:
+            source_payload["exam_reference"] = exam_reference
         row = ChapterQuizAttempt(user_id=uid, chapter_id=chapter_id, study_session_id=session_id,
             attempt_id=attempt_id, questions_json=[], answers_json={}, wrong_question_ids_json={},
-            source_json={"chapter_id": chapter_id, "chapter_title": chapter.title, "content": excerpt,
-                         "source_hash": hashlib.sha256(chapter.content.encode()).hexdigest(),
-                         "source_excerpt_only": len(chapter.content) > len(excerpt),
-                         "concepts": linked, "followup": followup,
-                         "rubric_version": "chapter-quiz-v1"})
+            source_json=source_payload)
         db.add(row)
     row.status, row.error_code, row.lease_token, row.updated_at = "generating", None, str(uuid4()), utc_now_db()
     await db.flush()

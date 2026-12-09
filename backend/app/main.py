@@ -662,6 +662,9 @@ app.include_router(account_admin.router, prefix="/api/admin", tags=["用户管�
 from app.routers import account as account_router
 app.include_router(account_router.router, prefix="/api/account", tags=["账号数据"])
 
+from app.routers import folder_mindmaps, material_ocr
+app.include_router(folder_mindmaps.router, prefix="/api/materials", tags=["文件夹思维导图与资料角色"])
+app.include_router(material_ocr.router, prefix="/api/materials", tags=["扫描 PDF 视觉识别"])
 app.include_router(materials.router, prefix="/api/materials", tags=["资料管理"])
 app.include_router(pomodoro.router, prefix="/api/pomodoro", tags=["番茄钟"])
 app.include_router(rag.router, prefix="/api/rag", tags=["RAG 知识库"])

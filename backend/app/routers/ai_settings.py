@@ -632,6 +632,7 @@ ROUTING_SCENARIOS = {
     "memory_extract": "记忆提炼",
     "reflection": "学习反思",
     "material_analyze": "资料分析",
+    "pdf_ocr": "PDF 视觉识别 (OCR)",
     "output_evaluate": "输出评估",
     "review": "复习评估",
     "note_metadata": "笔记元信息",

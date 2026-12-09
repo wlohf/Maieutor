@@ -3,9 +3,9 @@ FROM python:3.11-slim
 WORKDIR /app
 ENV MNEMOX_DATA_DIR=/app/data
 
-# Install system dependencies for psycopg/asyncpg
+# Install system dependencies for psycopg/asyncpg and lightweight PDF rasterization (pdftoppm)
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    gcc libpq-dev && \
+    gcc libpq-dev poppler-utils && \
     rm -rf /var/lib/apt/lists/*
 
 COPY requirements.lock .

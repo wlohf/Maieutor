@@ -1,9 +1,9 @@
 """学习资料相关模型"""
 import hashlib
 
-from sqlalchemy import Column, Integer, JSON, String, Text, DateTime, ForeignKey, Float, UniqueConstraint, event
+from sqlalchemy import Boolean, Column, Integer, JSON, String, Text, DateTime, ForeignKey, Float, UniqueConstraint, event
 from sqlalchemy.orm import relationship
-from sqlalchemy.sql import func
+from sqlalchemy.sql import func, false
 from app.database import Base
 
 
@@ -28,6 +28,8 @@ class Material(Base):
     content = Column(Text, comment="解析后的文本内容")
     content_status = Column(String(20), default="pending", comment="内容状态: pending, partial, extracted, failed")
     outline_status = Column(String(20), nullable=False, default="pending", server_default="pending", comment="目录拆章状态: pending, ready, scanned, failed")
+    doc_role = Column(String(24), nullable=False, default="textbook", server_default="textbook", index=True, comment="资料角色: textbook, notes, exam, reference")
+    doc_role_source = Column(String(16), nullable=False, default="auto", server_default="auto", comment="角色来源: auto, manual")
     page_count = Column(Integer, nullable=True, comment="PDF 总页数")
     book_mindmap_source = Column(Text, nullable=True, comment="全书静态大纲思维导图源码")
     dynamic_roadmap_json = Column(Text, nullable=True, comment="AI 动态推荐学习路线 JSON")
@@ -98,6 +100,63 @@ class ChapterLearningState(Base):
         Integer, ForeignKey("chat_conversations.id", ondelete="SET NULL"), nullable=True, index=True, comment="最近一次学习该章的对话ID"
     )
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), comment="更新时间")
+
+
+class MaterialOcrPage(Base):
+    """Per-page permanent OCR cache for scanned PDFs."""
+    __tablename__ = "material_ocr_pages"
+    __table_args__ = (
+        UniqueConstraint("material_id", "page_number", name="uq_material_ocr_pages_mat_page"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    material_id = Column(Integer, ForeignKey("materials.id", ondelete="CASCADE"), nullable=False, index=True)
+    page_number = Column(Integer, nullable=False, comment="1-based PDF page number")
+    content = Column(Text, nullable=False, default="", comment="OCR recognized Markdown+LaTeX text")
+    engine = Column(String(40), nullable=False, default="vlm", server_default="vlm")
+    model_name = Column(String(120), nullable=True)
+    created_at = Column(DateTime, server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), nullable=False)
+
+
+class MaterialOcrJob(Base):
+    """Resumable, cancellable OCR task state for scanned PDFs."""
+    __tablename__ = "material_ocr_jobs"
+
+    id = Column(String(40), primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    material_id = Column(Integer, ForeignKey("materials.id", ondelete="CASCADE"), nullable=False, index=True)
+    chapter_id = Column(Integer, ForeignKey("chapters.id", ondelete="SET NULL"), nullable=True, index=True)
+    scope = Column(String(24), nullable=False, default="full", comment="full | chapter | toc | pages")
+    start_page = Column(Integer, nullable=False, default=1)
+    end_page = Column(Integer, nullable=False, default=1)
+    total_pages = Column(Integer, nullable=False, default=0)
+    completed_pages = Column(Integer, nullable=False, default=0)
+    cached_pages = Column(Integer, nullable=False, default=0)
+    failed_pages = Column(Integer, nullable=False, default=0)
+    status = Column(String(24), nullable=False, default="running", index=True)
+    error_message = Column(Text, nullable=True)
+    created_at = Column(DateTime, server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), nullable=False)
+
+
+class FolderMindmap(Base):
+    """Folder-level multi-document mindmap & scope preferences."""
+    __tablename__ = "folder_mindmaps"
+    __table_args__ = (
+        UniqueConstraint("user_id", "folder_path", name="uq_folder_mindmaps_user_path"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    folder_path = Column(String(300), nullable=False, index=True)
+    included_material_ids = Column(JSON, nullable=True, comment="Explicitly included material IDs (e.g. exam overrides)")
+    excluded_material_ids = Column(JSON, nullable=True, comment="Explicitly excluded material IDs")
+    mindmap_source = Column(Text, nullable=True, comment="Saved/merged/AI-reorganized Mermaid mindmap")
+    is_custom_edited = Column(Boolean, nullable=False, default=False, server_default=false())
+    created_at = Column(DateTime, server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), nullable=False)
 
 
 # 为了避免循环导入，这里先导入其他模型

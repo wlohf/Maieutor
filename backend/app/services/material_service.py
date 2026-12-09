@@ -22,6 +22,7 @@ from app.utils.file_extract import (
     split_long_chapter_sections,
 )
 from app.services.chapter_mindmap_service import build_book_outline_mindmap
+from app.services.doc_role_service import classify_doc_role, normalize_doc_role
 from app.services.project_folder_service import sync_material_to_bound_project_folders
 from app.utils.prompt_safety import wrap_untrusted_context
 from app.utils.error_safety import safe_exception_summary
@@ -119,6 +120,8 @@ class MaterialService:
         sync_to_rag: bool = True,
         *,
         user_id: int,
+        doc_role: Optional[str] = None,
+        doc_role_source: Optional[str] = None,
     ) -> Material:
         """创建新资料"""
         is_image_material = (file_type or "").lower().lstrip(".") in _IMAGE_FILE_TYPES
@@ -210,6 +213,13 @@ class MaterialService:
         if content and content.strip() and not content_hash:
             content_hash = hashlib.sha256(content.strip().encode("utf-8")).hexdigest()
 
+        if doc_role is not None:
+            resolved_doc_role = normalize_doc_role(doc_role)
+            resolved_doc_role_source = str(doc_role_source or "manual")
+        else:
+            resolved_doc_role = classify_doc_role(title, (content or "")[:800])
+            resolved_doc_role_source = "auto"
+
         material = Material(
             user_id=user_id,
             title=title,
@@ -220,6 +230,8 @@ class MaterialService:
             content=content,
             content_status=content_status,
             outline_status=outline_status,
+            doc_role=resolved_doc_role,
+            doc_role_source=resolved_doc_role_source,
             page_count=page_count,
             book_mindmap_source=book_mindmap_source,
         )
@@ -397,6 +409,9 @@ class MaterialService:
             material.content = content
             material.content_hash = hashlib.sha256(content.strip().encode("utf-8")).hexdigest() if content.strip() else None
             material.content_status = "extracted" if (content.strip() or not material.file_path) else "failed"
+        if (title is not None or content is not None) and (getattr(material, "doc_role_source", "auto") or "auto") != "manual":
+            material.doc_role = classify_doc_role(material.title, (material.content or "")[:800])
+            material.doc_role_source = "auto"
         if is_image_material:
             # Renaming an image (or updating its annotation) must not create a
             # failed text projection or accidentally run concept extraction.

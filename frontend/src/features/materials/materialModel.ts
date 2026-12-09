@@ -1,6 +1,6 @@
-import type { MaterialItem } from '../../services/materialApi'
+import type { MaterialDocRole, MaterialItem } from '../../services/materialApi'
 import { formatNumber } from '../../lib/dates'
-import { getLocale } from '../../i18n'
+import { getLocale, tr } from '../../i18n'
 import type { RetrievalProjectionStatus } from '../../services/aiSettingsApi'
 
 /*
@@ -379,4 +379,33 @@ export function stripLeadingTitle(content: string, title: string): string {
   if (!heading || !own) return content
   const same = heading === own || (own.includes(heading) && heading.length / own.length > 0.5)
   return same ? content.slice(m[0].length).replace(/^\s*\n/, '') : content
+}
+
+/* ---------------- Document Role ---------------- */
+
+export const DOC_ROLE_OPTIONS: ReadonlyArray<{ value: MaterialDocRole; label: string }> = [
+  { value: 'textbook', label: '教材' },
+  { value: 'notes', label: '笔记' },
+  { value: 'exam', label: '试卷' },
+  { value: 'reference', label: '参考' },
+]
+
+export function normalizeDocRole(role?: string | null): MaterialDocRole {
+  if (role === 'notes' || role === 'exam' || role === 'reference' || role === 'textbook') {
+    return role
+  }
+  return 'textbook'
+}
+
+export function docRoleLabel(role?: string | null): string {
+  switch (normalizeDocRole(role)) {
+    case 'notes':
+      return tr('笔记')
+    case 'exam':
+      return tr('试卷')
+    case 'reference':
+      return tr('参考')
+    default:
+      return tr('教材')
+  }
 }

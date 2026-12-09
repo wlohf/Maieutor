@@ -1,7 +1,7 @@
 import { tr, trf } from '../../i18n'
 import { Suspense, lazy, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { qk } from '../../app/queryClient'
+import { qk, queryClient } from '../../app/queryClient'
 import { useRightRailObstruction } from '../../app/shell/shellStore'
 import { getCurrentStudySession } from '../../services/studySessionApi'
 import { createSideThread } from '../../services/sideThreadsApi'
@@ -9,6 +9,7 @@ import { createNote } from '../../services/noteApi'
 import { uploadImage } from '../../services/imageApi'
 import { ChapterQuizDialog } from '../learning/ChapterQuizDialog'
 import { MaterialWorkspacePanel } from './MaterialWorkspacePanel'
+import { ScannedPdfOcrBar } from './ScannedPdfOcrBar'
 import { SelectionPopover, type SelectionTarget } from '../coach/SelectionPopover'
 import { useCompanion } from '../companion/companionStore'
 import { useNavigate, useSearchParams } from 'react-router-dom'
@@ -16,6 +17,8 @@ import {
   ArrowLeft,
   BookOpenText,
   CalendarDays,
+  Check,
+  ChevronDown,
   CircleAlert,
   CircleCheck,
   Eye,
@@ -53,7 +56,7 @@ import {
 import { ImageLightbox } from '../../ui/ImageLightbox'
 import { Prose } from '../../ui/Prose'
 import { PdfCanvasViewer } from './PdfCanvasViewer'
-import { materialAssetUrl, materialFileUrl, type MaterialChapter, type MaterialItem } from '../../services/materialApi'
+import { materialAssetUrl, materialFileUrl, updateMaterialDocRole, type MaterialChapter, type MaterialDocRole, type MaterialItem } from '../../services/materialApi'
 import type { ChatProject } from '../../services/conversationApi'
 import { getApiErrorMessage } from '../../services/apiClient'
 import type { ChapterProgressSnapshot, LearningAnalysisResponse } from '../../services/learningApi'
@@ -63,7 +66,7 @@ import { PlanProposalSheet } from '../learning/PlanProposalSheet'
 import { StudyBar } from './StudyBar'
 import { getLocale } from '../../i18n'
 import { shortDate } from '../../lib/dates'
-import { KIND_META, displayTitle, formatCount, headingId, kindOf, outlineOf, readinessOf, readingMinutes, stripLeadingTitle, textLength, type OutlineEntry } from './materialModel'
+import { DOC_ROLE_OPTIONS, KIND_META, displayTitle, docRoleLabel, formatCount, headingId, kindOf, normalizeDocRole, outlineOf, readinessOf, readingMinutes, stripLeadingTitle, textLength, type OutlineEntry } from './materialModel'
 import { buildMaterialTitle, parseMaterialPath } from './folderDrop'
 import { useMaterialDetail } from './useMaterials'
 import s from './materials.module.css'
@@ -261,6 +264,9 @@ export const MaterialReader = memo(function MaterialReader({
   const [alreadyPlanned, setAlreadyPlanned] = useState(false)
   const [retrying, setRetrying] = useState(false)
   const [imageLightboxOpen, setImageLightboxOpen] = useState(false)
+  const [currentPdfPage, setCurrentPdfPage] = useState(1)
+  const [docRoleChoice, setDocRoleChoice] = useState<{ materialId: number; role: MaterialDocRole } | null>(null)
+  const [updatingRole, setUpdatingRole] = useState(false)
   const urlView = routeParams.get('view')
   const [readerViewChoice, setReaderViewChoice] = useState<{ materialId: number; view: 'read' | 'mindmap' | 'roadmap' } | null>(null)
   const defaultReaderView: 'read' | 'mindmap' | 'roadmap' =
@@ -359,6 +365,7 @@ export const MaterialReader = memo(function MaterialReader({
     setReadingChapterId(null)
     setQuizChapterId(null)
     setPdfChoice(null)
+    setCurrentPdfPage(1)
     setEditing(Boolean(initialEditing && isEditableDoc))
     if (initialEditing && isEditableDoc) onConsumedInitialEdit?.()
     setDraftTitle(leafTitle)
@@ -541,6 +548,52 @@ export const MaterialReader = memo(function MaterialReader({
     const query = new URLSearchParams({ ask: question, context: title, material_id: String(material.id) })
     if (openReader) query.set('reader', '1')
     navigate(`/?${query.toString()}`)
+  }
+
+  const activeDocRole: MaterialDocRole =
+    docRoleChoice?.materialId === material.id
+      ? docRoleChoice.role
+      : normalizeDocRole(detail.data?.doc_role ?? material.doc_role)
+
+  const handleChangeDocRole = async (nextRole: MaterialDocRole) => {
+    if (updatingRole || nextRole === activeDocRole) return
+    const previous = activeDocRole
+    setDocRoleChoice({ materialId: material.id, role: nextRole })
+    setUpdatingRole(true)
+    try {
+      await updateMaterialDocRole(material.id, nextRole)
+      void queryClient.invalidateQueries({ queryKey: qk.materials })
+      void queryClient.invalidateQueries({ queryKey: ['materials', 'detail', material.id] })
+      void queryClient.invalidateQueries({ queryKey: ['materials', 'folder-mindmap'] })
+      toast.success(trf('已将资料类型设为「{0}」', [docRoleLabel(nextRole)]))
+    } catch (error) {
+      setDocRoleChoice({ materialId: material.id, role: previous })
+      toast.error(getApiErrorMessage(error, tr('更新资料类型失败，请稍后重试')))
+    } finally {
+      setUpdatingRole(false)
+    }
+  }
+
+  const handleAskCurrentPdfPage = async ({ blob, page }: { blob: Blob; page: number; totalPages: number }) => {
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onload = () => resolve(String(reader.result || ''))
+        reader.onerror = () => reject(new Error(tr('读取当前页截图失败')))
+        reader.readAsDataURL(blob)
+      })
+      sessionStorage.setItem('mx_pending_coach_images', JSON.stringify([dataUrl]))
+      const query = new URLSearchParams({
+        ask: `帮我精讲《${title}》第 ${page} 页的核心内容`,
+        context: title,
+        material_id: String(material.id),
+        reader: '1',
+        capture_img: '1',
+      })
+      navigate(`/?${query.toString()}`)
+    } catch (error) {
+      toast.error(getApiErrorMessage(error, tr('当前页截图准备失败，请稍后重试')))
+    }
   }
 
   const { target: selectionTarget, dismiss: dismissSelection } = useMaterialTextSelection(
@@ -727,6 +780,27 @@ export const MaterialReader = memo(function MaterialReader({
                   <FileText aria-hidden />
                   {KIND_META[kind].label}
                 </span>
+                <Menu
+                  align="start"
+                  trigger={
+                    <button
+                      type="button"
+                      className={s.docRoleTrigger}
+                      data-role={activeDocRole}
+                      disabled={updatingRole}
+                      aria-label={trf('资料类型：{0}，点击切换', [docRoleLabel(activeDocRole)])}
+                    >
+                      <span>{docRoleLabel(activeDocRole)}</span>
+                      <ChevronDown size={11} aria-hidden />
+                    </button>
+                  }
+                  items={DOC_ROLE_OPTIONS.map(opt => ({
+                    key: opt.value,
+                    label: tr(opt.label),
+                    icon: activeDocRole === opt.value ? <Check /> : undefined,
+                    onSelect: () => void handleChangeDocRole(opt.value),
+                  }))}
+                />
                 {isEditableDoc && !editing && parsedPath.folder && (
                   <span className={s.kickerFolder}>{parsedPath.folder}</span>
                 )}
@@ -883,6 +957,14 @@ export const MaterialReader = memo(function MaterialReader({
               )}
             </header>
 
+            {!editing && readerView === 'read' && kind === 'pdf' && (
+              <ScannedPdfOcrBar
+                material={detail.data ?? material}
+                chapters={chapters.data ?? []}
+                currentPage={pdfViewMode === 'pdf' ? currentPdfPage : undefined}
+              />
+            )}
+
             {!editing && readerView !== 'read' ? (
               <MaterialWorkspacePanel materialId={material.id} view={readerView} />
             ) : editing ? (
@@ -922,7 +1004,9 @@ export const MaterialReader = memo(function MaterialReader({
                   key={material.id}
                   materialId={material.id}
                   embedded
+                  onPageChange={p => setCurrentPdfPage(p)}
                   onFallbackText={() => setPdfViewMode('text')}
+                  onAskCurrentPage={handleAskCurrentPdfPage}
                 />
               </div>
             ) : detail.isLoading ? (

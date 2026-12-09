@@ -22,6 +22,7 @@ import { Button, Empty, IconButton, Popover, Skeleton } from '../../ui'
 import { ImageLightbox } from '../../ui/ImageLightbox'
 import { Prose } from '../../ui/Prose'
 import { PdfCanvasViewer } from '../materials/PdfCanvasViewer'
+import { ScannedPdfOcrBar } from '../materials/ScannedPdfOcrBar'
 import { displayTitle, kindOf, outlineOf, stripLeadingTitle } from '../materials/materialModel'
 import { SelectionPopover, type SelectionPopoverAction, type SelectionTarget } from './SelectionPopover'
 import s from './sourceReader.module.css'
@@ -53,6 +54,7 @@ interface SourceReaderPanelProps {
   onDeepReadSelection: (payload: ReaderSelectionAction) => void
   onQuoteSelection: (payload: ReaderSelectionAction) => void
   onSideAskSelection?: (payload: ReaderSelectionAction) => void
+  onAskPdfPage?: (payload: { material: MaterialItem; blob: Blob; page: number }) => void | Promise<void>
   onQuickSkill: (skillId: 'deepread' | 'mindmap', material: MaterialItem) => void
   onResizeStart?: (clientX: number) => void
 }
@@ -68,6 +70,7 @@ export function SourceReaderPanel({
   onDeepReadSelection,
   onQuoteSelection,
   onSideAskSelection,
+  onAskPdfPage,
   onQuickSkill,
   onResizeStart,
 }: SourceReaderPanelProps) {
@@ -97,6 +100,7 @@ export function SourceReaderPanel({
   const isPdf = kind === 'pdf'
   const isImage = kind === 'image' || material?.content_status === 'image'
   const [pdfMode, setPdfMode] = useState<'pdf' | 'text'>('pdf')
+  const [currentPdfPage, setCurrentPdfPage] = useState(1)
   const [imageLightboxOpen, setImageLightboxOpen] = useState(false)
   const [selection, setSelection] = useState<SelectionTarget | null>(null)
   const [showOutline, setShowOutline] = useState(false)
@@ -110,6 +114,7 @@ export function SourceReaderPanel({
 
   useEffect(() => {
     setPdfMode('pdf')
+    setCurrentPdfPage(1)
     setImageLightboxOpen(false)
     setSelection(null)
     selectionPageRef.current = undefined
@@ -524,6 +529,14 @@ export function SourceReaderPanel({
         )}
 
         <div className={s.content} ref={contentRef}>
+        {isPdf && material && (material.outline_status === 'scanned' || (!textContent.trim() && !detail.isPending)) && (
+          <ScannedPdfOcrBar
+            material={material}
+            currentPage={pdfMode === 'pdf' ? currentPdfPage : undefined}
+            compact
+            onOcrCompleted={() => void detail.refetch()}
+          />
+        )}
         {list.isPending ? (
           <div className={s.pad}>
             <Skeleton width="60%" height={18} />
@@ -565,8 +578,14 @@ export function SourceReaderPanel({
             materialId={material.id}
             targetPage={targetPage}
             targetPageKey={targetPageKey}
+            onPageChange={p => setCurrentPdfPage(p)}
             onFallbackText={() => setPdfMode('text')}
             onSelection={(text, page) => captureSelectionTarget(text, page)}
+            onAskCurrentPage={
+              onAskPdfPage
+                ? ({ blob, page }) => onAskPdfPage({ material, blob, page })
+                : undefined
+            }
           />
         ) : detail.isPending ? (
           <div className={s.pad}>
