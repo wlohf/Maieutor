@@ -475,25 +475,17 @@ export function RightUtilityRail({ ready }: { ready: boolean }) {
     return { minutes, sessions }
   }, [pomodoroDailyQuery.data, pomodoroRecords, today])
 
-  // ---------- Outside click & Escape dismissal for floating popovers ----------
+  // ---------- Escape dismissal only (cards stay persistently hovering until toggled off) ----------
   useEffect(() => {
     if (!activeTool) return
-    const onPointerDown = (event: PointerEvent) => {
-      const target = event.target as Node | null
-      if (!target) return
-      if (popoverRef.current?.contains(target) || railRef.current?.contains(target)) return
-      setActiveTool(null)
-    }
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault()
         setActiveTool(null)
       }
     }
-    document.addEventListener('pointerdown', onPointerDown)
     document.addEventListener('keydown', onKeyDown)
     return () => {
-      document.removeEventListener('pointerdown', onPointerDown)
       document.removeEventListener('keydown', onKeyDown)
     }
   }, [activeTool])
@@ -782,6 +774,16 @@ export function RightUtilityRail({ ready }: { ready: boolean }) {
                     <span>打开今天</span>
                     <ArrowUpRight aria-hidden />
                   </button>
+                  <Tooltip label="收起面板" side="bottom">
+                    <button
+                      type="button"
+                      className={s.miniIconBtn}
+                      aria-label="收起面板"
+                      onClick={() => setActiveTool(null)}
+                    >
+                      <X aria-hidden />
+                    </button>
+                  </Tooltip>
                 </div>
               </header>
 
@@ -907,6 +909,16 @@ export function RightUtilityRail({ ready }: { ready: boolean }) {
                     <span>学习路线</span>
                     <ArrowUpRight aria-hidden />
                   </button>
+                  <Tooltip label="收起面板" side="bottom">
+                    <button
+                      type="button"
+                      className={s.miniIconBtn}
+                      aria-label="收起面板"
+                      onClick={() => setActiveTool(null)}
+                    >
+                      <X aria-hidden />
+                    </button>
+                  </Tooltip>
                 </div>
               </header>
 
@@ -1000,6 +1012,16 @@ export function RightUtilityRail({ ready }: { ready: boolean }) {
                     <span>专注页</span>
                     <ArrowUpRight aria-hidden />
                   </button>
+                  <Tooltip label="收起面板" side="bottom">
+                    <button
+                      type="button"
+                      className={s.miniIconBtn}
+                      aria-label="收起面板"
+                      onClick={() => setActiveTool(null)}
+                    >
+                      <X aria-hidden />
+                    </button>
+                  </Tooltip>
                 </div>
               </header>
 

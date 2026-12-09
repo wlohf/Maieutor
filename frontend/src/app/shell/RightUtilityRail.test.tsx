@@ -446,3 +446,39 @@ it('uploads pasted images, appends snippets via appendToQuickNote, and links act
     tags: ['随手笔记'],
   }))
 })
+
+it('keeps utility cards persistently hovering on outside click until toggled again or closed explicitly', async () => {
+  await mount()
+
+  // Open Learning Progress card
+  await act(async () => { railButton('学习进度')!.click() })
+  await settle()
+  expect(host.querySelector('[role="dialog"][aria-label="学习进度"]')).not.toBeNull()
+
+  // Clicking elsewhere on the page must NOT auto-close the card
+  await act(async () => {
+    document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    document.body.click()
+  })
+  expect(host.querySelector('[role="dialog"][aria-label="学习进度"]')).not.toBeNull()
+
+  // Clicking the same rail button again closes it
+  await act(async () => { railButton('学习进度')!.click() })
+  expect(host.querySelector('[role="dialog"][aria-label="学习进度"]')).toBeNull()
+
+  // Open Pomodoro card, verify outside click keeps it open, then close via card close button
+  await act(async () => { railButton('番茄钟')!.click() })
+  await settle()
+  const pomoDialog = host.querySelector('[role="dialog"][aria-label="番茄钟"]')!
+  expect(pomoDialog).not.toBeNull()
+
+  await act(async () => {
+    document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+  })
+  expect(host.querySelector('[role="dialog"][aria-label="番茄钟"]')).not.toBeNull()
+
+  const closeBtn = pomoDialog.querySelector<HTMLButtonElement>('button[aria-label="收起面板"]')!
+  expect(closeBtn).not.toBeNull()
+  await act(async () => { closeBtn.click() })
+  expect(host.querySelector('[role="dialog"][aria-label="番茄钟"]')).toBeNull()
+})

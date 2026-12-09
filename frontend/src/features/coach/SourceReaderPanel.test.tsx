@@ -72,6 +72,7 @@ it('renders selected markdown material and triggers quick deepread/mindmap actio
 
   expect(host.textContent).toContain('Transformer 笔记')
   expect(host.textContent).toContain('缩放点积注意力')
+  expect(host.textContent).not.toContain('精读这份资料')
 
   const mindmapBtn = [...host.querySelectorAll<HTMLButtonElement>('button')]
     .find(b => b.textContent?.includes('思维导图'))

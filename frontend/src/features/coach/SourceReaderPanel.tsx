@@ -7,6 +7,7 @@ import {
   ExternalLink,
   FileText,
   GitBranch,
+  List,
   MessageCircleQuestion,
   MessageSquareText,
   NotebookPen,
@@ -99,8 +100,10 @@ export function SourceReaderPanel({
   const [imageLightboxOpen, setImageLightboxOpen] = useState(false)
   const [selection, setSelection] = useState<SelectionTarget | null>(null)
   const [showOutline, setShowOutline] = useState(false)
+  const [activeOutlineIdx, setActiveOutlineIdx] = useState(0)
   const [pickerOpen, setPickerOpen] = useState(false)
   const [materialQuery, setMaterialQuery] = useState('')
+  const bodyWrapRef = useRef<HTMLDivElement | null>(null)
   const bodyRef = useRef<HTMLDivElement | null>(null)
   const contentRef = useRef<HTMLDivElement | null>(null)
   const selectionPageRef = useRef<number | undefined>(undefined)
@@ -111,6 +114,7 @@ export function SourceReaderPanel({
     setSelection(null)
     selectionPageRef.current = undefined
     setShowOutline(false)
+    setActiveOutlineIdx(0)
   }, [materialId])
 
   useEffect(() => {
@@ -136,6 +140,32 @@ export function SourceReaderPanel({
     [material, kind, rawText],
   )
   const outline = useMemo(() => outlineOf(textContent, 40), [textContent])
+
+  // Track which outline heading is currently visible while scrolling text.
+  useEffect(() => {
+    const container = bodyRef.current
+    if (!container || outline.length < 2) return
+    const normalize = (value: string) => value.replace(/\s+/g, ' ').trim()
+    const syncActive = () => {
+      const headings = [...container.querySelectorAll<HTMLElement>('h1, h2, h3, h4, h5, h6')]
+      if (!headings.length) return
+      const containerTop = container.getBoundingClientRect().top
+      let currentHeading: HTMLElement | null = headings[0]
+      for (const heading of headings) {
+        if (heading.getBoundingClientRect().top - containerTop <= 72) {
+          currentHeading = heading
+        } else {
+          break
+        }
+      }
+      if (!currentHeading) return
+      const label = normalize(currentHeading.textContent ?? '')
+      const idx = outline.findIndex(item => normalize(item.text) === label)
+      if (idx >= 0) setActiveOutlineIdx(idx)
+    }
+    container.addEventListener('scroll', syncActive, { passive: true })
+    return () => container.removeEventListener('scroll', syncActive)
+  }, [outline, materialId, pdfMode])
 
   const dismissSelection = useCallback(() => {
     setSelection(null)
@@ -247,6 +277,8 @@ export function SourceReaderPanel({
   }, [material, onAskSelection, onDeepReadSelection, onQuoteSelection, onSideAskSelection])
 
   const jumpToOutlineEntry = (entry: { line: number; text: string }, entryIndex: number) => {
+    setActiveOutlineIdx(entryIndex)
+    const shouldAutoCollapse = !bodyWrapRef.current || bodyWrapRef.current.clientWidth < 660
     const container = bodyRef.current
     if (!container) return
     const normalize = (value: string) => value.replace(/\s+/g, ' ').trim()
@@ -269,13 +301,13 @@ export function SourceReaderPanel({
       } else if (typeof matchedHeading.scrollIntoView === 'function') {
         matchedHeading.scrollIntoView({ block: 'start', behavior: 'smooth' })
       }
-      setShowOutline(false)
+      if (shouldAutoCollapse) setShowOutline(false)
       return
     }
     const totalLines = Math.max(1, textContent.split(/\r?\n/).length)
     const ratio = entry.line / totalLines
     container.scrollTop = Math.max(0, ratio * container.scrollHeight - 40)
-    setShowOutline(false)
+    if (shouldAutoCollapse) setShowOutline(false)
   }
 
   return (
@@ -427,22 +459,15 @@ export function SourceReaderPanel({
               <button
                 type="button"
                 className={s.pillBtn}
+                data-active={showOutline || undefined}
                 aria-expanded={showOutline}
                 onClick={() => setShowOutline(v => !v)}
               >
-                <FileText size={13} aria-hidden />
+                <List size={13} aria-hidden />
                 <span>{showOutline ? tr('收起目录') : tr('章节目录')}</span>
               </button>
             )}
             <div className={s.quickActions}>
-              <button
-                type="button"
-                className={s.pillBtn}
-                onClick={() => onQuickSkill('deepread', material)}
-              >
-                <Sparkles size={13} aria-hidden />
-                <span>{tr('精读这份资料')}</span>
-              </button>
               <button
                 type="button"
                 className={s.pillBtn}
@@ -456,25 +481,49 @@ export function SourceReaderPanel({
         )}
       </header>
 
-      {showOutline && outline.length >= 2 && (
-        <nav className={s.outline} aria-label={tr('文档目录')}>
-          {outline.map((entry, idx) => (
+      <div className={s.bodyWrap} ref={bodyWrapRef}>
+        {showOutline && outline.length >= 2 && (
+          <>
             <button
-              key={`${entry.line}-${idx}`}
               type="button"
-              className={s.outlineItem}
-              data-level={entry.level}
-              title={entry.text}
-              style={{ paddingLeft: `${0.6 + (entry.level - 1) * 0.7}rem` }}
-              onClick={() => jumpToOutlineEntry(entry, idx)}
-            >
-              {entry.text}
-            </button>
-          ))}
-        </nav>
-      )}
+              className={s.outlineBackdrop}
+              aria-label={tr('关闭目录')}
+              onClick={() => setShowOutline(false)}
+            />
+            <div className={s.outline}>
+              <div className={s.outlineHead}>
+                <span className={s.outlineTitle}>{tr('目录')}</span>
+                <span className={s.outlineCount}>{outline.length}</span>
+                <button
+                  type="button"
+                  className={s.outlineClose}
+                  aria-label={tr('收起目录')}
+                  onClick={() => setShowOutline(false)}
+                >
+                  <X size={13} aria-hidden />
+                </button>
+              </div>
+              <nav className={s.outlineList} aria-label={tr('文档目录')}>
+                {outline.map((entry, idx) => (
+                  <button
+                    key={`${entry.line}-${idx}`}
+                    type="button"
+                    className={s.outlineItem}
+                    data-level={entry.level}
+                    data-active={idx === activeOutlineIdx || undefined}
+                    title={entry.text}
+                    style={{ paddingLeft: `${0.65 + Math.min(3, Math.max(0, entry.level - 1)) * 0.65}rem` }}
+                    onClick={() => jumpToOutlineEntry(entry, idx)}
+                  >
+                    <span className={s.outlineItemText}>{entry.text}</span>
+                  </button>
+                ))}
+              </nav>
+            </div>
+          </>
+        )}
 
-      <div className={s.content} ref={contentRef}>
+        <div className={s.content} ref={contentRef}>
         {list.isPending ? (
           <div className={s.pad}>
             <Skeleton width="60%" height={18} />
@@ -547,6 +596,7 @@ export function SourceReaderPanel({
             )}
           </div>
         )}
+        </div>
       </div>
 
       {material && (

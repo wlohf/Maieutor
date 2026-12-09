@@ -993,7 +993,7 @@ export function CoachPage() {
             }}
             onDeepReadSelection={payload => {
               const currentModel = getStoredChatModelSelection()
-              void chat.send(`${formatSelectionPrefix(payload)}请带我精读这段原文，拆解核心论点、隐含前提和关键术语。`, {
+              void chat.send(`${formatSelectionPrefix(payload)}帮我精读这段内容`, {
                 projectId,
                 materialIds: [payload.material.id],
                 skillId: 'deepread',
@@ -1016,8 +1016,8 @@ export function CoachPage() {
               const title = displayTitle(material.title)
               const currentModel = getStoredChatModelSelection()
               const prompt = skillId === 'mindmap'
-                ? `请为《${title}》生成一份结构化的核心知识思维导图，并标出最关键的阅读主干。`
-                : `请带我精读《${title}》，先梳理核心问题与论证框架，再逐层深入。`
+                ? `为《${title}》整理核心知识思维导图`
+                : `带我精读《${title}》`
               void chat.send(prompt, {
                 projectId,
                 materialIds: [material.id],

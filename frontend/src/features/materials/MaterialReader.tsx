@@ -292,7 +292,7 @@ export const MaterialReader = memo(function MaterialReader({
     if (selected) { setQuizChapterId(selected.id); return }
     const en = getLocale() === 'en-US'
     toast.info(en ? 'No chapter is available. Continue in coach chat; this will not change review dates.' : '暂无可测章节，将在教练聊天中练习，不会改变复习排期。')
-    ask(en ? 'Give me three recall questions about this material, one at a time. This chat practice does not change scheduled reviews.' : '根据这份资料出3道主动回忆题，一题一题来。这次聊天练习不会改变正式复习排期。')
+    ask(en ? `Quiz me on "${title}".` : `根据《${title}》出几道题考考我`)
   }
 
   const kind = kindOf(material)
@@ -815,7 +815,7 @@ export const MaterialReader = memo(function MaterialReader({
                       variant="hero"
                       accent="live"
                       icon={<MessageSquareText />}
-                      onClick={() => ask(`请查看图片《${title}》，先讲清整体结构，再按模块拆开详细解释这张图里的关键信息。`)}
+                      onClick={() => ask(getLocale() === 'en-US' ? `Walk me through the image "${title}".` : `帮我精讲图片《${title}》`)}
                     >
                       让教练看图精讲
                     </Button>
@@ -833,12 +833,6 @@ export const MaterialReader = memo(function MaterialReader({
                           items: [
                             { key: 'quiz', label: '出题考我', icon: <BookOpenText />, disabled: chapters.isLoading, onSelect: quiz },
                             { key: 'plan', label: '排学习计划', icon: <CalendarDays />, onSelect: discussPlan },
-                            {
-                              key: 'ask-coach',
-                              label: '问教练',
-                              icon: <MessageSquareText />,
-                              onSelect: () => ask('请先帮我梳理这份资料的主线：它在解决什么问题、核心概念有哪些、我应该按什么顺序读？'),
-                            },
                           ],
                         }}
                       />
@@ -1023,7 +1017,7 @@ export const MaterialReader = memo(function MaterialReader({
 
       <SelectionPopover
         target={selectionTarget}
-        onAskCoach={(_term, excerpt) => ask(`请结合原资料帮我解释这段内容：\n\n> ${excerpt}`, true)}
+        onAskCoach={(_term, excerpt) => ask(`帮我解释这段内容：\n\n> ${excerpt}`, true)}
         onSideAsk={(term, excerpt) => void handleSelectionSideAsk(term, excerpt)}
         onSearch={onSearchContent ? text => onSearchContent(text.slice(0, 80)) : undefined}
         onAddToNote={excerpt => void handleSelectionAddNote(excerpt)}

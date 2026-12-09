@@ -5770,5 +5770,6 @@
   "侧边栏导航": "Sidebar navigation",
   "显示全部菜单": "Show all menu items",
   "默认精简为 4 个核心入口（今天 / 学习 / 资料 / 复习），开启后直接展开番茄钟、计划与洞察工具。": "Default shows 4 core items (Today / Learn / Materials / Review); turn on to always expand Focus, Plans, and Insights.",
-  "复习关联内容不存在": "Linked review content not found"
+  "复习关联内容不存在": "Linked review content not found",
+  "收起面板": "Collapse panel"
 }

@@ -203,7 +203,83 @@
 
 ---
 
-## 技术栈与目录速览
+## 系统架构与技术栈
+
+### 整体分层架构
+
+```mermaid
+flowchart TB
+    subgraph Client["客户端与外部入口层"]
+        Web["Web 工作台<br/>React 18 · TypeScript · Vite · 4 入口极简导航 · 常驻右侧工具栏 · IndexedDB 离线同步"]
+        Desktop["Windows 桌面端<br/>Electron · 启动画面 · 自动更新 · 本地后端托管"]
+        Ext["外部协同生态<br/>ChatGPT MCP / OAuth · Obsidian 定时同步"]
+    end
+
+    subgraph Gateway["API 与协议网关层 (FastAPI · Uvicorn)"]
+        REST["REST API & SSE 流式引擎<br/>JWT 认证 · 速率限制 · 流式中途转向"]
+        MCP["Streamable HTTP MCP Server<br/>OAuth 2.0 / PAT · 外部学习记忆桥接"]
+    end
+
+    subgraph Core["核心智能与教学引擎 (app/services & app/agents)"]
+        Coach["主动学习教练 Agent<br/>teaching-v2 策略 · 无感方法路由 (自动加载设置模板) · 表单题卡 · 红线护栏"]
+        Continuity["无损结算与跨窗续接引擎<br/>30 分钟静默滑窗结算 · 原文溯源/纠错撤回 · 三层章节交接 · 跨会话回溯"]
+        RAG["大资料与混合 RAG 引擎<br/>大 PDF 懒拆章 · 文件夹动态绑定 · pg_trgm + 向量召回 · RRF · 重排"]
+        Loop["学习闭环与复测调度引擎<br/>静态导图 / AI 动态路线 · FSRS 调度 · 48h 自动脉络+变式复测 · 今日主行动"]
+    end
+
+    subgraph AI["AI 模型与工具路由层 (app/ai)"]
+        Router["多场景模型路由<br/>主对话 / 结算与摘要快模型 / 向量化 / 重排独立配置"]
+        Providers["多协议 Provider 适配<br/>OpenAI · Claude · Gemini · DeepSeek · 硅基流动 · Ollama / LM Studio"]
+        WebTools["安全外部工具<br/>多源联网搜索 · 缓存 · SSRF 安全网页剪藏"]
+    end
+
+    subgraph Storage["规范存储与异步投影层"]
+        SQL[("Canonical SQL 数据库<br/>SQLite (本地) / PostgreSQL 16 (生产)<br/>92 版 Alembic 迁移")]
+        Vector[("向量与文件存储<br/>ChromaDB · 本地加密上传卷")]
+        Outbox["Projection Outbox & 后台 Worker<br/>检索投影 · 记忆巩固 · 会话结算 · 外部事件收件箱"]
+        Graph[("可选图扩展后端<br/>Neo4j 路径查询 · Graphiti 时态切片")]
+    end
+
+    Web -->|REST / SSE| REST
+    Desktop -->|本地回环| Web
+    Ext -->|MCP / OAuth| MCP
+
+    REST --> Coach
+    REST --> Continuity
+    REST --> RAG
+    REST --> Loop
+    MCP --> Coach
+    MCP --> Loop
+
+    Coach --> Router
+    Continuity --> Router
+    RAG --> Router
+    Router --> Providers
+    Coach --> WebTools
+
+    Coach --> SQL
+    Continuity --> SQL
+    Loop --> SQL
+    RAG --> SQL
+    RAG --> Vector
+    SQL --> Outbox
+    Outbox --> Vector
+    Outbox -.->|可选灰度| Graph
+```
+
+### 核心学习闭环与数据流
+
+```mermaid
+flowchart LR
+    A["1. 资料输入与懒拆章<br/>PDF / Office / ZIP / 文件夹动态绑定 / 网页剪藏"] --> B["2. 全局导图与动态路线<br/>静态书目导图 · AI 学习顺序规划 · 混合 RAG"]
+    B --> C["3. 章节沉浸共学<br/>主对话无感激活费曼 / 苏格拉底 / 出题模板<br/>侧边目录精读 + 表单题卡 + 划词小窗"]
+    C --> D["4. 无损结算与跨窗续接<br/>30 分钟静默滑窗结算 · 纠错撤回<br/>三层结构化交接 · 带引用溯源"]
+    D --> E["5. 48h 脉络+变式复测<br/>FSRS 调度 · 知识脉络回溯<br/>全新场景变式题 · 诚实掌握态"]
+    E --> F["6. 今日单一主行动<br/>聚焦最重要的一步 · 驱动下一次有效闭环"]
+    F -.->|持续迭代| C
+```
+
+### 技术栈与目录速览
 
 - **后端**：Python 3.12 · FastAPI · SQLAlchemy 2 (Async) · Alembic · PostgreSQL 16 (`pg_trgm`) / SQLite · ChromaDB · `py-fsrs` · `pypdf`
 - **前端**：React 18 · TypeScript · Vite · TanStack Query · Zustand · Dexie (IndexedDB 离线同步) · CodeMirror / Markdown Live Editor · KaTeX · Mermaid

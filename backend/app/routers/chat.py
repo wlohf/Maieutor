@@ -549,6 +549,31 @@ async def _resolve_materials_and_build_prompt(
     except Exception as _mpe:
         logger.warning("模式 prompt 注入失败: %s", safe_exception_summary(_mpe))
 
+    # 无感自动激活设置里的教学法模板（如用户在主对话自然说出费曼/苏格拉底/出题/复盘/计划等）
+    if chat_mode in ("normal", "coach"):
+        try:
+            from app.services.prompt_intent_service import build_auto_activated_prompt_appendix
+            explicit_skill_id = str(selected_skill.get("id") or "") if isinstance(selected_skill, dict) else None
+            async with db.begin_nested():
+                auto_appendix, activated_modes = await build_auto_activated_prompt_appendix(
+                    db,
+                    user_id=user_id,
+                    message=message,
+                    chat_mode=chat_mode,
+                    conversation_id=conversation_id,
+                    explicit_skill_id=explicit_skill_id or None,
+                )
+            if auto_appendix:
+                system_prompt = system_prompt + auto_appendix
+                logger.info(
+                    "主对话已自动激活设置提示词模板 user=%s conv=%s modes=%s",
+                    user_id,
+                    conversation_id,
+                    activated_modes,
+                )
+        except Exception as _ape:
+            logger.warning("无感方法模板自动激活失败: %s", safe_exception_summary(_ape))
+
     # 记忆和摘要
     if chat_mode in ("normal", "coach"):
         try:

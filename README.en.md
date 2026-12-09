@@ -186,7 +186,83 @@ Only the real gotchas that frequently trip people up:
 
 ---
 
-## Tech Stack & Repository Map
+## Architecture & Tech Stack
+
+### Layered System Architecture
+
+```mermaid
+flowchart TB
+    subgraph Client["Client & External Entry Layer"]
+        Web["Web Workspace<br/>React 18 · TypeScript · Vite · 4-Core Sidebar · Persistent Utility Rail · IndexedDB Sync"]
+        Desktop["Windows Desktop App<br/>Electron · Splash · Auto-Update · Managed Local Backend"]
+        Ext["External Ecosystem<br/>ChatGPT MCP / OAuth · Scheduled Obsidian Sync"]
+    end
+
+    subgraph Gateway["API & Protocol Gateway (FastAPI · Uvicorn)"]
+        REST["REST API & SSE Streaming Engine<br/>JWT Auth · Rate Limiting · Mid-Stream Steering"]
+        MCP["Streamable HTTP MCP Server<br/>OAuth 2.0 / PAT · External Learning Memory Bridge"]
+    end
+
+    subgraph Core["Core Intelligence & Teaching Engine (app/services & app/agents)"]
+        Coach["Proactive Study Coach Agent<br/>teaching-v2 Policy · Seamless Settings Prompt Auto-Activation · Form Quizzes · Guardrails"]
+        Continuity["Lossless Settlement & Continuation Engine<br/>30-Min Idle Sliding-Window Settlement · Provenance & Retraction · 3-Layer Handoff"]
+        RAG["Large-Source & Hybrid RAG Engine<br/>Fast PDF Lazy Chapters · Dynamic Folder Sync · pg_trgm + Vector · RRF · Rerank"]
+        Loop["Learning Loop & Retest Scheduler<br/>Static Mindmap / AI Roadmap · FSRS · 48h Auto Lineage+Variant Retest · Today Primary Action"]
+    end
+
+    subgraph AI["AI Model & Tool Routing (app/ai)"]
+        Router["Multi-Scenario Model Router<br/>Independent Chat / Fast Settlement / Embedding / Rerank Configs"]
+        Providers["Multi-Protocol Providers<br/>OpenAI · Claude · Gemini · DeepSeek · SiliconFlow · Ollama / LM Studio"]
+        WebTools["Safe External Tools<br/>Multi-Source Web Search · Cache · SSRF-Safe Web Fetch"]
+    end
+
+    subgraph Storage["Canonical Storage & Async Projection"]
+        SQL[("Canonical SQL Database<br/>SQLite (Local) / PostgreSQL 16 (Prod)<br/>92 Alembic Revisions")]
+        Vector[("Vector & File Store<br/>ChromaDB · Local Upload Volumes")]
+        Outbox["Projection Outbox & Workers<br/>Retrieval Projection · Memory Consolidation · Idle Settlement · External Inbox"]
+        Graph[("Optional Graph Backends<br/>Neo4j Path Traversal · Graphiti Temporal Slice")]
+    end
+
+    Web -->|REST / SSE| REST
+    Desktop -->|Loopback| Web
+    Ext -->|MCP / OAuth| MCP
+
+    REST --> Coach
+    REST --> Continuity
+    REST --> RAG
+    REST --> Loop
+    MCP --> Coach
+    MCP --> Loop
+
+    Coach --> Router
+    Continuity --> Router
+    RAG --> Router
+    Router --> Providers
+    Coach --> WebTools
+
+    Coach --> SQL
+    Continuity --> SQL
+    Loop --> SQL
+    RAG --> SQL
+    RAG --> Vector
+    SQL --> Outbox
+    Outbox --> Vector
+    Outbox -.->|Optional Rollout| Graph
+```
+
+### Core Learning Loop & Data Flow
+
+```mermaid
+flowchart LR
+    A["1. Ingest & Lazy Chapters<br/>PDF / Office / ZIP / Dynamic Folders / Web Clip"] --> B["2. Mindmap & AI Roadmap<br/>Static Book Map · AI Study Order · Hybrid RAG"]
+    B --> C["3. Guided Chapter Study<br/>Seamless Feynman / Socratic / Quiz Templates<br/>Side TOC Reader + Form Cards + Side Threads"]
+    C --> D["4. Lossless Settlement & Handoff<br/>30-Min Sliding Window · Retract Misjudgments<br/>3-Layer Handoff · Citation Provenance"]
+    D --> E["5. 48h Lineage + Variant Retest<br/>FSRS Scheduling · Concept Lineage<br/>Novel-Scenario Variants · Honest Mastery"]
+    E --> F["6. Today Single Primary Action<br/>Focus on the #1 Highest-Leverage Next Step"]
+    F -.->|Closed Loop| C
+```
+
+### Tech Stack & Repository Map
 
 - **Backend**: Python 3.12 · FastAPI · SQLAlchemy 2 (Async) · Alembic · PostgreSQL 16 (`pg_trgm`) / SQLite · ChromaDB · `py-fsrs` · `pypdf`
 - **Frontend**: React 18 · TypeScript · Vite · TanStack Query · Zustand · Dexie (IndexedDB sync) · CodeMirror · KaTeX · Mermaid
