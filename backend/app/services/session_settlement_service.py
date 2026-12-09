@@ -681,6 +681,20 @@ async def settle_conversation_session(
             )
             db.add(wq)
             await db.flush()
+            # Phase 4 T4.1: automatically link settled wrong question into 48h delayed retest queue
+            from app.services.review_schedule_identity import ensure_review_schedule
+
+            await ensure_review_schedule(
+                db,
+                user_id=user_id,
+                item_type="question",
+                item_id=int(wq.id),
+                scheduled_date=now + timedelta(days=2),
+                interval_days=2,
+                ease_factor=250,
+                repetitions=0,
+                status="pending",
+            )
             created_wqs.append((wq, q))
             remaining_budget -= 1
         else:
@@ -733,6 +747,36 @@ async def settle_conversation_session(
             int(summary_locked.settled_until_message_id or 0), latest_msg_id
         )
     await db.flush()
+
+    # 4b. Phase 4 T4.1: link core chapter/concept-bound settled Anki cards into 48h delayed retest queue
+    #     without reviving any schedule the learner explicitly skipped.
+    if chapter_id is not None and created_cards and not created_wqs:
+        from app.models.question import ReviewSchedule
+        from app.services.review_schedule_identity import ensure_review_schedule
+
+        existing_sched = await db.scalar(
+            select(ReviewSchedule).where(
+                ReviewSchedule.user_id == user_id,
+                ReviewSchedule.item_type == "chapter",
+                ReviewSchedule.item_id == chapter_id,
+            )
+        )
+        if existing_sched is None:
+            await ensure_review_schedule(
+                db,
+                user_id=user_id,
+                item_type="chapter",
+                item_id=chapter_id,
+                scheduled_date=now + timedelta(days=2),
+                interval_days=2,
+                ease_factor=250,
+                repetitions=0,
+                status="pending",
+            )
+        elif not existing_sched.is_archived and existing_sched.status != "skipped":
+            due_48h = now + timedelta(days=2)
+            if existing_sched.scheduled_date is None or existing_sched.scheduled_date > due_48h:
+                existing_sched.scheduled_date = due_48h
 
     # 5. Refresh chapter_learning_states when bound to a chapter
     chapter_state_out = None

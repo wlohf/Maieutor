@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   getPlan: vi.fn(),
   savePlan: vi.fn(),
   getDailyStats: vi.fn(),
+  getTodayPrimaryAction: vi.fn(),
   listProjects: vi.fn(),
   getLearningRoadmap: vi.fn(),
   useTodayData: vi.fn(),
@@ -50,6 +51,10 @@ vi.mock('../../services/learningHandoffApi', () => ({
 vi.mock('../../services/planApi', () => ({
   getPlan: mocks.getPlan,
   savePlan: mocks.savePlan,
+}))
+
+vi.mock('../../services/todayApi', () => ({
+  getTodayPrimaryAction: mocks.getTodayPrimaryAction,
 }))
 
 vi.mock('../../services/pomodoroApi', () => ({
@@ -168,6 +173,19 @@ beforeEach(() => {
     { date: '2026-11-29', count: 2, completed_count: 2, total_minutes: 55 },
     { date: '2026-11-28', count: 1, completed_count: 1, total_minutes: 25 },
   ])
+  mocks.getTodayPrimaryAction.mockResolvedValue({
+    primary_action: {
+      kind: 'due_retest',
+      badge: '到期脉络复测',
+      title: '完成「反向传播」脉络+变式复测',
+      handoff: '上次靠提示区分了梯度消失和梯度爆炸，今天做一道换情境变式题独立验证。',
+      cta: '用 3 分钟完成复测',
+      route: '/review?start=1',
+      estimated_minutes: 3,
+      meta: {},
+    },
+    counts: { due_retests: 0, due_reviews: 1, due_anki: 0, total_due: 1 },
+  })
   mocks.listProjects.mockResolvedValue([
     { id: 10, name: 'LLM Agent 实战', color: '#4A7C59', is_archived: false, conversation_count: 3, material_ids: [1, 2] },
   ])
@@ -185,6 +203,27 @@ afterEach(async () => {
 })
 
 describe('TodayPage redesigned cockpit', () => {
+  it('renders single high-priority primary action card with auto handoff at the top', async () => {
+    await act(async () => {
+      root.render(
+        <MemoryRouter>
+          <QueryClientProvider client={qc}>
+            <TooltipProvider>
+              <TodayPage />
+            </TooltipProvider>
+          </QueryClientProvider>
+        </MemoryRouter>,
+      )
+    })
+    await settle()
+
+    const hero = host.querySelector('section[aria-label="今日唯一主行动"]')
+    expect(hero).not.toBeNull()
+    expect(hero?.textContent).toContain('完成「反向传播」脉络+变式复测')
+    expect(hero?.textContent).toContain('上次靠提示区分了梯度消失和梯度爆炸')
+    expect(hero?.textContent).toContain('用 3 分钟完成复测')
+  })
+
   it('mounts restrained LearningHandoff controls and opens the read dialog on demand', async () => {
     await act(async () => {
       root.render(

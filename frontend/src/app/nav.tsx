@@ -59,29 +59,31 @@ export interface NavEntry {
 
 // Getters keep labels live without rebuilding these shared arrays. Explicit tr
 // calls also prevent the build-time transform from freezing labels at import.
+// Phase 4 T4.2: default sidebar shows 4 core entries (今天 / 学习 / 资料 / 复习);
+// advanced tools live in HUB_NAV under the collapsible "更多工具" group.
 export const PRIMARY_NAV: NavEntry[] = [
   { key: 'today', path: '/today', get label() { return tr('今天') }, icon: <Sunrise />, match: ['/dashboard', '/agent', '/intervention'] },
-  { key: 'roadmap', path: '/roadmap', get label() { return tr('学习路线') }, icon: <Route />, match: ['/progress'] },
-  { key: 'coach', path: '/', get label() { return tr('教练对话') }, icon: <MessageSquareText />, match: ['/conversations'] },
-  { key: 'focus', path: '/pomodoro', get label() { return tr('番茄钟') }, icon: <Timer /> },
-]
-
-export const HUB_NAV: NavEntry[] = [
-  {
-    key: 'review', path: '/review', get label() { return tr('复习') }, icon: <BookOpenCheck />, badgeKey: 'reviewDue',
-    tabs: [
-      { path: '/review', get label() { return tr('到期复习') }, icon: <BookOpenCheck />, keywords: 'review 复习 回忆' },
-      { path: '/wrong-questions', get label() { return tr('错题本') }, icon: <CircleX />, keywords: 'wrong 错题' },
-      { path: '/anki', get label() { return tr('记忆卡') }, icon: <Layers />, keywords: 'anki card 卡片' },
-    ],
-  },
+  { key: 'coach', path: '/', get label() { return tr('学习') }, icon: <MessageSquareText />, match: ['/conversations'] },
   {
     key: 'library', path: '/materials', get label() { return tr('资料') }, icon: <Library />,
     tabs: [
       { path: '/materials', get label() { return tr('资料库') }, icon: <Library />, keywords: 'material pdf 资料 上传' },
+      { path: '/roadmap', get label() { return tr('学习路线') }, icon: <Route />, match: ['/progress'], keywords: 'roadmap 路线 进度' },
       { path: '/notes', get label() { return tr('笔记') }, icon: <FileText />, keywords: 'note 笔记 obsidian' },
     ],
   },
+  {
+    key: 'review', path: '/review', get label() { return tr('复习') }, icon: <BookOpenCheck />, badgeKey: 'reviewDue',
+    tabs: [
+      { path: '/review', get label() { return tr('到期复习') }, icon: <BookOpenCheck />, keywords: 'review 复习 回忆 变式' },
+      { path: '/wrong-questions', get label() { return tr('错题本') }, icon: <CircleX />, keywords: 'wrong 错题' },
+      { path: '/anki', get label() { return tr('记忆卡') }, icon: <Layers />, keywords: 'anki card 卡片' },
+    ],
+  },
+]
+
+export const HUB_NAV: NavEntry[] = [
+  { key: 'focus', path: '/pomodoro', get label() { return tr('番茄钟') }, icon: <Timer /> },
   {
     key: 'plan', path: '/plans', get label() { return tr('计划') }, icon: <CalendarRange />,
     tabs: [
@@ -102,10 +104,9 @@ export const HUB_NAV: NavEntry[] = [
 /** The sidebar shows these, in order. */
 export const ALL_NAV: NavEntry[] = [...PRIMARY_NAV, ...HUB_NAV]
 
-/** Every page the command palette can jump to: the primary entries plus each hub's tabs. */
+/** Every page the command palette can jump to: standalone entries plus each hub's tabs. */
 export const PAGE_DESTINATIONS: Array<{ path: string; label: string; icon: ReactNode; keywords?: string }> = [
-  ...PRIMARY_NAV,
-  ...HUB_NAV.flatMap(hub => hub.tabs ?? []),
+  ...ALL_NAV.flatMap(entry => (entry.tabs && entry.tabs.length > 0 ? entry.tabs : [entry])),
 ]
 
 /** Secondary destinations reachable from pages and the command palette. */

@@ -17,7 +17,7 @@ class GoalOutcomePolicy(Base):
     mode = Column(String(24), nullable=False, default="goal_based")
     source_material_id = Column(Integer, ForeignKey("materials.id", ondelete="SET NULL"), nullable=True)
     daily_remediation_limit = Column(Integer, nullable=False, server_default="2", default=2)
-    auto_schedule = Column(Boolean, nullable=False, server_default=text("false"), default=False)
+    auto_schedule = Column(Boolean, nullable=False, server_default=text("true"), default=True)
     retest_delay_days = Column(Integer, nullable=False, server_default="2", default=2)
     updated_at = Column(DateTime, nullable=False, server_default=func.now(), onupdate=func.now())
 

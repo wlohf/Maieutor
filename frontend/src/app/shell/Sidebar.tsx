@@ -57,6 +57,8 @@ export function Sidebar({ ready, inert, mobile = false }: { ready: boolean; iner
   const { conflictCount } = useSyncStatus()
   const coachChatOpen = useShell(st => st.coachChatOpen)
   const coachChatPinned = useShell(st => st.coachChatPinned)
+  const showAllNav = useShell(st => st.showAllNav)
+  const [moreToolsOpen, setMoreToolsOpen] = useState(false)
   const {
     toggleSidebar,
     setCoachChatOpen,
@@ -88,6 +90,12 @@ export function Sidebar({ ready, inert, mobile = false }: { ready: boolean; iner
   const [navScrollEdge, setNavScrollEdge] = useState<{ top: boolean; bottom: boolean }>({ top: false, bottom: false })
 
   const visibleHubs = HUB_NAV.filter(hub => !hub.needsData || badges.hasData || isEntryActive(pathname, hub))
+  const moreToolsActive = visibleHubs.some(hub => isEntryActive(pathname, hub))
+  const moreToolsVisible = showAllNav || moreToolsOpen || moreToolsActive
+  const moreToolsBadgeCount = visibleHubs.reduce(
+    (sum, hub) => sum + (hub.badgeKey ? (badges[hub.badgeKey] ?? 0) : 0),
+    0,
+  )
   const activeKey =
     [...PRIMARY_NAV, ...visibleHubs].find(entry => isEntryActive(pathname, entry))?.key ?? null
   // Unpersisted default stays collapsed outside coach routes so Goal-first screens stay uncluttered.
@@ -139,7 +147,7 @@ export function Sidebar({ ready, inert, mobile = false }: { ready: boolean; iner
     ro.observe(container)
     if (primaryGroup) ro.observe(primaryGroup)
     return () => ro.disconnect()
-  }, [activeKey, syncPill, syncScrollEdges, collapsed, coachChatVisible, visibleHubs.length, locale])
+  }, [activeKey, syncPill, syncScrollEdges, collapsed, coachChatVisible, visibleHubs.length, moreToolsVisible, showAllNav, locale])
 
   const go = (path: string) => {
     navigate(path)
@@ -285,7 +293,30 @@ export function Sidebar({ ready, inert, mobile = false }: { ready: boolean; iner
         </div>
         <div className={s.navDivider} aria-hidden="true" />
         <div className={s.navGroup}>
-          {visibleHubs.map(item)}
+          {!showAllNav && !collapsed && (
+            <button
+              type="button"
+              className={s.moreToolsToggle}
+              data-testid="sidebar-more-tools"
+              aria-expanded={moreToolsVisible}
+              onClick={() => setMoreToolsOpen(v => !v)}
+            >
+              <span className={s.moreToolsLeft}>
+                <span>{tr('更多工具')}</span>
+                {!moreToolsVisible && moreToolsBadgeCount > 0 && (
+                  <span className={s.navBadge} data-tone="ink">
+                    {moreToolsBadgeCount > 99 ? '99+' : moreToolsBadgeCount}
+                  </span>
+                )}
+              </span>
+              <ChevronDown
+                className={s.moreToolsChevron}
+                data-open={moreToolsVisible || undefined}
+                aria-hidden="true"
+              />
+            </button>
+          )}
+          {(moreToolsVisible || collapsed) && visibleHubs.map(item)}
         </div>
       </nav>
 

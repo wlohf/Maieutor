@@ -1,10 +1,12 @@
 import { expect, it } from 'vitest'
-import { ALL_NAV, EXTRA_DESTINATIONS, HUB_NAV, PAGE_DESTINATIONS, findActiveEntry, findActiveTab } from './nav'
+import { ALL_NAV, EXTRA_DESTINATIONS, HUB_NAV, PAGE_DESTINATIONS, PRIMARY_NAV, findActiveEntry, findActiveTab } from './nav'
 
-it('exposes focus as an independent first-level navigation entry', () => {
-  expect(ALL_NAV.map(entry => entry.label)).toEqual(['今天', '学习路线', '教练对话', '番茄钟', '复习', '资料', '计划', '洞察'])
+it('keeps the 4 core sidebar entries in PRIMARY_NAV and advanced tools in HUB_NAV', () => {
+  expect(PRIMARY_NAV.map(entry => entry.label)).toEqual(['今天', '学习', '资料', '复习'])
+  expect(HUB_NAV.map(entry => entry.label)).toEqual(['番茄钟', '计划', '洞察'])
+  expect(ALL_NAV.map(entry => entry.label)).toEqual(['今天', '学习', '资料', '复习', '番茄钟', '计划', '洞察'])
   expect(findActiveEntry('/pomodoro')?.key).toBe('focus')
-  expect(findActiveEntry('/roadmap')?.key).toBe('roadmap')
+  expect(findActiveEntry('/roadmap')?.key).toBe('library')
 })
 
 it.each([
@@ -13,6 +15,8 @@ it.each([
   ['/anki', '复习', '记忆卡'],
   ['/materials', '资料', '资料库'],
   ['/materials/12', '资料', '资料库'],
+  ['/roadmap', '资料', '学习路线'],
+  ['/progress', '资料', '学习路线'],
   ['/notes', '资料', '笔记'],
   ['/plans', '计划', '学习计划'],
   ['/goals', '计划', '目标'],
@@ -21,20 +25,20 @@ it.each([
   ['/mastery', '洞察', '知识星图'],
   ['/graph', '洞察', '知识星图'],
   ['/memory', '洞察', '长期记忆'],
-])('keeps the old address %s working as %s › %s', (path, hub, tab) => {
+])('keeps every legacy deep link %s working as %s › %s', (path, hub, tab) => {
   const entry = findActiveEntry(path)
   expect(entry?.label).toBe(hub)
   expect(findActiveTab(path, entry)?.label).toBe(tab)
 })
 
-it.each([['/today', '今天'], ['/agent', '今天'], ['/', '教练对话'], ['/conversations/5', '教练对话'], ['/pomodoro', '番茄钟'], ['/roadmap', '学习路线'], ['/progress', '学习路线']])(
+it.each([['/today', '今天'], ['/agent', '今天'], ['/', '学习'], ['/conversations/5', '学习'], ['/pomodoro', '番茄钟']])(
   'maps %s to %s without tabs', (path, label) => {
     const entry = findActiveEntry(path)
     expect(entry?.label).toBe(label)
     expect(findActiveTab(path, entry)).toBeUndefined()
   })
 
-it('keeps every page reachable from the command palette', () => {
+it('keeps every page reachable from the command palette with unique paths', () => {
   const paths = PAGE_DESTINATIONS.map(d => d.path)
   for (const path of ['/today', '/', '/review', '/wrong-questions', '/anki', '/materials', '/notes', '/plans', '/goals',
     '/pomodoro', '/roadmap', '/eda', '/graph', '/memory']) {

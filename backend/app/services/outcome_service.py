@@ -9,6 +9,7 @@ import json
 import re
 from collections import defaultdict
 from datetime import date, timedelta
+from types import SimpleNamespace
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -39,7 +40,7 @@ async def policy_for(db: AsyncSession, user_id: int, goal_id: int) -> GoalOutcom
 def policy_data(policy: GoalOutcomePolicy | None, goal_id: int) -> dict:
     if policy is None:
         return {"goal_id": goal_id, "mode": "goal_based", "source_material_id": None,
-                "daily_remediation_limit": DEFAULT_MAX_DAILY, "auto_schedule": False,
+                "daily_remediation_limit": DEFAULT_MAX_DAILY, "auto_schedule": True,
                 "retest_delay_days": 2, "configured": False}
     return {"goal_id": goal_id, "mode": policy.mode,
             "source_material_id": policy.source_material_id,
@@ -110,8 +111,14 @@ async def schedule_bounded_remediation(
     if goal is None:
         raise ValueError("goal_not_owned")
     policy = await policy_for(db, uid, goal.id)
-    if not policy:
-        raise ValueError("assessment_policy_not_configured")
+    if policy is None:
+        policy = SimpleNamespace(
+            mode="goal_based",
+            source_material_id=goal.material_id,
+            daily_remediation_limit=DEFAULT_MAX_DAILY,
+            auto_schedule=True,
+            retest_delay_days=2,
+        )
     if evaluation.passed is True:
         return {"created": [], "existing": [], "retest": None, "reason": "assessment_passed"}
     options = json_actions(evaluation.next_actions)
@@ -314,3 +321,17 @@ def objective_answer_aliases(question: Question, text: str) -> set[str]:
 
 def objective_answer_matches(question: Question, answer: str) -> bool:
     return normalized_objective_answer(question.answer) in objective_answer_aliases(question, answer)
+
+
+async def skip_retest(db: AsyncSession, uid: int, retest_id: int) -> dict | None:
+    """Explicitly skip a delayed retest so it stays skipped and is never re-queued."""
+    row = await db.scalar(
+        select(OutcomeRetest)
+        .where(OutcomeRetest.id == retest_id, OutcomeRetest.user_id == uid)
+        .with_for_update()
+    )
+    if row is None:
+        return None
+    row.status = "skipped"
+    await db.flush()
+    return retest_data(row)

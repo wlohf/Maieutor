@@ -10,6 +10,7 @@ import { useEffect, useLayoutEffect, type ReactNode } from 'react'
 const SIDEBAR_KEY = 'mx_sidebar_collapsed'
 const IMMERSIVE_KEY = 'mx_immersive'
 const COACH_CHAT_OPEN_KEY = 'mx_sidebar_coach_open'
+const SHOW_ALL_NAV_KEY = 'mx_sidebar_show_all_nav'
 
 export type SettingsSection = 'home' | 'appearance' | 'ai' | 'coach' | 'prompts' | 'skills' | 'motivation' | 'connections' | 'system' | 'account' | 'admin'
 
@@ -36,6 +37,8 @@ interface ShellState {
   coachChatOpen: boolean
   /** True once the user explicitly toggles/persists coachChatOpen instead of following route default. */
   coachChatPinned: boolean
+  /** Phase 4 T4.2: default false (4 core entries + "更多工具"); true expands all sidebar menus. */
+  showAllNav: boolean
   /** Count of active right-edge rails/sidebars occupying the viewport's right edge. */
   rightRailCount: number
   /** True when the quick-note utility panel is pinned as a persistent docked right drawer. */
@@ -55,6 +58,8 @@ interface ShellState {
   setConflictsOpen: (v: boolean) => void
   toggleCoachChatOpen: () => void
   setCoachChatOpen: (v: boolean) => void
+  setShowAllNav: (v: boolean) => void
+  toggleShowAllNav: () => void
   setQuickNotePinned: (v: boolean) => void
   registerRightRail: () => () => void
 }
@@ -97,6 +102,7 @@ export const useShell = create<ShellState>(set => ({
   conflictsOpen: false,
   coachChatOpen: readBool(COACH_CHAT_OPEN_KEY, false),
   coachChatPinned: hasStoredKey(COACH_CHAT_OPEN_KEY),
+  showAllNav: readBool(SHOW_ALL_NAV_KEY, false),
   rightRailCount: 0,
   quickNotePinned: false,
   toggleSidebar: () =>
@@ -138,6 +144,15 @@ export const useShell = create<ShellState>(set => ({
     writeBool(COACH_CHAT_OPEN_KEY, v)
     set({ coachChatOpen: v, coachChatPinned: true })
   },
+  setShowAllNav: v => {
+    writeBool(SHOW_ALL_NAV_KEY, v)
+    set({ showAllNav: v })
+  },
+  toggleShowAllNav: () =>
+    set(s => {
+      writeBool(SHOW_ALL_NAV_KEY, !s.showAllNav)
+      return { showAllNav: !s.showAllNav }
+    }),
   setQuickNotePinned: v => set({ quickNotePinned: v }),
   registerRightRail: () => {
     set(s => ({ rightRailCount: s.rightRailCount + 1 }))

@@ -1,6 +1,6 @@
 import { useRef, useState, type CSSProperties } from 'react'
 import { ImagePlus, Play, RotateCcw, Trash2 } from 'lucide-react'
-import { Button, LiquidSlider, toast } from '../../../ui'
+import { Button, LiquidSlider, SwitchField, toast } from '../../../ui'
 import { useThemeStore, type ThemeMode } from '../../../stores/themeStore'
 import { useShell } from '../../../app/shell/shellStore'
 import { requestReplayFolioIntro } from '../../onboarding/maieutorCalligraphy'
@@ -34,6 +34,8 @@ const THEMES: Array<{ value: ThemeMode; label: string; preview: Record<string, s
 
 export function AppearanceSection() {
   const { mode, setMode, bgImage, bgOpacity, setBgImage, setBgOpacity, resetToDefault } = useThemeStore()
+  const showAllNav = useShell(st => st.showAllNav)
+  const setShowAllNav = useShell(st => st.setShowAllNav)
   const [uploading, setUploading] = useState(false)
   const fileRef = useRef<HTMLInputElement | null>(null)
 
@@ -102,6 +104,15 @@ export function AppearanceSection() {
             </Row>
           )}
         </Rows>
+      </Group>
+
+      <Group title="侧边栏导航">
+        <SwitchField
+          label="显示全部菜单"
+          description="默认精简为 4 个核心入口（今天 / 学习 / 资料 / 复习），开启后直接展开番茄钟、计划与洞察工具。"
+          checked={showAllNav}
+          onCheckedChange={setShowAllNav}
+        />
       </Group>
 
       <Group>

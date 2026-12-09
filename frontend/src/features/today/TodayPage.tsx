@@ -30,6 +30,7 @@ import { listGoals, updateGoalTask } from '../../services/goalApi'
 import { getLearningRoadmap } from '../../services/learningRoadmapApi'
 import { getPlan, savePlan } from '../../services/planApi'
 import { getDailyStats } from '../../services/pomodoroApi'
+import { getTodayPrimaryAction } from '../../services/todayApi'
 import { studyTaskRoute } from '../../services/studyEntry'
 import { ApiRequestError } from '../../services/apiClient'
 import { usePageChrome, useShell } from '../../app/shell/shellStore'
@@ -44,6 +45,7 @@ import { TodayDataNotices } from './TodayDataNotices'
 import { CoachSuggestion, todayCoachSuggestion } from './CoachSuggestion'
 import { LearningHandoff } from './LearningHandoff'
 import { StudyHeatmap } from './StudyHeatmap'
+import { TodayPrimaryActionCard } from './TodayPrimaryActionCard'
 import { tr, trf } from '../../i18n'
 import {
   prioritizeDailyTasks,
@@ -70,6 +72,13 @@ export function TodayPage() {
     queryFn: () => getDailyStats(35),
     enabled: userId != null,
     staleTime: 60_000,
+  })
+  const primaryAction = useQuery({
+    queryKey: ['today', 'primary-action', userId],
+    queryFn: () => getTodayPrimaryAction(),
+    enabled: userId != null,
+    staleTime: 25_000,
+    refetchOnWindowFocus: true,
   })
   const todayPlan = useQuery({
     queryKey: ['plans', 'day', data.today],
@@ -170,68 +179,77 @@ export function TodayPage() {
       <TopHeader data={data} activeDays={activeDaysCount} />
       <TodayDataNotices data={data} />
 
-      <div className={s.bentoGrid} data-reveal>
-        <div className={s.colMain}>
-          <TodayTasksCard
-            data={data}
-            planContent={todayPlan.data?.content ?? ''}
-            planVersion={todayPlan.data?.version ?? 0}
-            planLoading={todayPlan.isLoading}
-            onPlanSaved={saved => {
-              qc.setQueryData(['plans', 'day', data.today], saved)
-              void qc.invalidateQueries({
-                predicate: q => q.queryKey[0] === 'plans' && q.queryKey[1] !== 'day',
-              })
-            }}
-          />
+      <TodayPrimaryActionCard data={primaryAction.data} loading={primaryAction.isLoading} />
 
-          {(hasCoachSuggestion || data.draftCards.length > 0) && (
-            <div id="drafts" className={s.proposals}>
-              <CoachSuggestion />
-              {hasCoachSuggestion ? (
-                data.draftCards.length > 0 && (
-                  <details className={s.moreDrafts}>
-                    <summary className={s.moreDraftsSummary}>
-                      {trf('还有 {0} 条待确认学习草案', [data.draftCards.length])}
-                    </summary>
-                    <div className={s.moreDraftsBody}>
-                      <Drafts data={data} onCite={openCite} compact />
-                    </div>
-                  </details>
-                )
-              ) : (
-                <Drafts data={data} onCite={openCite} />
+      <details className={s.secondaryDetails}>
+        <summary className={s.secondarySummary}>
+          <span>{tr('展开今日更多细节（待办 · 专注热力图 · 项目进度 · 学习交接）')}</span>
+        </summary>
+        <div className={s.secondaryBody}>
+          <div className={s.bentoGrid} data-reveal>
+            <div className={s.colMain}>
+              <TodayTasksCard
+                data={data}
+                planContent={todayPlan.data?.content ?? ''}
+                planVersion={todayPlan.data?.version ?? 0}
+                planLoading={todayPlan.isLoading}
+                onPlanSaved={saved => {
+                  qc.setQueryData(['plans', 'day', data.today], saved)
+                  void qc.invalidateQueries({
+                    predicate: q => q.queryKey[0] === 'plans' && q.queryKey[1] !== 'day',
+                  })
+                }}
+              />
+
+              {(hasCoachSuggestion || data.draftCards.length > 0) && (
+                <div id="drafts" className={s.proposals}>
+                  <CoachSuggestion />
+                  {hasCoachSuggestion ? (
+                    data.draftCards.length > 0 && (
+                      <details className={s.moreDrafts}>
+                        <summary className={s.moreDraftsSummary}>
+                          {trf('还有 {0} 条待确认学习草案', [data.draftCards.length])}
+                        </summary>
+                        <div className={s.moreDraftsBody}>
+                          <Drafts data={data} onCite={openCite} compact />
+                        </div>
+                      </details>
+                    )
+                  ) : (
+                    <Drafts data={data} onCite={openCite} />
+                  )}
+                </div>
               )}
             </div>
-          )}
-        </div>
 
-        <div className={s.colSide}>
-          <StudyHeatmap
-            days={heatmap.data ?? []}
-            today={data.today}
-            loading={heatmap.isLoading}
-          />
-          <ProjectProgressCard
-            goals={activeGoals.data ?? []}
-            projects={(chatProjects.data ?? []).filter(p => !p.is_archived)}
-            roadmap={roadmap.data ?? null}
-            activeGoalCtx={data.ctx.data?.active_goal ?? null}
-            loading={activeGoals.isLoading || chatProjects.isLoading}
-          />
-        </div>
-      </div>
+            <div className={s.colSide}>
+              <StudyHeatmap
+                days={heatmap.data ?? []}
+                today={data.today}
+                loading={heatmap.isLoading}
+              />
+              <ProjectProgressCard
+                goals={activeGoals.data ?? []}
+                projects={(chatProjects.data ?? []).filter(p => !p.is_archived)}
+                roadmap={roadmap.data ?? null}
+                activeGoalCtx={data.ctx.data?.active_goal ?? null}
+                loading={activeGoals.isLoading || chatProjects.isLoading}
+              />
+            </div>
+          </div>
 
-      <div className={s.handoffWrap} data-reveal>
-        <ActionStrip
-          tone="ink"
-          icon={<Bookmark size={16} />}
-          title={tr('今日学习交接')}
-          detail={tr('记录今日断点，明天直接从这里续学')}
-          action={<LearningHandoff />}
-          className={s.handoffStrip}
-        />
-      </div>
+          <div className={s.handoffWrap} data-reveal>
+            <ActionStrip
+              tone="ink"
+              icon={<Bookmark size={16} />}
+              title={tr('今日学习交接')}
+              detail={tr('记录今日断点，明天直接从这里续学')}
+              action={<LearningHandoff />}
+              className={s.handoffStrip}
+            />
+          </div>
+        </div>
+      </details>
     </div>
   )
 }

@@ -130,8 +130,12 @@ async def submit_attempt(
             {"concept_id": concept_id, "name": name, "verdict": "covered" if score == 100 else "wrong"}
             for concept_id, name in labels
         ]
-    gaps = ["本次作答与题库答案不一致。"] if score == 0 else []
-    actions = ["回到题源，核对关键判断并用自己的话解释答案。"] if score == 0 else []
+    gaps = ["本次作答与题库答案不一致。"] if score == 0 else (
+        ["本次作答依赖了提示，仍需 48 小时后独立验证。"] if hint_exposure == "assisted" else []
+    )
+    actions = ["回到题源，核对关键判断并用自己的话解释答案。"] if score == 0 else (
+        ["48 小时后不看提示独立完成一道换情境变式题。"] if hint_exposure == "assisted" else []
+    )
     evaluation = OutputEvaluation(
         user_id=user_id, task_id=task.id, attempt_id=attempt_id, request_fingerprint=digest,
         chapter_id=source.question.chapter_id if source else task.chapter_id,
@@ -159,7 +163,8 @@ async def submit_attempt(
     await db.flush()
     if score is not None:
         await _record_outcome_event(db, user_id, goal.id, evaluation)
-    if score == 0 and policy.auto_schedule:
+    should_auto_schedule = policy.auto_schedule if policy is not None else True
+    if (score == 0 or hint_exposure == "assisted") and should_auto_schedule:
         try:
             async with db.begin_nested():
                 plan = await schedule_bounded_remediation(db, user_id, evaluation)

@@ -167,8 +167,9 @@ async def retest_question(
         OutputEvaluation.material_id.in_({c.material_id for c in candidates}),
         OutputEvaluation.assessment_meta["flow"].as_string() == FIRST_PARTY_OUTCOME,
     ).distinct())
-    excluded = reserved | {original_source.get("question_id")}
-    seen_prompts = {normalized_prompt(original_source.get("question_text") or "")}
+    orig_source = original_source if isinstance(original_source, dict) else {}
+    excluded = reserved | ({orig_source.get("question_id")} if orig_source.get("question_id") is not None else set())
+    seen_prompts = {normalized_prompt(orig_source.get("question_text") or "")} if orig_source.get("question_text") else set()
     for seen_id, seen_text in seen:
         excluded.add(seen_id)
         if seen_text:

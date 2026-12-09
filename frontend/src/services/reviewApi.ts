@@ -1,6 +1,43 @@
 import { apiFetch } from './apiClient'
 import { beginReviewAttempt, submitReviewAttempt, pendingReviewAttempt } from './reviewAttempt'
 
+export type HonestReviewStatus =
+  | 'independent_mastered'
+  | 'assisted_correct'
+  | 'pending_independent_retest'
+
+export interface ConceptLineageNode {
+  id?: number | null
+  name: string
+  relation_type?: 'prerequisite' | 'next' | 'related' | string
+  relation_hint?: string
+  description?: string
+}
+
+export interface ConceptLineage {
+  current: {
+    id?: number | null
+    name: string
+    description?: string
+  }
+  prerequisites: ConceptLineageNode[]
+  related_or_next: ConceptLineageNode[]
+  lineage_prompt?: string
+}
+
+export interface VariantReviewQuestion {
+  id: number
+  type: 'choice' | 'short_answer'
+  question: string
+  options?: string[] | null
+  correct_answer?: string | null
+  reference_answer?: string | null
+  explanation?: string | null
+  hint?: string | null
+  is_variant?: boolean
+  original_question_excerpt?: string | null
+}
+
 export interface ReviewTaskItem {
   task_id: number
   item_type: 'question' | 'chapter' | string
@@ -13,6 +50,9 @@ export interface ReviewTaskItem {
   content: string
   chapter_title: string
   mastery_status: 'not_mastered' | 'partial' | 'mastered' | null
+  honest_status?: HonestReviewStatus | string | null
+  honest_status_label?: string | null
+  used_hint?: boolean
   wrong_count: number
   review_count: number
   chapter_mastery_level?: number | null
@@ -42,9 +82,24 @@ export async function completeReviewTask(
   quality: number,
   coachActionAttemptId?: string | null,
   userAnswer?: string,
+  options?: { used_hint?: boolean; lineage_explanation?: string },
 ): Promise<ReviewTaskItem | null> {
-  return submitReviewAttempt<ReviewTaskItem>(`/api/review/tasks/${taskId}/complete`,
-    { quality, coach_action_attempt_id: coachActionAttemptId ?? null, user_answer: userAnswer?.slice(0, 500) ?? null })
+  return submitReviewAttempt<ReviewTaskItem>(`/api/review/tasks/${taskId}/complete`, {
+    quality,
+    coach_action_attempt_id: coachActionAttemptId ?? null,
+    user_answer: userAnswer?.slice(0, 500) ?? null,
+    ...(options?.used_hint ? { used_hint: true } : {}),
+    ...(options?.lineage_explanation ? { lineage_explanation: options.lineage_explanation.slice(0, 600) } : {}),
+  })
+}
+
+export async function skipReviewTask(taskId: number): Promise<boolean> {
+  try {
+    await apiFetch(`/api/review/tasks/${taskId}/skip`, { method: 'POST' })
+    return true
+  } catch {
+    return false
+  }
 }
 
 export async function deleteReviewTask(taskId: number): Promise<boolean> {
@@ -62,16 +117,13 @@ export async function getDueReviewCount(): Promise<number> {
 }
 
 export interface ReviewContent {
+  item_type?: 'question' | 'chapter' | string
   pending_answers?: Record<number, string>
+  concept_lineage?: ConceptLineage | null
+  lineage_step?: { prompt: string; current_concept: string } | null
+  variant_question?: VariantReviewQuestion | null
   summary: string[]
-  questions: Array<{
-    id: number
-    type: 'choice' | 'short_answer'
-    question: string
-    options?: string[]
-    correct_answer?: string
-    reference_answer?: string
-  }>
+  questions: VariantReviewQuestion[]
 }
 
 export interface ReviewResult {

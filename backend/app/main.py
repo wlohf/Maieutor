@@ -723,6 +723,8 @@ from app.routers import external_chat
 app.include_router(external_chat.router, prefix="/api/external-chat", tags=["ChatGPT 同步"])
 from app.routers import notifications
 app.include_router(notifications.router, prefix="/api/notifications", tags=["通知"])
+from app.routers import today as today_router
+app.include_router(today_router.router, prefix="/api/today", tags=["今日主行动"])
 
 
 ensure_data_dirs()

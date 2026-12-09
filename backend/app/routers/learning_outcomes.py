@@ -27,7 +27,7 @@ from app.services.outcome_attempt_service import attempt_data, submit_attempt, s
 from app.services.outcome_question_service import FIRST_PARTY_OUTCOME, outcome_questions, retest_question
 from app.services.outcome_service import (
     owned_goal, policy_data, policy_for, retest_data, schedule_bounded_remediation,
-    objective_answer_matches, retest_readiness,
+    objective_answer_matches, retest_readiness, skip_retest,
 )
 from app.services.projection_outbox_service import _lock_projection_users
 from app.utils.mutation_lock import lock_user_mutation
@@ -41,7 +41,7 @@ class AssessmentPolicyBody(BaseModel):
     mode: Literal["goal_based", "interview", "past_exam", "practice", "source_based"]
     source_material_id: int | None = Field(default=None, ge=1)
     daily_remediation_limit: Literal[1, 2] = 2
-    auto_schedule: bool = False
+    auto_schedule: bool = True
     retest_delay_days: int = Field(default=2, ge=1, le=7)
 
 
@@ -463,3 +463,19 @@ async def attach_retest_review(
     item.completed_at = utc_now_db()
     await db.commit()
     return retest_data(item)
+
+
+@router.post("/outcomes/retests/{retest_id}/skip")
+async def skip_outcome_retest(
+    retest_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """明确跳过一次延迟复测：标记 skipped 且绝不偷偷重排。"""
+    uid = int(current_user.id)
+    await lock_user_mutation(db, uid)
+    data = await skip_retest(db, uid, retest_id)
+    if data is None:
+        raise HTTPException(404, "复测不存在")
+    await db.commit()
+    return data

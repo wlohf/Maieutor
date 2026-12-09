@@ -107,7 +107,7 @@ class GoalOutcomeAPITests(unittest.IsolatedAsyncioTestCase):
         default = await self.client.get(f"/api/learning/outcomes/goals/{self.goals[0]}/policy")
         self.assertEqual(default.status_code, 200)
         self.assertEqual(default.json()["mode"], "goal_based")
-        self.assertFalse(default.json()["auto_schedule"])
+        self.assertTrue(default.json()["auto_schedule"])
         self.assertFalse(default.json()["configured"])
         no_access = await self.client.get(f"/api/learning/outcomes/goals/{self.goals[1]}/policy")
         self.assertEqual(no_access.status_code, 404)

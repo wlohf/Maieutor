@@ -1149,11 +1149,11 @@ async def evaluate_output(
     await db.refresh(task)
     row.assessment_meta = {**row.assessment_meta, "next_step": await evaluation_next_step(db, uid, row)}
     if not row.passed:
-        # An opt-in goal policy may schedule <=2 tiny remediation tasks/day.
-        # Use a savepoint: scheduling failure must never lose the assessment.
+        # Phase 4 T4.1: auto-schedule <=2 light remediation tasks + 48h retest by default
+        # unless the goal explicitly opted out (auto_schedule=False).
         from app.services.outcome_service import policy_for, schedule_bounded_remediation
         outcome_policy = await policy_for(db, uid, task.goal_id)
-        if outcome_policy and outcome_policy.auto_schedule:
+        if outcome_policy is None or outcome_policy.auto_schedule:
             try:
                 async with db.begin_nested():
                     bounded_plan = await schedule_bounded_remediation(db, uid, row)

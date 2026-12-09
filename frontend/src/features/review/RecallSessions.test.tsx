@@ -14,7 +14,7 @@ import { nextReviewLabel } from './reviewFeedback'
 
 const api = vi.hoisted(() => ({
   listReviewTasks: vi.fn(), beginReviewTask: vi.fn(), completeReviewTask: vi.fn(),
-  getReviewContent: vi.fn(), submitReviewAnswers: vi.fn(), deleteReviewTask: vi.fn(),
+  getReviewContent: vi.fn(), submitReviewAnswers: vi.fn(), deleteReviewTask: vi.fn(), skipReviewTask: vi.fn(),
   listWrongQuestions: vi.fn(), beginWrongQuestionReview: vi.fn(), reviewWrongQuestion: vi.fn(),
   updateWrongQuestion: vi.fn(), createWrongQuestion: vi.fn(), deleteWrongQuestion: vi.fn(),
 }))

@@ -42,6 +42,8 @@ class ReviewCompleteRequest(BaseModel):
     attempt_id: UUID
     quality: int  # 0-5
     user_answer: str | None = Field(None, max_length=500)
+    used_hint: bool = False
+    lineage_explanation: str | None = Field(None, max_length=600)
     coach_action_attempt_id: str | None = Field(None, max_length=40)
 
 
@@ -139,6 +141,16 @@ def _to_task_item(
         "chapter_mastery_level": None,
         "last_wrong_at": _to_iso(getattr(wrong, "last_wrong_at", None)) if wrong else None,
         "next_review_at": _to_iso(getattr(wrong, "next_review_at", None)) if wrong else None,
+        "honest_status": (
+            "independent_mastered"
+            if mastery_status == "mastered"
+            else ("assisted_correct" if mastery_status == "partial" else "pending_independent_retest")
+        ),
+        "honest_status_label": (
+            t("已独立掌握", locale)
+            if mastery_status == "mastered"
+            else (t("提示后答对", locale) if mastery_status == "partial" else t("待 48h 独立复测", locale))
+        ),
     }
 
 
@@ -161,7 +173,11 @@ async def list_review_tasks(
     current_user: User = Depends(get_current_user),
 ):
     now = utc_now_db()
-    query = select(ReviewSchedule).where(ReviewSchedule.user_id == current_user.id, ReviewSchedule.is_archived == False)
+    query = select(ReviewSchedule).where(
+        ReviewSchedule.user_id == current_user.id,
+        ReviewSchedule.is_archived == False,
+        ReviewSchedule.status != "skipped",
+    )
     if item_type != "all":
         query = query.where(ReviewSchedule.item_type == item_type)
     if scope == "due":
@@ -244,8 +260,21 @@ async def complete_review_task(
 
     now = utc_now_db()
     scheduled_for = task.scheduled_date or now
-    schedule = apply_review(task, body.quality, now, due_attr="scheduled_date")
-    next_review_at = schedule.due_at
+    from app.services.review_lineage_service import evaluate_honest_review_outcome
+
+    honest = evaluate_honest_review_outcome(quality=body.quality, used_hint=body.used_hint)
+    effective_quality = int(honest["effective_quality"])
+    schedule = apply_review(task, effective_quality, now, due_attr="scheduled_date")
+    if honest["force_48h_retest"]:
+        retest_48h = now + timedelta(days=2)
+        if schedule.due_at > retest_48h or body.used_hint:
+            task.scheduled_date = retest_48h
+            task.interval_days = 2
+            next_review_at = retest_48h
+        else:
+            next_review_at = schedule.due_at
+    else:
+        next_review_at = schedule.due_at
 
     # 更新复习计划（公共部分）
     task.completed_at = now
@@ -316,6 +345,9 @@ async def complete_review_task(
             mastery_before=mastery_before["estimate"],
             mastery_after=mastery_after["estimate"],
             progress_before=mastery_before, progress_after=mastery_after,
+            honest_status=honest["honest_status"],
+            honest_status_label=honest["honest_status_label"],
+            used_hint=body.used_hint,
         )
         return await finish_review_attempt(db, operation, response)
 
@@ -331,10 +363,10 @@ async def complete_review_task(
     if not wrong:
         raise HTTPException(status_code=404, detail="关联错题不存在")
 
-    # 更新错题
+    # 更新错题：严守诚实掌握态（提示后答对不得晋升为 mastered，保留 48h 独立复测）
     mastery_status_before = wrong.mastery_status
     wrong.review_count = (wrong.review_count or 0) + 1
-    wrong.mastery_status = _calc_mastery_status(body.quality)
+    wrong.mastery_status = str(honest["mastery_status"])
     wrong.next_review_at = next_review_at
 
     await db.flush()
@@ -388,8 +420,33 @@ async def complete_review_task(
         next_review_at=to_utc_iso(next_review_at),
         mastery_status_before=mastery_status_before,
         mastery_status_after=wrong.mastery_status,
+        honest_status=honest["honest_status"],
+        honest_status_label=honest["honest_status_label"],
+        used_hint=body.used_hint,
     )
     return await finish_review_attempt(db, operation, response)
+
+
+@router.post("/tasks/{task_id}/skip")
+async def skip_review_task(
+    task_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """明确跳过该项复测：标记 skipped 并归档，绝不再偷偷重排进明天。"""
+    result = await db.execute(
+        select(ReviewSchedule).where(
+            ReviewSchedule.id == task_id,
+            ReviewSchedule.user_id == current_user.id,
+        )
+    )
+    task = result.scalar_one_or_none()
+    if not task:
+        raise HTTPException(status_code=404, detail="复习任务不存在")
+    task.status = "skipped"
+    task.is_archived = True
+    await db.flush()
+    return {"ok": True, "task_id": int(task.id), "status": "skipped"}
 
 
 @router.delete("/tasks/{task_id}")
@@ -492,7 +549,7 @@ async def get_review_content(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """获取复习内容：AI生成的知识点总结和检验题目"""
+    """获取复习内容：脉络定位条 + Step 1 脉络回忆提示 + Step 2 换情境变式题（支持错题与章节）"""
     # Get review task
     task_result = await db.execute(
         select(ReviewSchedule).where(
@@ -504,106 +561,19 @@ async def get_review_content(
     if not task:
         raise HTTPException(status_code=404, detail="复习任务不存在")
 
-    # Get chapter content
-    if task.item_type != "chapter":
-        raise HTTPException(status_code=400, detail="暂只支持章节复习的AI评估")
+    if task.item_type not in ("chapter", "question"):
+        raise HTTPException(status_code=400, detail="暂不支持该任务类型")
 
-    chapter_result = await db.execute(
-        select(Chapter, Material)
-        .join(Material, Chapter.material_id == Material.id)
-        .where(
-            Chapter.id == task.item_id,
-            Material.user_id == current_user.id,
-        )
-    )
-    row = chapter_result.first()
-    if not row:
-        raise HTTPException(status_code=404, detail="章节不存在")
-    chapter, _material = row
-
-    chapter_block = wrap_untrusted_context(
-        "章节内容",
-        f"章节标题：{chapter.title}\n章节内容：\n{chapter.content or '（无详细内容）'}",
-        source=f"chapter:{chapter.id}",
-    )
-    prompt = f"""你是一位专业的学习助手。用户正在复习以下章节：
-
-{chapter_block}
-
-请生成：
-1. 该章节的核心知识点总结（3-5条，每条一句话）
-2. 2-3道检验题目，用于测试用户对该章节的掌握程度
-
-返回JSON格式：
-{{
-  "summary": ["知识点1", "知识点2", "知识点3"],
-  "questions": [
-    {{
-      "id": 1,
-      "type": "choice",
-      "question": "题目内容",
-      "options": ["A. 选项1", "B. 选项2", "C. 选项3", "D. 选项4"],
-      "correct_answer": "A"
-    }},
-    {{
-      "id": 2,
-      "type": "short_answer",
-      "question": "简答题内容",
-      "reference_answer": "参考答案"
-    }}
-  ]
-}}
-
-注意：
-- 知识点要简洁明了
-- 题目要有针对性，能真正检验理解程度
-- 选择题要有明确的正确答案
-- 简答题要提供参考答案用于评分
-"""
+    from app.services.review_lineage_service import build_two_step_variant_review
 
     try:
-        from app.ai.factory import AIProviderFactory
-
-        provider = await AIProviderFactory.create_provider(
-            db=db,
-            scenario="review",
-            user_id=current_user.id,
+        return await build_two_step_variant_review(
+            db,
+            user_id=int(current_user.id),
+            task=task,
         )
-        response = await provider.chat([{"role": "user", "content": prompt}], system_prompt=language_instruction(await user_locale(db,int(current_user.id))))
-
-        # Parse JSON from response
-        import json
-        import re
-        text = response.strip()
-        if text.startswith("```"):
-            text = re.sub(r"^```(?:json)?", "", text, flags=re.IGNORECASE).strip()
-            if text.endswith("```"):
-                text = text[:-3].strip()
-
-        data = json.loads(text)
-
-        return {
-            "summary": data.get("summary", []),
-            "questions": data.get("questions", []),
-        }
-    except Exception as e:
-        logger.warning("AI 复习内容生成失败: %s", safe_exception_summary(e))
-        # Fallback if AI fails
-        return {
-            "summary": [
-                f"复习章节：{chapter.title}",
-                "请回顾该章节的核心概念和关键知识点",
-                "尝试用自己的话总结章节内容",
-            ],
-            "questions": [
-                {
-                    "id": 1,
-                    "type": "short_answer",
-                    "question": f"请简要总结「{chapter.title}」的核心内容",
-                    "reference_answer": "（AI生成失败，请自行评估）",
-                }
-            ],
-        }
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc) or "复习关联内容不存在") from None
 
 
 @router.post("/{task_id}/submit")
