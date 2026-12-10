@@ -58,14 +58,61 @@ async def get_insights(
     return result
 
 
+class BatchDeleteInsightsRequest(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=100)
+
+
+class BatchDeleteJournalsRequest(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=100)
+
+
 @router.post("/insights/refresh")
 async def refresh_insights(
     db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user),
 ):
     from app.services.metacognitive_synthesis_service import refresh_metacognitive_insights
-    result = await refresh_metacognitive_insights(db, int(current_user.id))
+    result = await refresh_metacognitive_insights(
+        db, int(current_user.id), release_db_during_llm=True, manual=True,
+    )
     await db.commit()
     return result
+
+
+@router.delete("/insights/{insight_id}")
+async def delete_insight(
+    insight_id: str,
+    db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    from app.models.coach import CoachMetacognitiveInsight
+    row = await db.scalar(select(CoachMetacognitiveInsight).where(
+        CoachMetacognitiveInsight.id == insight_id,
+        CoachMetacognitiveInsight.user_id == int(current_user.id),
+    ))
+    if not row:
+        raise HTTPException(status_code=404, detail="Insight not found")
+    await db.delete(row)
+    await db.commit()
+    return {"ok": True, "deleted": True, "id": insight_id}
+
+
+@router.post("/insights/batch-delete")
+async def batch_delete_insights(
+    body: BatchDeleteInsightsRequest,
+    db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    from app.models.coach import CoachMetacognitiveInsight
+    unique_ids = list(dict.fromkeys(str(i).strip() for i in body.ids if str(i or "").strip()))
+    if not unique_ids:
+        return {"ok": True, "deleted_ids": [], "deleted_count": 0}
+    rows = list((await db.scalars(select(CoachMetacognitiveInsight).where(
+        CoachMetacognitiveInsight.user_id == int(current_user.id),
+        CoachMetacognitiveInsight.id.in_(unique_ids),
+    ))).all())
+    deleted_ids = [row.id for row in rows]
+    for row in rows:
+        await db.delete(row)
+    await db.commit()
+    return {"ok": True, "deleted_ids": deleted_ids, "deleted_count": len(deleted_ids)}
 
 
 @router.post("/insights/{insight_id}/shown")
@@ -763,3 +810,24 @@ async def delete_journal_entry(
     await db.delete(row)
     await db.commit()
     return {"deleted": True}
+
+
+@router.post("/journal/batch-delete")
+async def batch_delete_journal_entries(
+    body: BatchDeleteJournalsRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    from app.models.coach_sleep import CoachJournalEntry
+    unique_ids = list(dict.fromkeys(int(i) for i in body.ids if int(i) > 0))
+    if not unique_ids:
+        return {"ok": True, "deleted_ids": [], "deleted_count": 0}
+    rows = list((await db.scalars(select(CoachJournalEntry).where(
+        CoachJournalEntry.user_id == int(current_user.id),
+        CoachJournalEntry.id.in_(unique_ids),
+    ))).all())
+    deleted_ids = [int(row.id) for row in rows]
+    for row in rows:
+        await db.delete(row)
+    await db.commit()
+    return {"ok": True, "deleted_ids": deleted_ids, "deleted_count": len(deleted_ids)}

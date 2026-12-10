@@ -124,9 +124,15 @@ class GeminiProvider(AIProvider):
         system_prompt: str = None,
         temperature: float = 0.7,
         reasoning_effort: str | None = None,
+        max_tokens: int | None = None,
     ) -> str:
         """同步对话。"""
         self.clear_last_usage()
+        effective_max_tokens = (
+            min(self.max_output_tokens, int(max_tokens))
+            if isinstance(max_tokens, int) and max_tokens > 0
+            else self.max_output_tokens
+        )
         async def _send(params):
             return await self.client.aio.models.generate_content(
                 model=self.model,
@@ -135,7 +141,7 @@ class GeminiProvider(AIProvider):
             )
         response = await request_with_parameter_retry(
             GEMINI_GENERATE_CONTENT, self.model, self.base_url,
-            temperature, self.max_output_tokens, _send,
+            temperature, effective_max_tokens, _send,
             reasoning_effort=reasoning_effort,
         )
         self.last_response_truncated = self._is_truncated(response)

@@ -81,7 +81,7 @@ class AgentMemoryLearningServiceTests(unittest.IsolatedAsyncioTestCase):
             await session.commit()
 
         self.assertEqual(result["processed_event_count"], 2)
-        self.assertGreaterEqual(result["auto_confirmed_count"], 1)
+        self.assertEqual(result["auto_confirmed_count"], 0)
         self.assertEqual(result["staged_count"], 1)
         self.assertEqual(result["checkpoint"]["last_event_id"], note_event["id"])
 
@@ -101,7 +101,8 @@ class AgentMemoryLearningServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(staged[0].status, "staged")
         self.assertIn("线性代数错题总结", staged[0].memory_value)
         self.assertNotIn("raw note body", staged[0].memory_value)
-        self.assertTrue(any(row.memory_key == "agent_recent_learning_activity" for row in confirmed))
+        self.assertFalse(any(row.memory_key == "agent_recent_learning_activity" for row in rows))
+        self.assertFalse(any(row.memory_key == "agent_dominant_learning_category" for row in rows))
         self.assertTrue(any(row.memory_key == "agent_core_profile" for row in confirmed))
         self.assertEqual(other_rows, [])
 
@@ -173,7 +174,7 @@ class AgentMemoryLearningServiceTests(unittest.IsolatedAsyncioTestCase):
             ).scalars().all()
 
         self.assertIsNotNone(checkpoint)
-        self.assertEqual(len(declarations), 1)
+        self.assertEqual(len(declarations), 0)
 
         async with self.sessionmaker() as session:
             third = await run_agent_memory_learning_if_due(session, user_id, interval_hours=6)

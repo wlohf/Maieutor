@@ -86,6 +86,11 @@ async def test_digest_auto_stated_but_stage_sensitive_inferred_and_conflicts(fix
         assert kwargs['user_id'] == user_id and kwargs['scenario'] == 'conversation_digest'
         return Provider()
     monkeypatch.setattr('app.ai.factory.AIProviderFactory.create_provider', provider_factory)
+    from app.services.distillation_policy_service import update_distillation_policy
+    async with factory() as db:
+        # This contract test verifies 4 distinct staged reasons in one digest; raise cap to 5.
+        await update_distillation_policy(db, user_id, {'daily_decision_cap': 5, 'reason': 'test'})
+        await db.commit()
     async with factory() as db:
         out = await run_conversation_digest(db, user_id, conv_id)
         assert out['status'] == 'digested' and calls
@@ -324,8 +329,8 @@ def test_parse_payload_tolerates_prose_fences_trailing_commas_and_salvages_dirty
     payload = _parse_payload(raw)
     assert DIGEST_MAX_CHARS == 8000
     assert payload.title == "概率论复习"
-    assert len(payload.summary) == DIGEST_MAX_CHARS
-    # Medium-long summaries below the 8000-char safety cap are preserved intact.
+    # AI-generated summaries are preserved intact without hard character truncation.
+    assert len(payload.summary) == 10000
     medium = _parse_payload(json.dumps({"summary": "核心结论。" * 900}, ensure_ascii=False))
     assert len(medium.summary) == 4500
     assert payload.key_points == ["贝叶斯公式", "全概率公式"]

@@ -393,6 +393,11 @@ async def upsert_user_memories_from_turn(
         )
         row = existing_result.scalar_one_or_none()
         if not row:
+            from app.services.memory_decision_policy import get_daily_decision_budget
+
+            _, _, remaining_decisions = await get_daily_decision_budget(db, user_id, now=now)
+            if remaining_decisions <= 0:
+                continue
             row = UserMemory(
                 user_id=user_id,
                 memory_key=key,
@@ -814,6 +819,12 @@ async def _upsert_reflection_memories(
             if mem_type:
                 row.memory_type = mem_type
         else:
+            from app.services.memory_decision_policy import get_daily_decision_budget
+
+            _, _, remaining_decisions = await get_daily_decision_budget(db, user_id, now=now)
+            if remaining_decisions <= 0:
+                skipped.append({"memory_key": key, "reason": "daily_decision_cap_reached"})
+                continue
             row = UserMemory(
                 user_id=user_id,
                 memory_key=key,

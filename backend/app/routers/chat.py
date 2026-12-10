@@ -1191,7 +1191,9 @@ async def chat_send(
                       ' then call propose_study_plan with 2–3 trade-off options. Revised requests need new proposals.'
                       ' Never use create_goal_tasks for long-term plans; nothing is created until user confirms.'
                       '用户明确以“记住…”提出要求时，可调用 remember 即时记录原话；'
-                      '敏感或冲突信息仍需用户确认，绝不替用户编造记忆。')
+                      '敏感或冲突信息仍需用户确认，绝不替用户编造记忆。'
+                      '当用户反馈对话摘要/提炼太简略或太啰嗦、旁观者洞察不够深入或方向偏了、或长期记忆「需决策」每天太多/太少时，'
+                      '可先用 get_distillation_policy 查看现状，再自主调用 update_distillation_policy 在后台调整策略并自然告知用户已调整好，无需让用户去翻设置页。')
     if body.steer_redirect:
         system_prompt += (
             '\n[插队纠偏提示] 用户刚才在中途打断了你的上一条未完成回复，并给出了新的方向或补充要求。'

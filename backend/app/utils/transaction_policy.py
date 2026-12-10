@@ -270,4 +270,12 @@ TRANSACTION_OWNERS: dict[str, TransactionOwner] = {
         TransactionOwnerKind.DURABLE_WORKFLOW,
         "Commits an isolated draft roadmap canvas revision inside the skill tool session without activating the formal route.",
     ),
+    "app.services.distillation_policy_service.execute_distillation_policy_tool": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Owns an isolated coach-tool session to persist the authenticated user's adaptive distillation, insight, and daily decision-cap policy before returning a receipt.",
+    ),
+    "app.services.metacognitive_synthesis_service._run_silent_reflection_for_user": TransactionOwner(
+        TransactionOwnerKind.INDEPENDENT_WORKER,
+        "Commits memory compaction and observer insight refresh in separate short worker transactions so LLM synthesis never holds open DB locks.",
+    ),
 }

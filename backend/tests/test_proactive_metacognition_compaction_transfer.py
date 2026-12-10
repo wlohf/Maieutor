@@ -204,7 +204,7 @@ def test_revision_93_up_and_down_on_empty_sqlite(tmp_path):
     with sync_engine.begin() as conn:
         conn.execute(text("INSERT INTO users (id, username, email, hashed_password) VALUES (1, 'migration', 'm@test', 'x')"))
         conn.execute(text("INSERT INTO coach_preferences (user_id, enabled, proactive_enabled, desktop_notifications_enabled, max_nudges_per_day, min_minutes_between_nudges, allowed_channels, disabled_skill_ids, proactive_failure_count) VALUES (1, 1, 0, 0, 3, 60, '[]', '[]', 0)"))
-    command.upgrade(cfg, "head")
+    command.upgrade(cfg, "20261209_93")
     with sync_engine.connect() as conn:
         inspector = inspect(conn)
         assert {"memory_compaction_proposals", "coach_metacognitive_insights"} <= set(inspector.get_table_names())

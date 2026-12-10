@@ -150,15 +150,21 @@ class ResponsesAdapter(OpenAIProvider):
         system_prompt: Optional[str] = None,
         temperature: float = 0.7,
         reasoning_effort: str | None = None,
+        max_tokens: int | None = None,
     ) -> str:
         self.clear_last_usage()
+        effective_max_tokens = (
+            min(self.max_output_tokens, int(max_tokens))
+            if isinstance(max_tokens, int) and max_tokens > 0
+            else self.max_output_tokens
+        )
         async def _send(params):
             return await self.client.responses.create(
                 model=self.model, input=self._responses_input(messages),
                 instructions=self._responses_instructions(system_prompt), **params,
             )
         response = await request_with_parameter_retry(
-            RESPONSES, self.model, self.base_url, temperature, self.max_output_tokens, _send, on_error=self.observe_request_error,
+            RESPONSES, self.model, self.base_url, temperature, effective_max_tokens, _send, on_error=self.observe_request_error,
             reasoning_effort=reasoning_effort,
         )
         self._observe_response_event({"type": "", "response": response})

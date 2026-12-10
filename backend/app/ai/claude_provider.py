@@ -129,6 +129,7 @@ class ClaudeProvider(AIProvider):
         system_prompt: Optional[str] = None,
         temperature: float = 0.7,
         reasoning_effort: str | None = None,
+        max_tokens: int | None = None,
     ) -> str:
         """同步对话"""
         self.clear_last_usage()
@@ -136,6 +137,11 @@ class ClaudeProvider(AIProvider):
         payload: Dict[str, Any] = {"model": self.model, "messages": converted_messages}
         if system_prompt:
             payload["system"] = system_prompt
+        effective_max_tokens = (
+            min(self.max_output_tokens, int(max_tokens))
+            if isinstance(max_tokens, int) and max_tokens > 0
+            else self.max_output_tokens
+        )
 
         async def _send(params: Dict[str, Any]):
             async with self._http_client() as client:
@@ -146,7 +152,7 @@ class ClaudeProvider(AIProvider):
                 return response.json()
 
         data = await request_with_parameter_retry(
-            MESSAGES, self.model, self.base_url, temperature, self.max_output_tokens, _send, on_error=self.observe_request_error,
+            MESSAGES, self.model, self.base_url, temperature, effective_max_tokens, _send, on_error=self.observe_request_error,
             reasoning_effort=reasoning_effort,
         )
         self.last_response_truncated = data.get("stop_reason") == "max_tokens"

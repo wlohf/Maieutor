@@ -148,6 +148,10 @@ def build_coach_tool_dispatcher(
             from app.services.coach_persona_quote_service import execute_persona_quote_tool
 
             return await execute_persona_quote_tool(user_id, name, args)
+        if name in ("get_distillation_policy", "update_distillation_policy"):
+            from app.services.distillation_policy_service import execute_distillation_policy_tool
+
+            return await execute_distillation_policy_tool(user_id, name, args)
         if name in COACH_ROADMAP_TOOLS:
             if not selected_skill or selected_skill.get("id") != "roadmap":
                 raise ValueError("roadmap_skill_required")

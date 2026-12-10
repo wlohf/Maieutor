@@ -119,6 +119,7 @@ class CoachPreference(Base):
     orb_name = Column(String(40), nullable=True)
     orb_avatar_url = Column(String(500), nullable=True)
     orb_style = Column(String(24), nullable=False, default="classic", server_default="classic")
+    distillation_policy_json = Column(JSON, nullable=True)
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), nullable=False)
 
 

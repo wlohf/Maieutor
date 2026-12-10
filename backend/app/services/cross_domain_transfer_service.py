@@ -6,6 +6,7 @@ mechanisms or missing learning provenance produce no bridge.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
 import re
@@ -112,6 +113,39 @@ async def _resolve_optional_provider(db: AsyncSession, user_id: int, provider=No
         return None
 
 
+async def _call_provider_chat(
+    provider,
+    messages: list[dict],
+    *,
+    system_prompt: str,
+    temperature: float = 0.1,
+    max_tokens: int | None = None,
+) -> str:
+    sig = inspect.signature(provider.chat)
+    accepts_max_tokens = "max_tokens" in sig.parameters or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+    )
+    if accepts_max_tokens and max_tokens is not None:
+        return await provider.chat(
+            messages,
+            system_prompt=system_prompt,
+            temperature=temperature,
+            max_tokens=max_tokens,
+        )
+    old_limit = getattr(provider, "max_output_tokens", None)
+    try:
+        if isinstance(old_limit, int) and old_limit > 0 and max_tokens is not None:
+            provider.max_output_tokens = min(old_limit, max_tokens)
+        return await provider.chat(
+            messages,
+            system_prompt=system_prompt,
+            temperature=temperature,
+        )
+    finally:
+        if old_limit is not None:
+            provider.max_output_tokens = old_limit
+
+
 async def enrich_concept_structures_with_llm(
     db: AsyncSession,
     user_id: int,
@@ -160,7 +194,8 @@ async def enrich_concept_structures_with_llm(
     )
     try:
         raw = await asyncio.wait_for(
-            active_provider.chat(
+            _call_provider_chat(
+                active_provider,
                 [{"role": "user", "content": user_payload}],
                 system_prompt=system_prompt,
                 temperature=0.1,
@@ -246,7 +281,8 @@ async def _verify_bridge_with_llm(
     )
     try:
         raw = await asyncio.wait_for(
-            provider.chat(
+            _call_provider_chat(
+                provider,
                 [{"role": "user", "content": user_msg}],
                 system_prompt=system_prompt,
                 temperature=0.1,

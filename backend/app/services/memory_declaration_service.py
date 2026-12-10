@@ -380,6 +380,36 @@ async def record_automatic_memory_declaration(
         await db.flush()
         return current
 
+    from app.services.memory_decision_policy import is_trivial_wording_diff
+
+    if current and current.memory_id != memory.id and is_trivial_wording_diff(current.value, memory.memory_value):
+        current_mem = await db.get(UserMemory, int(current.memory_id))
+        if current_mem and current_mem.is_locked:
+            memory.status = SUPERSEDED_DECLARATION_STATUS
+            memory.review_status = SUPERSEDED_DECLARATION_STATUS
+            memory.last_seen_at = now
+            if prior:
+                prior.review_status = SUPERSEDED_DECLARATION_STATUS
+                prior.valid_to = now
+                prior.resolution_reason = "equivalent_locked_fact"
+            await db.flush()
+            return current
+        # Minor punctuation/filler-word differences (e.g. an extra "的") should
+        # update smoothly instead of spawning a noisy conflict decision card.
+        current.review_status = SUPERSEDED_DECLARATION_STATUS
+        current.valid_to = now
+        current.resolution_reason = "trivial_wording_update"
+        if current_mem:
+            current_mem.status = SUPERSEDED_DECLARATION_STATUS
+            current_mem.review_status = SUPERSEDED_DECLARATION_STATUS
+            current_mem.last_seen_at = now
+            await invalidate_derived_memory_profiles(db, user_id=user_id, memory_ids={int(current_mem.id)})
+        memory.status = "active"
+        memory.review_status = "confirmed"
+        review_status = "confirmed"
+        prior = current or prior
+        current = None
+
     conflict = (
         current
         if current
@@ -549,7 +579,9 @@ async def list_memory_conflicts(
     *,
     user_id: int,
 ) -> list[dict[str, Any]]:
-    """Return staged contradictions without exposing another user's claims."""
+    """Return staged contradictions without exposing another user's or telemetry claims."""
+    from app.services.memory_decision_policy import HIDDEN_MEMORY_KEYS
+
     result = await db.execute(
         select(MemoryDeclaration)
         .join(UserMemory, UserMemory.id == MemoryDeclaration.memory_id)
@@ -558,9 +590,13 @@ async def list_memory_conflicts(
             MemoryDeclaration.review_status == "staged",
             MemoryDeclaration.valid_to.is_(None),
             MemoryDeclaration.conflicts_with_id.is_not(None),
+            MemoryDeclaration.fact_key.notin_(HIDDEN_MEMORY_KEYS),
             UserMemory.user_id == user_id,
             UserMemory.review_status == "staged",
             UserMemory.status.in_(("active", "staged")),
+            or_(UserMemory.category.is_(None), UserMemory.category.notin_(("system", "coach_feedback"))),
+            or_(UserMemory.memory_type.is_(None), UserMemory.memory_type != "profile"),
+            ~UserMemory.memory_key.like("agent_learning_profile%"),
         )
         .order_by(MemoryDeclaration.observed_at.desc(), MemoryDeclaration.id.desc())
     )

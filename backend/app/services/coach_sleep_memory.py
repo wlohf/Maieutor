@@ -137,17 +137,28 @@ def candidate_grade(candidate: dict, evidence: list[dict]) -> str:
 async def apply_sleep_candidates(db: AsyncSession, *, user_id: int, local_date: date,
                                  verified: dict, evidence: list[dict], now: datetime | None = None) -> dict:
     """Transactional A/B writes. Caller acquires the existing user mutation lock."""
+    from app.services.memory_decision_policy import get_daily_decision_budget, is_trivial_wording_diff
+
     now = now or utc_now_db()
     existing = (await db.scalars(select(UserMemory).where(UserMemory.user_id == user_id)
                 .order_by(UserMemory.id.desc()))).all()
     created, staged, suppressed = [], [], []
-    limits = {"A": 4, "B": 2}
+    _, _, remaining_decisions = await get_daily_decision_budget(db, user_id, now=now)
+    limits = {"A": 4, "B": min(2, remaining_decisions)}
     for item in sorted(verified["candidates"], key=lambda c: (-len(c["evidence_refs"]), -len(c["reason"]))):
         fp = item["fingerprint"]
         if any(mem.source_type == "sleep_consolidation" and mem.source_id and
                mem.source_id.endswith(fp[:20]) and mem.review_status == "ignored" and
                mem.last_seen_at and mem.last_seen_at >= now - timedelta(days=30) for mem in existing):
             suppressed.append(fp)
+            continue
+        # Trivial punctuation/particle-only wording differences refresh the
+        # existing fact instead of triggering a Grade B conflict card.
+        trivial = next((mem for mem in existing if mem.memory_key == item["key"] and
+                        mem.review_status == "confirmed" and is_trivial_wording_diff(mem.memory_value, item["value"])), None)
+        if trivial is not None:
+            if not trivial.is_locked:
+                trivial.last_seen_at = now
             continue
         # Known confirmed facts with the same key but different value cannot
         # be automatically replaced, including by apparently similar wording.

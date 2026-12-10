@@ -6,6 +6,7 @@ always require review. The caller owns commit/rollback.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
 import re
@@ -347,15 +348,34 @@ async def _propose_semantic_groups_with_llm(
         max_chars=7000,
     )
     try:
-        raw = await asyncio.wait_for(
-            active_provider.chat(
+        sig = inspect.signature(active_provider.chat)
+        accepts_max_tokens = "max_tokens" in sig.parameters or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        )
+        if accepts_max_tokens:
+            coro = active_provider.chat(
                 [{"role": "user", "content": user_msg}],
                 system_prompt=system_prompt,
                 temperature=0.1,
                 max_tokens=1200,
-            ),
-            timeout=_LLM_COMPACTION_TIMEOUT_SECONDS,
-        )
+            )
+            raw = await asyncio.wait_for(coro, timeout=_LLM_COMPACTION_TIMEOUT_SECONDS)
+        else:
+            old_limit = getattr(active_provider, "max_output_tokens", None)
+            try:
+                if isinstance(old_limit, int) and old_limit > 0:
+                    active_provider.max_output_tokens = min(old_limit, 1200)
+                raw = await asyncio.wait_for(
+                    active_provider.chat(
+                        [{"role": "user", "content": user_msg}],
+                        system_prompt=system_prompt,
+                        temperature=0.1,
+                    ),
+                    timeout=_LLM_COMPACTION_TIMEOUT_SECONDS,
+                )
+            finally:
+                if old_limit is not None:
+                    active_provider.max_output_tokens = old_limit
     except Exception as exc:
         logger.warning("Semantic memory compaction LLM pass skipped: %s", type(exc).__name__)
         return []

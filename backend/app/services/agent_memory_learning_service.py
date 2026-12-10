@@ -11,14 +11,17 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from app.models.learning_event import LearningEvent
 from app.models.memory import UserMemory
-from app.services.learning_event_service import normalize_learning_event_type
-from app.services.behavior_evidence_service import valid_duration_minutes
+from app.models.note import Note
 from app.services.agent_long_memory_service import (
     CONFIRMED,
     STAGED,
     keep_single_system_memory,
     rebuild_core_profile,
     upsert_agent_memory,
+)
+from app.services.memory_decision_policy import (
+    get_daily_decision_budget,
+    is_noisy_note_signal,
 )
 from app.utils.dialect import is_postgresql
 from app.utils.operation_lock import _local_lock, stable_advisory_lock_key
@@ -142,84 +145,41 @@ async def _events_since_checkpoint(db: AsyncSession, user_id: int, last_event_id
 
 
 def _aggregate_candidates(events: list[LearningEvent]) -> list[dict[str, Any]]:
+    """Batch event counters are operational telemetry, never durable learner memories.
+
+    Writing per-batch counts into UserMemory/MemoryDeclaration previously caused every
+    6-hour run to emit English internal event-name conflict cards into the user's
+    decision queue. Keep event aggregation in analytics/evidence views instead.
+    """
+    _ = events
+    return []
+
+
+def _subjective_or_raw_candidates(
+    events: list[LearningEvent],
+    *,
+    notes_by_id: dict[int, Note] | None = None,
+) -> list[dict[str, Any]]:
     candidates: list[dict[str, Any]] = []
-    type_counts = Counter(event.event_type for event in events)
-    category_counts = Counter(event.event_category for event in events if event.event_category)
-
-    if events:
-        top_type, top_count = type_counts.most_common(1)[0]
-        candidates.append(
-            {
-                "memory_key": "agent_recent_learning_activity",
-                "memory_value": f"最近新增 {len(events)} 条学习事件，最常见事件是 {top_type}（{top_count} 次）。",
-                "category": "pattern",
-                "confidence": 0.72,
-                "review_status": CONFIRMED,
-                "source_type": "learning_event_aggregate",
-                "source_id": f"events:{events[0].id}-{events[-1].id}:activity",
-                "evidence": [{"kind": "aggregate", "event_count": len(events), "top_event_type": top_type}],
-            }
-        )
-
-    if category_counts:
-        top_category, top_count = category_counts.most_common(1)[0]
-        candidates.append(
-            {
-                "memory_key": "agent_dominant_learning_category",
-                "memory_value": f"近期学习行为以 {top_category} 类为主（{top_count}/{len(events)}）。",
-                "category": "pattern",
-                "confidence": 0.7,
-                "review_status": CONFIRMED,
-                "source_type": "learning_event_aggregate",
-                "source_id": f"events:{events[0].id}-{events[-1].id}:category",
-                "evidence": [{"kind": "aggregate", "category": top_category, "count": top_count}],
-            }
-        )
-
-    duration_by_type: defaultdict[str, float] = defaultdict(float)
-    duration_sources: set[str] = set()
-    for event in events:
-        payload = _payload(event)
-        kind = normalize_learning_event_type(event.event_type or "unknown")
-        # A start records a plan, not elapsed work. Summaries and generated
-        # advice are never fresh duration evidence. Unknown legacy values stay
-        # unknown; same-session outcome replays contribute only once.
-        if kind not in {"pomodoro.completed", "pomodoro.interrupted"}:
-            continue
-        if payload.get("duration_basis") != "actual":
-            continue
-        minutes = valid_duration_minutes(payload.get("actual_duration"))
-        source = f"pomodoro:{payload['pomodoro_id']}" if payload.get("pomodoro_id") else f"event:{event.id}"
-        if minutes is not None and source not in duration_sources:
-            duration_sources.add(source)
-            duration_by_type[kind] += minutes * 60
-    if duration_by_type:
-        top_duration_type, seconds = max(duration_by_type.items(), key=lambda item: (item[1], item[0]))
-        minutes = round(seconds / 60, 1)
-        candidates.append(
-            {
-                "memory_key": "agent_time_investment_pattern",
-                "memory_value": f"本批事件中明确报告的实际时长以 {top_duration_type} 最多，共 {minutes:g} 分钟；不代表效率或学习能力。",
-                "category": "pattern",
-                "confidence": 0.74,
-                "review_status": CONFIRMED,
-                "source_type": "learning_event_aggregate",
-                "source_id": f"events:{events[0].id}-{events[-1].id}:duration",
-                "evidence": [{"kind": "aggregate", "event_type": top_duration_type, "duration_seconds": seconds}],
-            }
-        )
-
-    return candidates
-
-
-def _subjective_or_raw_candidates(events: list[LearningEvent]) -> list[dict[str, Any]]:
-    candidates: list[dict[str, Any]] = []
+    outcome_zh = {
+        "accepted": "已采纳",
+        "completed": "已完成",
+        "dismissed": "已忽略",
+        "rejected": "已拒绝",
+        "later": "稍后处理",
+        "snoozed": "稍后处理",
+    }
     for event in events:
         payload = _payload(event)
         event_type = event.event_type or ""
 
         if event_type.startswith("note."):
-            title = _safe_title(payload.get("title") or f"笔记 {event.note_id or event.id}")
+            note_row = notes_by_id.get(int(event.note_id)) if (notes_by_id and event.note_id) else None
+            raw_title = (note_row.title if note_row and note_row.title else None) or payload.get("title")
+            raw_content = note_row.content if note_row is not None else payload.get("content")
+            if is_noisy_note_signal(raw_title, raw_content):
+                continue
+            title = _safe_title(raw_title or f"笔记 {event.note_id or event.id}")
             candidates.append(
                 {
                     "memory_key": f"agent_note_signal_{event.id}",
@@ -234,9 +194,10 @@ def _subjective_or_raw_candidates(events: list[LearningEvent]) -> list[dict[str,
             )
 
         if event_type in {"agent.action_feedback", "agent.feedback"}:
-            outcome = _safe_title(payload.get("outcome"), 40)
-            reason = _safe_title(payload.get("reason_code"), 40)
-            value = "用户对 Agent 建议给出了反馈"
+            raw_outcome = _safe_title(payload.get("outcome"), 40)
+            outcome = outcome_zh.get(raw_outcome.lower(), raw_outcome)
+            reason = _safe_title(payload.get("reason_label") or payload.get("reason_code"), 40)
+            value = "用户对教练建议给出了反馈"
             if outcome:
                 value += f"：{outcome}"
             if reason:
@@ -317,11 +278,27 @@ async def run_agent_memory_learning(
         or _payload(event).get("record_origin") in {"demo", "simulation"}
         or (event.extra_metadata or {}).get("record_origin") in {"demo", "simulation"}
     )]
-    candidates = _aggregate_candidates(observed_events) + _subjective_or_raw_candidates(observed_events)
+    note_ids = sorted({int(e.note_id) for e in observed_events if e.note_id})
+    notes_by_id: dict[int, Note] = {}
+    if note_ids:
+        note_rows = (
+            await db.scalars(
+                select(Note).where(Note.user_id == user_id, Note.id.in_(note_ids))
+            )
+        ).all()
+        notes_by_id = {int(n.id): n for n in note_rows}
+    candidates = _aggregate_candidates(observed_events) + _subjective_or_raw_candidates(
+        observed_events,
+        notes_by_id=notes_by_id,
+    )
+    _, _, remaining_decisions = await get_daily_decision_budget(db, user_id)
     auto_confirmed = 0
     staged = 0
     written_ids: list[int] = []
     for candidate in candidates:
+        wants_staged = candidate["review_status"] != CONFIRMED
+        if wants_staged and remaining_decisions <= 0:
+            continue
         row = await upsert_agent_memory(
             db,
             user_id,
@@ -337,10 +314,11 @@ async def run_agent_memory_learning(
             memory_type="semantic",
         )
         written_ids.append(int(row.id))
-        if candidate["review_status"] == CONFIRMED:
+        if row.review_status == CONFIRMED:
             auto_confirmed += 1
         else:
             staged += 1
+            remaining_decisions = max(0, remaining_decisions - 1)
 
     newest = events[-1]
     checkpoint_row = await _set_learning_checkpoint(

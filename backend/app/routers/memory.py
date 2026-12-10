@@ -544,6 +544,35 @@ async def correct_memory(
     )
 
 
+class BatchDeleteMemoriesRequest(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=200)
+
+
+@router.post("/memories/batch-delete")
+async def batch_delete_memories(
+    body: BatchDeleteMemoriesRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    unique_ids = list(dict.fromkeys(int(i) for i in body.ids if int(i) > 0))
+    if not unique_ids:
+        return {"ok": True, "deleted_ids": [], "deleted_count": 0}
+    rows = list((await db.scalars(select(UserMemory).where(
+        UserMemory.user_id == current_user.id,
+        UserMemory.id.in_(unique_ids),
+    ))).all())
+    deleted_ids = [int(row.id) for row in rows]
+    for row in rows:
+        await delete_memory_declarations(db, user_id=current_user.id, memory_id=int(row.id))
+        await db.delete(row)
+    if deleted_ids:
+        await invalidate_derived_memory_profiles(
+            db, user_id=current_user.id, memory_ids=set(deleted_ids),
+        )
+    await db.flush()
+    return {"ok": True, "deleted_ids": deleted_ids, "deleted_count": len(deleted_ids)}
+
+
 @router.delete("/memories/{memory_id}")
 async def delete_memory(
     memory_id: int,

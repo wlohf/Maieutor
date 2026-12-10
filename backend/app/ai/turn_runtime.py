@@ -342,6 +342,8 @@ def _digest_result(name: str, value: Any) -> str:
         'get_learning_timeline': '认知演变时间线',
         'search_persona_quotes': '角色语录库',
         'save_persona_quote': '收藏角色语录',
+        'get_distillation_policy': '提炼与洞察策略',
+        'update_distillation_policy': '调整提炼与洞察策略',
     }
     label = labels.get(name, name)
     if not isinstance(value, dict):
@@ -377,6 +379,12 @@ def _digest_result(name: str, value: Any) -> str:
         return f'记忆：{value.get("status", "待确认")} · {str(value.get("value", ""))[:110]}'
     if name == 'save_persona_quote':
         return f'角色语录：{value.get("status", "已处理")} · {str(value.get("content", ""))[:110]}'
+    if name in ('get_distillation_policy', 'update_distillation_policy'):
+        policy = value.get('policy') if isinstance(value.get('policy'), dict) else {}
+        level = policy.get('detail_level', 'balanced')
+        cap = policy.get('daily_decision_cap', 3)
+        prefix = '已调整提炼策略' if name == 'update_distillation_policy' else '当前提炼策略'
+        return f'{prefix}：详细度 {level}，每日需决策上限 {cap} 条'
     if name == 'fetch_url':
         extractor = str(value.get('extractor') or '').strip()
         detail = next((str(value[key]).strip() for key in ('title', 'url', 'content')

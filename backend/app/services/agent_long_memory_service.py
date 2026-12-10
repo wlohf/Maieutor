@@ -248,15 +248,25 @@ async def upsert_agent_memory(
         .order_by(UserMemory.is_locked.desc(), UserMemory.id.desc())
         .limit(1)
     )
+    from app.services.memory_decision_policy import is_trivial_wording_diff
+
     confirmed_row = confirmed_result.scalar_one_or_none()
     if confirmed_row and confirmed_row.id != getattr(row, "id", None):
         if _compact_text(confirmed_row.memory_value, 2000) == clean_value:
             confirmed_row.last_seen_at = now
             return confirmed_row
-        clean_review = STAGED
-        clean_status = "staged"
+        if is_trivial_wording_diff(confirmed_row.memory_value, clean_value):
+            if int(getattr(confirmed_row, "is_locked", 0) or 0) == 1:
+                confirmed_row.last_seen_at = now
+                return confirmed_row
+            row = confirmed_row
+        else:
+            clean_review = STAGED
+            clean_status = "staged"
     elif confirmed_row and row and confirmed_row.id == row.id and clean_review == STAGED:
-        if _compact_text(confirmed_row.memory_value, 2000) == clean_value:
+        if _compact_text(confirmed_row.memory_value, 2000) == clean_value or is_trivial_wording_diff(
+            confirmed_row.memory_value, clean_value
+        ):
             confirmed_row.last_seen_at = now
             return confirmed_row
         # A tentative replacement must never mutate the currently effective

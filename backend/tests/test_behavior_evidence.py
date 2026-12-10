@@ -156,9 +156,9 @@ class BehaviorEvidenceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(report.records[0].planned_minutes, 50)
             self.assertEqual(report.records[0].outcome, "early_done")
             learned = await run_agent_memory_learning(db, self.uid, rebuild_profile=False)
-            self.assertGreater(learned["candidate_count"], 0)
+            self.assertGreater(learned["processed_event_count"], 0)
             memory = await db.scalar(select(UserMemory).where(UserMemory.user_id == self.uid, UserMemory.memory_key == "agent_time_investment_pattern"))
-            self.assertIn("10 分钟", memory.memory_value)
+            self.assertIsNone(memory)
 
     async def test_unknown_actual_duration_does_not_become_planned_or_elapsed_minutes(self):
         async with self.sessions() as db:

@@ -55,7 +55,8 @@ async def remember_direct_statement(user_id: int, conversation_id: int | None,
         )
         action = await _apply_memory_candidate(
             db, user_id=user_id, conversation_id=conversation_id,
-            user_rows={user.id: user}, assistant_id=assistant.id, candidate=item)
+            user_rows={user.id: user}, assistant_id=assistant.id, candidate=item,
+            enforce_daily_cap=False)
         if not action:
             return {'status': 'already_saved_or_rejected', 'value': value}
         record = await db.scalar(select(UserMemory).where(

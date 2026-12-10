@@ -313,11 +313,14 @@ async def prepare_context_window(db: AsyncSession, user_id: int, conversation_id
     zone, origin = await resolve_analysis_time_zone(db, user_id)
     locale = await user_locale(db, user_id)
     time_line = current_time_line(zone, unknown_time_zone=(origin != 'coach_preference'))
+    from app.services.distillation_policy_service import build_digest_policy_prompt, get_distillation_policy
+    digest_policy_prompt = build_digest_policy_prompt(await get_distillation_policy(db, user_id))
     await db.rollback()
     try:
         updated = await digest_history_slice(provider=provider, previous=existing,
                                              messages=dropped, time_line=time_line, locale=locale,
-                                             conversation_id=conversation_id)
+                                             conversation_id=conversation_id,
+                                             policy_prompt=digest_policy_prompt)
         if not updated:
             raise RuntimeError('empty coach digest')
     except Exception as exc:
@@ -355,7 +358,8 @@ async def prepare_context_window(db: AsyncSession, user_id: int, conversation_id
             compact_status.update(phase='concurrent_digest', summarized_messages=0)
         return [m.wire() for m in kept] + [current], system_prompt + prefix_for(existing), 0
 
-    updated = updated[:DIGEST_MAX_CHARS]
+    # Keep the complete model-distilled digest intact in DB (no mid-sentence hard chop).
+    # Only the per-request view below is trimmed if a smaller model window requires it.
     if summary is None:
         summary = ConversationSummary(user_id=user_id, conversation_id=conversation_id,
                                       summary=updated, covers_until_message_id=dropped[-1].id)

@@ -303,6 +303,43 @@ COACH_READ_TOOLS['remember'] = ToolSpec(
     RememberArguments, permission='owner_write_explicit', risk_level='bounded_write',
     kind='memory_direct', parallel_safe=False, label='记住用户明确陈述')
 
+
+class GetDistillationPolicyArguments(ToolArguments):
+    pass
+
+
+class UpdateDistillationPolicyArguments(ToolArguments):
+    detail_level: Literal['concise', 'balanced', 'detailed'] | None = None
+    digest_guidance: str | None = Field(default=None, max_length=500)
+    insight_guidance: str | None = Field(default=None, max_length=500)
+    daily_decision_cap: int | None = Field(default=None, ge=1, le=5)
+    reason: str = Field(min_length=1, max_length=300)
+
+
+COACH_READ_TOOLS['get_distillation_policy'] = ToolSpec(
+    'get_distillation_policy',
+    '读取当前用户的后台摘要提炼详细度、旁观者洞察侧重与每日「需决策」记忆上限策略，用于在调整前确认现状',
+    GetDistillationPolicyArguments,
+    permission='owner_read',
+    risk_level='read_only',
+    kind='read',
+    parallel_safe=True,
+    label='查看提炼与洞察策略',
+)
+
+COACH_READ_TOOLS['update_distillation_policy'] = ToolSpec(
+    'update_distillation_policy',
+    '当用户在对话中反馈摘要/提炼太简略或太啰嗦、旁观者洞察不够深入或方向偏了、或每天「需决策」太多/太少时，'
+    '自主在后台调节该用户的提炼详细度（concise/balanced/detailed）、摘要/洞察动态指导语或每日需决策上限（1–5），'
+    '无需让用户去翻设置页。未提及的字段留空以保持原值。',
+    UpdateDistillationPolicyArguments,
+    permission='owner_write_explicit',
+    risk_level='bounded_write',
+    kind='policy_direct',
+    parallel_safe=False,
+    label='调整提炼与洞察策略',
+)
+
 class MindmapLeafArg(ToolArguments):
     label: str = Field(min_length=1, max_length=80)
     detail: str | None = Field(default=None, max_length=500)
