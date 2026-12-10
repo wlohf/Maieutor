@@ -68,8 +68,9 @@ class Settings(BaseSettings):
 
     # OpenAI
     OPENAI_API_KEY: str = ""
-    OPENAI_MODEL: str = "gpt-4"
+    OPENAI_MODEL: str = "gpt-6.2-sol"
     OPENAI_BASE_URL: str = "https://api.openai.com/v1"
+    DEFAULT_VISION_FALLBACK_MODEL: str = "gpt-6.2-sol"
 
     # OpenAI-compatible custom endpoint (optional; disabled unless explicitly configured)
     OPENCODE_API_KEY_GGBOOM: str = ""
@@ -83,11 +84,11 @@ class Settings(BaseSettings):
 
     # Gemini
     GEMINI_API_KEY: str = ""
-    GEMINI_MODEL: str = "gemini-1.5-flash"
+    GEMINI_MODEL: str = "gemini-3.8-flash"
 
     # DeepSeek
     DEEPSEEK_API_KEY: str = ""
-    DEEPSEEK_MODEL: str = "deepseek-chat"
+    DEEPSEEK_MODEL: str = "deepseek-v4.1-flash"
     DEEPSEEK_BASE_URL: str = "https://api.deepseek.com/v1"
 
     # Qwen
@@ -407,7 +408,7 @@ class Settings(BaseSettings):
             self.OPENAI_BASE_URL = self.OPENCODE_BASE_URL_GGBOOM
 
         if (
-            (not self.OPENAI_MODEL or self.OPENAI_MODEL == "gpt-4")
+            (not self.OPENAI_MODEL or self.OPENAI_MODEL == "gpt-6.2-sol")
             and self.OPENCODE_MODEL_GGBOOM
         ):
             self.OPENAI_MODEL = self.OPENCODE_MODEL_GGBOOM

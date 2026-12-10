@@ -104,6 +104,9 @@ def build_coach_tool_dispatcher(
     selected_skill: Optional[dict],
     search_settings: Optional[dict],
     search_allowed: bool,
+    primary_supports_images: bool = True,
+    primary_provider_name: Optional[str] = None,
+    primary_model: Optional[str] = None,
 ) -> Callable[..., Awaitable[Any]]:
     """Create the owner-scoped tool dispatcher passed into ``run_turn``."""
     from app.services.coach_drafts import create_action_draft
@@ -135,6 +138,12 @@ def build_coach_tool_dispatcher(
             return await create_coach_question_set(
                 user_id, conversation_id, turn_id_str, args
             )
+        if name == "present_mindmap":
+            from app.services.chat_mindmaps import create_coach_mindmap
+
+            return await create_coach_mindmap(
+                user_id, conversation_id, turn_id_str, args
+            )
         if name in ("search_persona_quotes", "save_persona_quote"):
             from app.services.coach_persona_quote_service import execute_persona_quote_tool
 
@@ -162,6 +171,9 @@ def build_coach_tool_dispatcher(
             args,
             conversation_id=conversation_id,
             search_settings=effective_search_settings,
+            primary_supports_images=primary_supports_images,
+            primary_provider_name=primary_provider_name,
+            primary_model=primary_model,
         )
 
     return dispatch_coach_tool

@@ -2,7 +2,12 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { describe, expect, it } from 'vitest'
 import { buildSandboxedHtml, classifyVisualBlock, RichVisualBlock, sanitizeSvg } from './RichVisualBlock'
-import { buildMindmapSvgString, layoutMindmap, parseMermaidMindmap } from './MindmapCanvas'
+import {
+  buildMindmapSvgString,
+  layoutMindmap,
+  parseMermaidMindmap,
+  parseMermaidMindmapWithMeta,
+} from './MindmapCanvas'
 import { Prose } from './Prose'
 
 describe('RichVisualBlock helpers', () => {
@@ -108,5 +113,59 @@ describe('RichVisualBlock helpers', () => {
 
     act(() => root.unmount())
     host.remove()
+  })
+
+  it('wraps long CJK+English labels without overflowing boxes and parses cross-links & image metadata', () => {
+    const src = [
+      'mindmap',
+      '  root((第2章 上下文工程))',
+      '    一 为什么需要上下文',
+      '      上下文窗口构成',
+      '        系统提示与历史消息共享上限',
+      '    三 KV Cache 友好设计',
+      '      三个基本做法 前缀稳定 变化后置 按协议组织',
+      '      推理信息回传协议 DeepSeek Kimi GLM Claude',
+      '      Attention Sink 与 Lost in the Middle',
+      '  %% img: 上下文窗口构成 | /api/materials/7/assets/pdf_images/p2_1.png | 图2-1 上下文窗口构成',
+      '  %% note: 上下文窗口构成 | 系统提示、工具返回与历史对话共同占用固定窗口。',
+      '  %% link: 系统提示与历史消息共享上限 -> 三个基本做法 前缀稳定 变化后置 按协议组织 | 决定前缀命中率',
+    ].join('\n')
+
+    const parsed = parseMermaidMindmapWithMeta(src)
+    expect(parsed).not.toBeNull()
+    expect(parsed!.relations).toHaveLength(1)
+    expect(parsed!.relations[0].label).toBe('决定前缀命中率')
+
+    const layout = layoutMindmap(parsed!.root, new Set(), 'balanced', parsed!.relations)
+    expect(layout.relations).toHaveLength(1)
+    expect(layout.relations[0].path).toContain('M ')
+
+    const longNode = layout.nodes.find(n => n.node.label.includes('三个基本做法'))
+    expect(longNode).toBeDefined()
+    expect(longNode!.lines.length).toBeGreaterThanOrEqual(2)
+    expect(longNode!.h).toBeGreaterThan(36)
+
+    const imgNode = layout.nodes.find(n => n.node.label === '上下文窗口构成')
+    expect(imgNode?.hasImage).toBe(true)
+    expect(imgNode?.node.imageUrl).toBe('/api/materials/7/assets/pdf_images/p2_1.png')
+    expect(imgNode?.node.detail).toContain('固定窗口')
+
+    const svg = buildMindmapSvgString(parsed!.root, new Set(), false, 'balanced', parsed!.relations)
+    expect(svg).toContain('决定前缀命中率')
+    expect(svg).toContain('<tspan')
+  })
+
+  it('auto-detects untagged or text-fenced mermaid mindmaps and ASCII trees as fallback', () => {
+    expect(classifyVisualBlock('', 'mindmap\n  root((AI))\n    A\n      B')).toEqual({
+      kind: 'mermaid',
+      autoPreview: true,
+    })
+    expect(classifyVisualBlock('text', '上下文工程\n├── KV Cache\n│   └── 前缀复用\n└── 工具压缩')).toEqual({
+      kind: 'mermaid',
+      autoPreview: true,
+    })
+    const asciiParsed = parseMermaidMindmap('上下文工程\n├── KV Cache\n│   └── 前缀复用\n└── 工具压缩')
+    expect(asciiParsed?.label).toBe('上下文工程')
+    expect(asciiParsed?.children).toHaveLength(2)
   })
 })

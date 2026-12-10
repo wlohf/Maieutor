@@ -26,7 +26,10 @@ def _parse_since(raw: str | None):
 
 async def execute_coach_read_tool(user_id: int, name: str, args: dict[str, Any],
                                   *, conversation_id: int | None = None,
-                                  search_settings: dict | None = None) -> Any:
+                                  search_settings: dict | None = None,
+                                  primary_supports_images: bool = True,
+                                  primary_provider_name: str | None = None,
+                                  primary_model: str | None = None) -> Any:
     if user_id <= 0 or name not in COACH_READ_TOOLS:
         raise ValueError('unsupported_tool')
     if name in ('web_search', 'fetch_url'):
@@ -107,10 +110,37 @@ async def execute_coach_read_tool(user_id: int, name: str, args: dict[str, Any],
                         'note': 'SVG 矢量原图，可根据元素文本与结构精准讲解，引用原图请使用 url。'}
             payload.update({key: result.get(key) for key in (
                 'width', 'height', 'rendered_width', 'rendered_height', 'crop')})
-            payload['_vision_attachments'] = [{
-                'data_url': result['data_url'],
-                'label': f"{result['material_title']} ({asset_path})",
-                'url': result['url'], 'detail': 'high' if crop else 'auto'}]
+            if primary_supports_images:
+                payload['_vision_attachments'] = [{
+                    'data_url': result['data_url'],
+                    'label': f"{result['material_title']} ({asset_path})",
+                    'url': result['url'], 'detail': 'high' if crop else 'auto'}]
+                return payload
+            from app.services.vision_fallback_service import describe_images_with_fallback
+            vf = await describe_images_with_fallback(
+                db,
+                user_id,
+                [{
+                    'data_url': result['data_url'],
+                    'label': f"{result['material_title']} ({asset_path})",
+                    'detail': 'high' if crop else 'auto',
+                }],
+                primary_model=primary_model or '',
+                primary_provider_name=primary_provider_name,
+                context_label=f"资料原图：{result['material_title']} ({asset_path})",
+            )
+            if vf.ok:
+                payload['vision_mode'] = 'fallback_transcribed'
+                payload['vision_fallback_model'] = vf.model
+                payload['vision_description'] = vf.text
+                payload['note'] = (
+                    f"主模型不支持直接看图，已由识图兜底模型 {vf.model} 客观转写原图内容；"
+                    "请依据 vision_description 忠实讲解，不要编造未在描述中出现的细节，引用原图请使用 url。"
+                )
+            else:
+                payload['vision_mode'] = 'unavailable'
+                payload['vision_unavailable_reason'] = vf.error_reason
+                payload['notice'] = vf.notice
             return payload
 
         if name in ('search_conversations', 'read_conversation'):

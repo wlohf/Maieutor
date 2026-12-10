@@ -39,6 +39,7 @@ SCENARIO_ALIASES = {
     "note_assist": "note_metadata",
     "knowledge_reranker": "material_analyze",
     "ocr": "pdf_ocr",
+    "vision": "vision_fallback",
 }
 
 
@@ -162,12 +163,46 @@ class AIProviderFactory:
                     canonical_scenario == "pdf_ocr"
                     and (not route_row or (not route_row.provider_name and not route_row.model))
                 ):
+                    # Follow the unified vision rule: primary chat_main first if multimodal;
+                    # otherwise fall back to vision_fallback (custom or default gpt-6.2-sol).
                     fallback_query = select(AIRoutingSetting).where(
                         AIRoutingSetting.scenario == "chat_main",
                         AIRoutingSetting.user_id == user_id,
                     )
                     fallback_result = await db.execute(fallback_query)
-                    route_row = fallback_result.scalar_one_or_none()
+                    chat_main_route = fallback_result.scalar_one_or_none()
+                    candidate_model = (chat_main_route.model if chat_main_route else None) or ""
+                    if not candidate_model:
+                        cand_prov_name = chat_main_route.provider_name if chat_main_route else None
+                        if cand_prov_name:
+                            cand_prov = await db.scalar(
+                                select(AIProviderSetting).where(
+                                    AIProviderSetting.user_id == user_id,
+                                    AIProviderSetting.provider_name == cand_prov_name.lower(),
+                                )
+                            )
+                        else:
+                            cand_prov = await db.scalar(
+                                select(AIProviderSetting).where(
+                                    AIProviderSetting.user_id == user_id,
+                                    AIProviderSetting.is_active == True,  # noqa: E712
+                                )
+                            )
+                        candidate_model = (cand_prov.model if cand_prov else "") or ""
+
+                    from app.ai.model_profile import model_supports_images
+                    if candidate_model and model_supports_images(candidate_model):
+                        route_row = chat_main_route
+                    else:
+                        from app.services.vision_fallback_service import resolve_vision_fallback_provider
+                        fallback_provider, _ = await resolve_vision_fallback_provider(
+                            db,
+                            user_id,
+                            primary_provider_name=(chat_main_route.provider_name if chat_main_route else None),
+                        )
+                        if on_provider_selected is not None and getattr(fallback_provider, "provider_name", None):
+                            on_provider_selected(str(fallback_provider.provider_name))
+                        return fallback_provider
                 if route_row and route_row.provider_name:
                     resolved_provider_name = route_row.provider_name
                 if route_row and route_row.model and not model:

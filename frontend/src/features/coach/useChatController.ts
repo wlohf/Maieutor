@@ -680,10 +680,10 @@ export function useChatController(conversationId: number | null, options: ChatCo
         abortRef.current = null
       }
       refreshLists()
-      const emittedQuestionSet = process.some(step => step.tool === 'present_question_set')
-        || timeline.some(item => item.type === 'tools' && item.steps.some(st => st.tool === 'present_question_set'))
+      const emittedStructuredBlock = process.some(step => step.tool === 'present_question_set' || step.tool === 'present_mindmap')
+        || timeline.some(item => item.type === 'tools' && item.steps.some(st => st.tool === 'present_question_set' || st.tool === 'present_mindmap'))
       const completedConvId = bgEntry ? bgEntry.conversationId : convRef.current
-      if (status === 'completed' && wasAttached && !wasSoftSteer && emittedQuestionSet && completedConvId) {
+      if (status === 'completed' && wasAttached && !wasSoftSteer && emittedStructuredBlock && completedConvId) {
         void getConversation(completedConvId).then(detail => {
           if (!mounted.current || convRef.current !== completedConvId || busyRef.current) return
           setConversationTitle(detail.title?.trim() || null)

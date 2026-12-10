@@ -1229,6 +1229,56 @@ async def chat_send(
             model=body.model,
         ) from None
 
+    # Vision fallback for user-attached images when the active primary model is text-only:
+    # Priority: primary model first -> custom vision_fallback route -> default gpt-6.2-sol -> honest non-fabrication notice.
+    from app.ai.model_profile import images_enabled, model_supports_images
+    _primary_profile = getattr(provider, "model_profile", None)
+    primary_supports_images = (
+        images_enabled(_primary_profile)
+        if _primary_profile is not None
+        else model_supports_images(getattr(provider, "model", ""))
+    )
+    primary_provider_name = (
+        selected_provider_names[0]
+        if selected_provider_names
+        else (getattr(provider, "provider_name", None) or body.provider_name)
+    )
+    vision_fallback_notice: Optional[str] = None
+    if body.image_data and len(body.image_data) > 0 and not primary_supports_images:
+        from app.services.vision_fallback_service import describe_images_with_fallback
+        fallback_images = [
+            {"data_url": _image_data_url(img_b64), "label": f"用户上传图片 #{idx}"}
+            for idx, img_b64 in enumerate(body.image_data, 1)
+        ]
+        vf = await describe_images_with_fallback(
+            db,
+            user_id,
+            fallback_images,
+            user_prompt=body.message,
+            primary_model=getattr(provider, "model", "") or "",
+            primary_provider_name=primary_provider_name,
+            context_label="用户在主教练对话中上传的图片",
+        )
+        base_text = (body.message or "").strip()
+        if vf.ok:
+            transcribed_block = (
+                f"[识图兜底转写（主模型 {getattr(provider, 'model', '')} 为纯文本模型，"
+                f"已由兜底视觉模型 {vf.model} 客观识别以下图片内容）]\n"
+                f"{vf.text}\n"
+                "[/识图兜底转写]"
+            )
+            messages[-1] = {
+                "role": "user",
+                "content": f"{base_text}\n\n{transcribed_block}" if base_text else transcribed_block,
+            }
+            vision_fallback_notice = f"已使用识图兜底模型 {vf.model} 识别图片"
+        else:
+            messages[-1] = {
+                "role": "user",
+                "content": f"{base_text}\n\n{vf.notice}" if base_text else vf.notice,
+            }
+            vision_fallback_notice = f"图片未能识别（{vf.error_reason or '未配置可用识图兜底模型'}），已仅基于文字回复"
+
     # Compute *actual* tool declarations before history compaction; the stream
     # must use this exact capability snapshot, not re-decide the policy later.
     try:
@@ -1292,11 +1342,12 @@ async def chat_send(
                 continue
             seen_ids.add(item["id"])
             merged_detected.append(item)
-        consulted_sources: dict[str, list[dict]] = {
+        consulted_sources: dict[str, Any] = {
             "materials": list(merged_detected),
             "notes": list(note_indicators),
             "memories": list(memory_indicators),
             "web": [],
+            **({"notice": vision_fallback_notice} if vision_fallback_notice else {}),
         }
 
         collected_reply: list[str] = []
@@ -1396,6 +1447,9 @@ async def chat_send(
                     selected_skill=selected_skill,
                     search_settings=search_settings,
                     search_allowed=search_allowed,
+                    primary_supports_images=primary_supports_images,
+                    primary_provider_name=primary_provider_name,
+                    primary_model=getattr(provider, "model", None),
                 )
                 durable_tool_receipt = build_durable_tool_receipt(
                     user_id=user_id,

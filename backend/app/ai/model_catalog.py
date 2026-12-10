@@ -29,12 +29,9 @@ CATALOG = (
     CatalogEntry(r'(?i)(?:^|[/])claude-(?:opus|sonnet|haiku)-4[.-]5(?:[.-]|$)', 200_000, 64_000, 'anthropic', True),
     CatalogEntry(r'(?i)(?:^|[/])claude-opus-4[-.]1(?:[-.]|$)', 200_000, 32_000, 'anthropic', True),
     CatalogEntry(r'(?i)(?:^|[/])claude-(?:sonnet|opus)-4(?:[-.]0)?(?:[-.]|$)', 200_000, 64_000, 'anthropic', True),
-    CatalogEntry(r'(?i)(?:^|[/])claude-3[-.]7[-.]sonnet(?:[-.]|$)', 200_000, 64_000, 'anthropic', True),
-    CatalogEntry(r'(?i)(?:^|[/])claude-(?:3|3[.-]5)[-.](?:opus|sonnet|haiku)(?:[-.]|$)', 200_000, 8_192, 'anthropic', True),
     # Google Gemini: https://ai.google.dev/gemini-api/docs/models
     # Gemini 2.5 / 3 / 3.1 / 3.5 / 4+: 1M (1,048,576) input, 64K (65,536) output
     CatalogEntry(r'(?i)(?:^|[/])gemini-(?:2[.-]5|[3-9])(?:[.-]|$)', 1_048_576, 65_536, 'auto', True),
-    CatalogEntry(r'(?i)(?:^|[/])gemini-(?:1[.-]5|2[.-]0)(?:[-.]|$)', 1_048_576, 8_192),
     # DeepSeek: https://api-docs.deepseek.com/quick_start/pricing/
     # DeepSeek V4 / V4.1 / Flash / Pro: 1M (1,048,576) context, 384K (393,216) max output
     CatalogEntry(r'(?i)(?:^|[/])deepseek-(?:v4|flash)(?:[.-]|$)', 1_048_576, 393_216, 'auto', True),

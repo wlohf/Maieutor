@@ -289,6 +289,51 @@ COACH_READ_TOOLS['remember'] = ToolSpec(
     RememberArguments, permission='owner_write_explicit', risk_level='bounded_write',
     kind='memory_direct', parallel_safe=False, label='记住用户明确陈述')
 
+class MindmapLeafArg(ToolArguments):
+    label: str = Field(min_length=1, max_length=80)
+    detail: str | None = Field(default=None, max_length=500)
+    image_url: str | None = Field(default=None, max_length=300)
+    image_label: str | None = Field(default=None, max_length=120)
+
+
+class MindmapPointArg(ToolArguments):
+    label: str = Field(min_length=1, max_length=80)
+    detail: str | None = Field(default=None, max_length=500)
+    image_url: str | None = Field(default=None, max_length=300)
+    image_label: str | None = Field(default=None, max_length=120)
+    children: list[MindmapLeafArg] = Field(default_factory=list, max_length=12)
+
+
+class MindmapSubBranchArg(ToolArguments):
+    label: str = Field(min_length=1, max_length=80)
+    detail: str | None = Field(default=None, max_length=500)
+    image_url: str | None = Field(default=None, max_length=300)
+    image_label: str | None = Field(default=None, max_length=120)
+    children: list[MindmapPointArg] = Field(default_factory=list, max_length=14)
+
+
+class MindmapBranchArg(ToolArguments):
+    label: str = Field(min_length=1, max_length=80)
+    detail: str | None = Field(default=None, max_length=500)
+    image_url: str | None = Field(default=None, max_length=300)
+    image_label: str | None = Field(default=None, max_length=120)
+    children: list[MindmapSubBranchArg] = Field(min_length=1, max_length=14)
+
+
+class MindmapRelationArg(ToolArguments):
+    from_label: str = Field(min_length=1, max_length=80)
+    to_label: str = Field(min_length=1, max_length=80)
+    label: str = Field(default="", max_length=36)
+
+
+class PresentMindmapArguments(ToolArguments):
+    title: str = Field(min_length=1, max_length=120)
+    branches: list[MindmapBranchArg] = Field(min_length=1, max_length=12)
+    relations: list[MindmapRelationArg] = Field(default_factory=list, max_length=16)
+    material_id: int | None = Field(default=None, gt=0)
+    chapter_id: int | None = Field(default=None, gt=0)
+
+
 COACH_READ_TOOLS['present_question_set'] = ToolSpec(
     'present_question_set',
     '在当前回复下方展示一张交互式表单题卡（1-5 题，支持 free_text 简答、single_choice 单选、boolean 判断），供学习者逐题作答并填入聊天输入框后发送；用于随堂检验、查漏补缺或课后练习',
@@ -298,6 +343,20 @@ COACH_READ_TOOLS['present_question_set'] = ToolSpec(
     kind='practice_direct',
     parallel_safe=False,
     label='生成交互题卡',
+)
+
+COACH_READ_TOOLS['present_mindmap'] = ToolSpec(
+    'present_mindmap',
+    '在当前回复下方渲染一张交互式结构化思维导图（无需手写 Mermaid 代码块）。要求：'
+    '1）章节/主题导图必须展开到第 3~4 层，精确列出每个小节下的核心知识点与关键机制（严禁只抄小节标题或写“概述/概念介绍”等空泛词）；'
+    '2）涉及资料配图时，严禁只写“图2-1”编号，必须关联真实站内 image_url 并在 detail 说明图中内容（无原图时也要在节点/detail 中写清核心结构）；'
+    '3）不同分支的知识点若存在因果、依赖或对比关联，用 relations 标出以便画布渲染跨分支关联线。',
+    PresentMindmapArguments,
+    permission='owner_write_explicit',
+    risk_level='bounded_write',
+    kind='practice_direct',
+    parallel_safe=False,
+    label='生成交互思维导图',
 )
 
 

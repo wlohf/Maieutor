@@ -17,13 +17,20 @@ DEFAULT_MAX_OUTPUT = 128_000
 
 def model_supports_images(model: str) -> bool:
     """Shared conservative fallback; explicit capability metadata takes priority."""
-    name = (model or '').lower().rsplit('/', 1)[-1]
-    return (name.startswith(('gpt-4o', 'gpt-4.1', 'gpt-4-turbo', 'gpt-4-vision', 'gpt-4v',
-                             'gpt-5', 'o3', 'o4', 'gemini-', 'claude-3',
-                             'claude-sonnet-', 'claude-opus-', 'claude-haiku-'))
-            and not name.startswith('o3-mini')) or (
-        'qwen' in name and ('vl' in name or 'vision' in name)
-    )
+    name = (model or '').lower().rsplit('/', 1)[-1].strip()
+    if not name:
+        return False
+    if name.startswith((
+        'gpt-5', 'gpt-6', 'gpt-7', 'gpt-8', 'gpt-9',
+        'o4',
+        'gemini-',
+        'claude-sonnet-', 'claude-opus-', 'claude-haiku-',
+        'claude-fable-', 'claude-mythos-',
+    )):
+        return True
+    if 'qwen' in name and any(tag in name for tag in ('vl', 'vision', 'omni')):
+        return True
+    return any(tag in name for tag in ('-vl', '_vl', 'vision', 'glm-4.5v', 'glm-5v', 'kimi-vl'))
 
 
 def images_enabled(profile: ModelProfile) -> bool:

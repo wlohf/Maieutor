@@ -336,6 +336,8 @@ def _digest_result(name: str, value: Any) -> str:
         'fetch_url': '网页正文',
         'list_material_images': '资料配图',
         'inspect_material_image': '资料原图',
+        'present_question_set': '交互题卡',
+        'present_mindmap': '思维导图',
         'search_persona_quotes': '角色语录库',
         'save_persona_quote': '收藏角色语录',
     }
@@ -343,7 +345,15 @@ def _digest_result(name: str, value: Any) -> str:
     if not isinstance(value, dict):
         return f'{label}：返回完成'
     if value.get('error'):
+        if value.get('status') == 'needs_refinement':
+            return f'{label}：需按细粒度要求补充后重试'
         return f'{label}：查询失败'
+    if name == 'present_mindmap' and value.get('status') == 'presented':
+        title = ' '.join(str(value.get('title') or '').split())[:80]
+        nodes = int(value.get('node_count') or 0)
+        rels = int(value.get('relation_count') or 0)
+        rel_tag = f' · {rels} 条跨分支关联' if rels else ''
+        return f'已生成思维导图《{title}》（{nodes} 节点{rel_tag}）'
     if name == 'inspect_material_image':
         title = ' '.join(str(value.get('title') or '').split())[:110]
         return f'已读取原图《{title}》' if title else '已读取原图细节'

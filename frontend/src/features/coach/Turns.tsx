@@ -13,6 +13,7 @@ import timelineStyles from './executionTimeline.module.css'
 import { ThinkingStep, TurnProcess } from './TurnProcess'
 import { MemoryChips } from './MemoryChips'
 import { QuestionSetCard, readQuestionSets } from './QuestionSetCard'
+import { MindmapBlockCard, readMindmapBlocks } from './MindmapBlockCard'
 import { appendToQuickNote } from '../../app/shell/RightUtilityRail'
 import { ActionDraftCards } from './ActionDraftCards'
 import { PracticeFeedback, type CoachPracticeFeedback } from './PracticeFeedback'
@@ -379,6 +380,7 @@ export const CoachTurn = memo(function CoachTurn({
   const timeline = context?.timeline?.length ? context.timeline : null
   const hasInterleavedTimeline = Boolean(timeline && timeline.some(item => item.type === 'tools' || item.type === 'thinking'))
   const blocks = !streaming && questionSets && conversationId ? readQuestionSets(questionSets.blocks) : []
+  const mindmapBlocks = !streaming && questionSets ? readMindmapBlocks(questionSets.blocks) : []
   const standaloneQuestionSet = blocks.length > 0 && !runId && !hasInterleavedTimeline && blocks.every(b => b.source_refs.length > 0)
   const incomplete = !streaming && !needsAI && (status === 'interrupted' || status === 'streaming')
   const lastToolsIdx = timeline ? timeline.map(item => item.type).lastIndexOf('tools') : -1
@@ -557,6 +559,17 @@ export const CoachTurn = memo(function CoachTurn({
           </div>
         )}
         {context && !streaming && <Consulted context={context} content={content} onOpenMaterial={onOpenMaterial} />}
+        {!streaming && mindmapBlocks.length > 0 && (
+          mindmapBlocks.map(block => (
+            <MindmapBlockCard
+              key={`mm:${block.block_id}`}
+              block={block}
+              resolveImageSrc={resolveCoachImageSrc}
+              onOpenMaterial={onOpenMaterial ? openCitedMaterial : undefined}
+              onSaveMindmap={onSaveMindmap}
+            />
+          ))
+        )}
         {!streaming && !standaloneQuestionSet && blocks.length > 0 && questionSets && conversationId && (
           blocks.map(block => (
             <QuestionSetCard key={`${questionSets.userId}:${conversationId}:${questionSets.messageId}:${block.block_id}`}

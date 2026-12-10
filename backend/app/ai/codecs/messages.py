@@ -16,6 +16,7 @@ def multimodal_messages(messages: list[dict], profile: ModelProfile, protocol: s
             result.append(dict(message))
             continue
         blocks = []
+        dropped_images = 0
         for original in content:
             if not isinstance(original, dict):
                 continue
@@ -23,6 +24,7 @@ def multimodal_messages(messages: list[dict], profile: ModelProfile, protocol: s
             kind = block.get('type')
             if kind in ('image_url', 'input_image', 'image'):
                 if not images_enabled(profile):
+                    dropped_images += 1
                     continue
                 url = block.get('image_url')
                 detail = url.get('detail') if isinstance(url, dict) else block.get('detail')
@@ -52,6 +54,12 @@ def multimodal_messages(messages: list[dict], profile: ModelProfile, protocol: s
             elif kind in ('text', 'input_text'):
                 block['type'] = 'input_text' if protocol == 'responses' else 'text'
             blocks.append(block)
+        if dropped_images:
+            notice = (
+                f'[图片未传入（共 {dropped_images} 张）：当前模型不支持图像输入，'
+                '严禁猜测或编造图片内容；请如实说明无法看图]'
+            )
+            blocks.append({'type': 'input_text' if protocol == 'responses' else 'text', 'text': notice})
         if not blocks:
             blocks = [{'type': 'input_text' if protocol == 'responses' else 'text',
                        'text': '[图片已省略：当前模型不支持图像输入]'}]

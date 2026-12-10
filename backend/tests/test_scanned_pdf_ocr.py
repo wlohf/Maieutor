@@ -190,7 +190,7 @@ async def test_pdf_ocr_routing_scenario_and_chat_main_fallback(ocr_env):
                 api_key=encrypt_secret("sk-test-openai"),
                 credential_source="user",
                 base_url="https://api.openai.com/v1",
-                model="gpt-4o-mini",
+                model="gpt-6.2-sol",
                 is_active=True,
                 enabled=True,
             ),
@@ -209,7 +209,7 @@ async def test_pdf_ocr_routing_scenario_and_chat_main_fallback(ocr_env):
                 user_id=user_a.id,
                 scenario="chat_main",
                 provider_name="openai",
-                model="gpt-4o",
+                model="gpt-6.2",
             ),
             AIRoutingSetting(
                 user_id=user_a.id,
@@ -225,18 +225,18 @@ async def test_pdf_ocr_routing_scenario_and_chat_main_fallback(ocr_env):
         "app.utils.outbound_url.validate_ai_provider_url",
         AsyncMock(side_effect=lambda url: url),
     ):
-        # Unconfigured pdf_ocr falls back to chat_main route (openai + gpt-4o)
+        # Unconfigured pdf_ocr falls back to multimodal chat_main route (openai + gpt-6.2)
         fallback_provider = await AIProviderFactory.create_provider(
             db=db, user_id=user_a.id, scenario="pdf_ocr"
         )
         assert fallback_provider.provider_name == "openai"
-        assert fallback_provider.model == "gpt-4o"
+        assert fallback_provider.model == "gpt-6.2"
 
         alias_provider = await AIProviderFactory.create_provider(
             db=db, user_id=user_a.id, scenario="ocr"
         )
         assert alias_provider.provider_name == "openai"
-        assert alias_provider.model == "gpt-4o"
+        assert alias_provider.model == "gpt-6.2"
 
         # If chat_main is also unconfigured, falls back smoothly to active default provider
         chat_route = await db.scalar(
@@ -253,7 +253,7 @@ async def test_pdf_ocr_routing_scenario_and_chat_main_fallback(ocr_env):
             db=db, user_id=user_a.id, scenario="pdf_ocr"
         )
         assert active_fallback.provider_name == "openai"
-        assert active_fallback.model == "gpt-4o-mini"
+        assert active_fallback.model == "gpt-6.2-sol"
 
         # Explicit pdf_ocr route overrides chat_main fallback
         ocr_route = await db.scalar(

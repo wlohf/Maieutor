@@ -9,7 +9,9 @@ import {
   MindmapCanvas,
   buildMindmapSvgString,
   isMindmapSource,
-  parseMermaidMindmap,
+  looksLikeAsciiTree,
+  normalizeAsciiTreeToMindmap,
+  parseMermaidMindmapWithMeta,
   type MindmapLayoutMode,
 } from './MindmapCanvas'
 import s from './richVisual.module.css'
@@ -36,6 +38,9 @@ export function extractCodeLanguage(node: ReactNode): string {
   return ''
 }
 
+const MERMAID_FALLBACK_LANGS = new Set(['', 'text', 'txt', 'plaintext', 'markdown', 'md'])
+const MERMAID_HEADER_RE = /^\s*(?:mindmap|flowchart|graph|sequenceDiagram|stateDiagram(?:-v2)?|classDiagram|erDiagram)\b/i
+
 export function classifyVisualBlock(lang: string, code: string): { kind: VisualKind; autoPreview: boolean } | null {
   const normalized = lang.toLowerCase()
   if (MERMAID_LANGS.has(normalized)) return { kind: 'mermaid', autoPreview: true }
@@ -48,11 +53,20 @@ export function classifyVisualBlock(lang: string, code: string): { kind: VisualK
       || (/<div\b[^>]*style=/i.test(trimmed) && trimmed.length >= 80)
     return { kind: 'html', autoPreview: looksVisual }
   }
+  if (MERMAID_FALLBACK_LANGS.has(normalized)) {
+    const trimmed = code.trim()
+    if (MERMAID_HEADER_RE.test(trimmed) || looksLikeAsciiTree(trimmed)) {
+      return { kind: 'mermaid', autoPreview: true }
+    }
+  }
   return null
 }
 
 function normalizeMermaidSource(lang: string, code: string): string {
   const trimmed = code.trim()
+  if (looksLikeAsciiTree(trimmed) && !/^mindmap\b/i.test(trimmed)) {
+    return normalizeAsciiTreeToMindmap(trimmed)
+  }
   if (lang === 'mindmap' && !/^mindmap\b/i.test(trimmed)) {
     return `mindmap\n${trimmed}`
   }
@@ -147,6 +161,8 @@ export function RichVisualBlock({
   kind,
   autoPreview,
   streaming,
+  resolveImageSrc,
+  onOpenMaterial,
   onSaveMindmap,
   saveMindmapLabel,
   children,
@@ -156,6 +172,8 @@ export function RichVisualBlock({
   kind: VisualKind
   autoPreview: boolean
   streaming?: boolean
+  resolveImageSrc?: (src: string) => string
+  onOpenMaterial?: (materialId: number) => void
   onSaveMindmap?: (nextSource: string) => Promise<void>
   saveMindmapLabel?: string
   children: ReactNode
@@ -183,10 +201,12 @@ export function RichVisualBlock({
     setSavedChapterMindmap(false)
   }, [code])
   const effectiveCode = editingMindmap || editedCode !== code ? editedCode : code
-  const parsedMindmap = useMemo(
-    () => (kind === 'mermaid' && !streaming && isMindmapSource(lang, effectiveCode) ? parseMermaidMindmap(effectiveCode) : null),
+  const parsedMindmapGraph = useMemo(
+    () => (kind === 'mermaid' && !streaming && isMindmapSource(lang, effectiveCode) ? parseMermaidMindmapWithMeta(effectiveCode) : null),
     [kind, lang, effectiveCode, streaming],
   )
+  const parsedMindmap = parsedMindmapGraph?.root ?? null
+  const parsedMindmapRelations = parsedMindmapGraph?.relations ?? []
   const toggleCollapse = (id: string) => {
     setCollapsedIds(prev => {
       const next = new Set(prev)
@@ -383,7 +403,9 @@ export function RichVisualBlock({
   }
 
   const downloadSvg = () => {
-    const output = parsedMindmap ? buildMindmapSvgString(parsedMindmap, collapsedIds, dark, mindmapMode) : svg
+    const output = parsedMindmap
+      ? buildMindmapSvgString(parsedMindmap, collapsedIds, dark, mindmapMode, parsedMindmapRelations)
+      : svg
     if (!output) return
     const url = URL.createObjectURL(new Blob([output], { type: 'image/svg+xml;charset=utf-8' }))
     const a = document.createElement('a')
@@ -584,11 +606,14 @@ export function RichVisualBlock({
           parsedMindmap ? (
             <MindmapCanvas
               root={parsedMindmap}
+              relations={parsedMindmapRelations}
               dark={dark}
               mode={mindmapMode}
               expanded={expanded}
               collapsedIds={collapsedIds}
               onToggleCollapse={toggleCollapse}
+              resolveImageSrc={resolveImageSrc}
+              onOpenMaterial={onOpenMaterial}
             />
           ) : (
             <div className={s.canvas}>

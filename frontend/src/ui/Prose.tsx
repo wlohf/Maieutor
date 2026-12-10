@@ -67,6 +67,8 @@ function CodeBlock({
         kind={visual.kind}
         autoPreview={visual.autoPreview}
         streaming={streaming}
+        resolveImageSrc={resolveImageSrc}
+        onOpenMaterial={onOpenMaterial}
         onSaveMindmap={onSaveMindmap}
       >
         {children}

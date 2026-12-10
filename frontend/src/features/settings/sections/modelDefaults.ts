@@ -31,11 +31,8 @@ const CATALOG_RULES: CatalogRule[] = [
   { pattern: /(?:^|[/])claude-(?:opus|sonnet|haiku)-4[.-]5(?:[.-]|$)/i, contextWindow: 200_000, maxOutput: 64_000, source: 'official' },
   { pattern: /(?:^|[/])claude-opus-4[-.]1(?:[-.]|$)/i, contextWindow: 200_000, maxOutput: 32_000, source: 'official' },
   { pattern: /(?:^|[/])claude-(?:sonnet|opus)-4(?:[-.]0)?(?:[-.]|$)/i, contextWindow: 200_000, maxOutput: 64_000, source: 'official' },
-  { pattern: /(?:^|[/])claude-3[-.]7[-.]sonnet(?:[-.]|$)/i, contextWindow: 200_000, maxOutput: 64_000, source: 'official' },
-  { pattern: /(?:^|[/])claude-(?:3|3[.-]5)[-.](?:opus|sonnet|haiku)(?:[-.]|$)/i, contextWindow: 200_000, maxOutput: 8_192, source: 'official' },
   // Google Gemini (official Gemini API docs)
   { pattern: /(?:^|[/])gemini-(?:2[.-]5|[3-9])(?:[.-]|$)/i, contextWindow: 1_048_576, maxOutput: 65_536, source: 'official' },
-  { pattern: /(?:^|[/])gemini-(?:1[.-]5|2[.-]0)(?:[-.]|$)/i, contextWindow: 1_048_576, maxOutput: 8_192, source: 'official' },
   // DeepSeek (official DeepSeek API docs: V4/Flash 1M context, 384K max output)
   { pattern: /(?:^|[/])deepseek-(?:v4|flash)(?:[.-]|$)/i, contextWindow: 1_048_576, maxOutput: 393_216, source: 'official' },
   { pattern: /(?:^|[/])deepseek-(?:reasoner|r1)(?:[-.]|$)/i, contextWindow: 131_072, maxOutput: 65_536, source: 'official' },

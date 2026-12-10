@@ -300,9 +300,14 @@ export function AISection({ focusIssues = false }: { focusIssues?: boolean }) {
                         ...(prov?.model_statuses?.[m]?.status === 'unavailable' ? { hint: tr('不可用') } : {}),
                       })),
                     ]} />
+                  {r.scenario === 'vision_fallback' && (
+                    <p className={s.routeHint}>
+                      当主对话模型不支持识图（如纯文本 DeepSeek）时自动调用；未自定义时默认优先尝试使用 gpt-6.2-sol，若不可用则如实提示且不编造图片内容。
+                    </p>
+                  )}
                   {r.scenario === 'pdf_ocr' && (
                     <p className={s.routeHint}>
-                      用于扫描版 PDF 懒识别与公式转 Markdown；未单独指定时自动复用主对话视觉模型。
+                      用于扫描版 PDF 懒识别与公式转 Markdown；未单独指定时优先复用主对话视觉模型，主模型为纯文本时自动回落到识图兜底模型。
                     </p>
                   )}
                 </div>

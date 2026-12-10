@@ -85,7 +85,17 @@ async def blocks_for_messages(
         ChatUIBlock.source_message_id.in_(message_ids),
     ).order_by(ChatUIBlock.block_id))
     for row in rows:
-        if row.version != 1:
+        if row.version != 1 or not isinstance(row.payload, dict):
+            continue
+        kind = row.payload.get("kind")
+        if kind == "mindmap":
+            from app.services.chat_mindmaps import MindmapBlock
+            try:
+                mm = MindmapBlock.model_validate(row.payload)
+            except ValidationError:
+                continue
+            if str(mm.block_id) == row.block_id:
+                blocks[row.source_message_id].append(mm.model_dump(mode="json"))
             continue
         try:
             block = QuestionSet.model_validate(row.payload)

@@ -33,6 +33,7 @@ export function ThinkingStep({ text, active = false }: { text: string; active?: 
 const toolNamesEn: Record<string, string> = {
   search_notes: 'Notes', search_materials: 'Materials', read_material: 'Material text',
   list_material_images: 'Material images', inspect_material_image: 'Inspect image',
+  present_question_set: 'Question card', present_mindmap: 'Mindmap',
   search_wrong_questions: 'Mistakes', search_memories: 'Memories',
   search_concepts: 'Concepts', search_learner_state: 'Mastery',
   get_profile: 'Learning profile', get_today_tasks: 'Today tasks',

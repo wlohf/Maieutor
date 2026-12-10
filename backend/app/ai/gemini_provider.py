@@ -17,7 +17,7 @@ class GeminiProvider(AIProvider):
     def __init__(
         self,
         api_key: str,
-        model: str = "gemini-1.5-flash",
+        model: str = "gemini-3.8-flash",
         max_context_tokens: Optional[int] = None,
         max_output_tokens: Optional[int] = None,
         input_price_per_million: Optional[float] = None,

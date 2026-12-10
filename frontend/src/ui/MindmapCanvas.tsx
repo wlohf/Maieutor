@@ -2,6 +2,7 @@ import {
   forwardRef,
   useCallback,
   useEffect,
+  useId,
   useImperativeHandle,
   useLayoutEffect,
   useMemo,
@@ -10,6 +11,9 @@ import {
   type MouseEvent,
   type PointerEvent,
 } from 'react'
+import { ExternalLink, GitCompareArrows, Image as ImageIcon, Maximize2, X } from 'lucide-react'
+import { extractMaterialIdFromImageUrl } from './FigureExplainBlock'
+import { ImageLightbox } from './ImageLightbox'
 import s from './mindmapCanvas.module.css'
 
 export type MindmapLayoutMode = 'balanced' | 'right'
@@ -25,6 +29,22 @@ export interface MindmapNode {
   depth: number
   branchIndex: number
   children: MindmapNode[]
+  detail?: string
+  imageUrl?: string
+  imageLabel?: string
+  materialId?: number
+}
+
+export interface MindmapRelation {
+  id?: string
+  from: string
+  to: string
+  label?: string
+}
+
+export interface ParsedMindmapGraph {
+  root: MindmapNode
+  relations: MindmapRelation[]
 }
 
 export interface MindmapPalette {
@@ -55,6 +75,17 @@ const MIN_SCALE = 0.28
 const MAX_SCALE = 2.6
 const clampScale = (v: number) => Math.min(MAX_SCALE, Math.max(MIN_SCALE, v))
 
+export function isSafeMindmapImageUrl(raw?: string | null): boolean {
+  const src = (raw || '').trim()
+  if (!src || /[\r\n\0]/.test(src)) return false
+  if (src.startsWith('/api/materials/') || src.startsWith('/api/uploads/')) {
+    return !src.includes('..')
+  }
+  if (/^https:\/\//i.test(src)) return true
+  if (/^data:image\/(?:png|jpeg|jpg|webp|gif);base64,/i.test(src)) return true
+  return false
+}
+
 function cleanNodeLabel(raw: string): string {
   let text = raw.trim()
   text = text.replace(/:::[\w-]+/g, '').trim()
@@ -83,20 +114,117 @@ function cleanNodeLabel(raw: string): string {
   return text.replace(/<br\s*\/?>/gi, ' ').replace(/\s+/g, ' ').trim()
 }
 
-export function isMindmapSource(lang: string, code: string): boolean {
-  if (lang.toLowerCase() === 'mindmap') return true
-  return /^\s*mindmap\b/i.test(code)
+export function looksLikeAsciiTree(code: string): boolean {
+  const lines = code.replace(/\r\n/g, '\n').split('\n').filter(l => l.trim().length > 0)
+  if (lines.length < 3) return false
+  let connectorLines = 0
+  for (const line of lines) {
+    if (/[├└]──/.test(line)) connectorLines++
+  }
+  return connectorLines >= 2
 }
 
-export function parseMermaidMindmap(code: string): MindmapNode | null {
-  const lines = code.replace(/\r\n/g, '\n').split('\n')
+export function normalizeAsciiTreeToMindmap(code: string): string {
+  const rawLines = code.replace(/\r\n/g, '\n').split('\n').filter(l => l.trim().length > 0)
+  if (rawLines.length < 2) return code
+  const out: string[] = ['mindmap']
+  let rootSet = false
+  for (const line of rawLines) {
+    const connector = /^([\s│|]*)[├└]──+\s*(.+)$/.exec(line)
+    if (!connector) {
+      const label = cleanNodeLabel(line)
+      if (!label) continue
+      if (!rootSet) {
+        out.push(`  root((${label}))`)
+        rootSet = true
+      } else {
+        out.push(`    ${label}`)
+      }
+      continue
+    }
+    const prefix = connector[1].replace(/\t/g, '    ')
+    const label = cleanNodeLabel(connector[2])
+    if (!label) continue
+    const depth = Math.max(1, Math.floor(prefix.length / 4) + 1)
+    if (!rootSet) {
+      out.push('  root((知识导图))')
+      rootSet = true
+    }
+    out.push(`${'  '.repeat(depth + 1)}${label}`)
+  }
+  return out.join('\n')
+}
+
+export function isMindmapSource(lang: string, code: string): boolean {
+  if (lang.toLowerCase() === 'mindmap') return true
+  if (/^\s*mindmap\b/i.test(code)) return true
+  if ((!lang || ['text', 'txt', 'plaintext', 'markdown', 'md'].includes(lang.toLowerCase())) && looksLikeAsciiTree(code)) {
+    return true
+  }
+  return false
+}
+
+function normalizeMatchKey(text: string): string {
+  return text.trim().toLowerCase().replace(/\s+/g, ' ')
+}
+
+function findNodeByRef(root: MindmapNode, ref: string): MindmapNode | null {
+  const target = normalizeMatchKey(ref)
+  if (!target) return null
+  const all: MindmapNode[] = []
+  const walk = (n: MindmapNode) => {
+    all.push(n)
+    for (const c of n.children) walk(c)
+  }
+  walk(root)
+  const exactId = all.find(n => normalizeMatchKey(n.id) === target)
+  if (exactId) return exactId
+  const exactLabel = all.find(n => normalizeMatchKey(n.label) === target)
+  if (exactLabel) return exactLabel
+  const contains = all.find(n => normalizeMatchKey(n.label).includes(target) || target.includes(normalizeMatchKey(n.label)))
+  return contains ?? null
+}
+
+export function parseMermaidMindmapWithMeta(code: string): ParsedMindmapGraph | null {
+  const normalizedCode = looksLikeAsciiTree(code) && !/^\s*mindmap\b/i.test(code)
+    ? normalizeAsciiTreeToMindmap(code)
+    : code
+  const lines = normalizedCode.replace(/\r\n/g, '\n').split('\n')
   const entries: Array<{ indent: number; label: string }> = []
+  const rawLinks: Array<{ from: string; to: string; label?: string }> = []
+  const rawImgs: Array<{ target: string; url: string; caption?: string }> = []
+  const rawNotes: Array<{ target: string; detail: string }> = []
 
   for (const rawLine of lines) {
     if (!rawLine.trim()) continue
     const trimmed = rawLine.trim()
     if (/^mindmap\b/i.test(trimmed)) continue
-    if (trimmed.startsWith('%%')) continue
+    if (trimmed.startsWith('%%')) {
+      const meta = trimmed.slice(2).trim()
+      const linkMatch = /^link\s*:\s*(.+?)\s*(?:-->|->|→)\s*([^|]+?)(?:\s*\|\s*(.+))?$/i.exec(meta)
+      if (linkMatch) {
+        const from = linkMatch[1].trim()
+        const to = linkMatch[2].trim()
+        const label = linkMatch[3]?.trim() || ''
+        if (from && to) rawLinks.push({ from, to, label })
+        continue
+      }
+      const imgMatch = /^img\s*:\s*([^|]+?)\s*\|\s*([^|]+?)(?:\s*\|\s*(.+))?$/i.exec(meta)
+      if (imgMatch) {
+        const target = imgMatch[1].trim()
+        const url = imgMatch[2].trim()
+        const caption = imgMatch[3]?.trim() || ''
+        if (target && isSafeMindmapImageUrl(url)) rawImgs.push({ target, url, caption })
+        continue
+      }
+      const noteMatch = /^note\s*:\s*([^|]+?)\s*\|\s*(.+)$/i.exec(meta)
+      if (noteMatch) {
+        const target = noteMatch[1].trim()
+        const detail = noteMatch[2].trim()
+        if (target && detail) rawNotes.push({ target, detail })
+      }
+      continue
+    }
     if (/^::icon\(/i.test(trimmed)) continue
     const expanded = rawLine.replace(/\t/g, '  ')
     const indent = expanded.length - expanded.trimStart().length
@@ -137,23 +265,180 @@ export function parseMermaidMindmap(code: string): MindmapNode | null {
     stack.push({ indent, node })
   }
 
-  return root.children.length > 0 ? root : null
+  if (root.children.length === 0) return null
+
+  for (const img of rawImgs) {
+    const node = findNodeByRef(root, img.target)
+    if (node) {
+      node.imageUrl = img.url
+      if (img.caption) node.imageLabel = img.caption
+      const mid = extractMaterialIdFromImageUrl(img.url)
+      if (mid) node.materialId = mid
+    }
+  }
+
+  for (const note of rawNotes) {
+    const node = findNodeByRef(root, note.target)
+    if (node) {
+      node.detail = note.detail
+    }
+  }
+
+  const relations: MindmapRelation[] = []
+  const seenRel = new Set<string>()
+  for (let i = 0; i < rawLinks.length; i++) {
+    const link = rawLinks[i]
+    const fromNode = findNodeByRef(root, link.from)
+    const toNode = findNodeByRef(root, link.to)
+    if (!fromNode || !toNode || fromNode.id === toNode.id) continue
+    const key = `${fromNode.id}->${toNode.id}:${link.label || ''}`
+    if (seenRel.has(key)) continue
+    seenRel.add(key)
+    relations.push({
+      id: `rel-${i}`,
+      from: fromNode.id,
+      to: toNode.id,
+      label: link.label || undefined,
+    })
+  }
+
+  return { root, relations }
 }
 
-function estimateTextWidth(text: string, fontSize: number): number {
+export function parseMermaidMindmap(code: string): MindmapNode | null {
+  return parseMermaidMindmapWithMeta(code)?.root ?? null
+}
+
+let _measureCtx: CanvasRenderingContext2D | null | undefined
+
+function getMeasureCtx(): CanvasRenderingContext2D | null {
+  if (_measureCtx !== undefined) return _measureCtx
+  if (typeof document === 'undefined' || (typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent || ''))) {
+    _measureCtx = null
+    return null
+  }
+  try {
+    const canvas = document.createElement('canvas')
+    _measureCtx = canvas.getContext('2d')
+  } catch {
+    _measureCtx = null
+  }
+  return _measureCtx
+}
+
+function estimateTextWidthFallback(text: string, fontSize: number, fontWeight: number): number {
   let units = 0
   for (const ch of text) {
     if (/[\u2E80-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF]/.test(ch)) {
-      units += 1.04
-    } else if (/[A-ZMW]/.test(ch)) {
-      units += 0.72
-    } else if (/[il1.,:;!|']/.test(ch)) {
-      units += 0.36
+      units += 1.06
+    } else if (/[A-ZMW@#%&]/.test(ch)) {
+      units += 0.78
+    } else if (/[il1.,:;!|'\s]/.test(ch)) {
+      units += 0.38
     } else {
-      units += 0.58
+      units += 0.62
     }
   }
-  return Math.ceil(units * fontSize)
+  const weightScale = fontWeight >= 600 ? 1.04 : fontWeight >= 500 ? 1.02 : 1
+  return Math.ceil(units * fontSize * weightScale)
+}
+
+function measureTextPx(text: string, fontSize: number, fontWeight: number): number {
+  if (!text) return 0
+  const ctx = getMeasureCtx()
+  if (ctx) {
+    ctx.font = `${fontWeight} ${fontSize}px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", Inter, sans-serif`
+    const measured = ctx.measureText(text).width
+    if (Number.isFinite(measured) && measured > 0) {
+      return Math.ceil(measured)
+    }
+  }
+  return estimateTextWidthFallback(text, fontSize, fontWeight)
+}
+
+function tokenizeForWrap(text: string): string[] {
+  const tokens: string[] = []
+  let buf = ''
+  for (const ch of text) {
+    if (/[\u2E80-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF]/.test(ch)) {
+      if (buf) {
+        tokens.push(buf)
+        buf = ''
+      }
+      tokens.push(ch)
+    } else if (/\s/.test(ch)) {
+      if (buf) {
+        tokens.push(buf)
+        buf = ''
+      }
+      if (tokens.length > 0 && !tokens[tokens.length - 1].endsWith(' ')) {
+        tokens[tokens.length - 1] += ' '
+      }
+    } else {
+      buf += ch
+    }
+  }
+  if (buf) tokens.push(buf)
+  return tokens
+}
+
+export function wrapTextLines(
+  text: string,
+  maxLinePx: number,
+  fontSize: number,
+  fontWeight: number,
+): { lines: string[]; maxWidth: number } {
+  const cleaned = text.replace(/\s+/g, ' ').trim()
+  if (!cleaned) return { lines: [''], maxWidth: 0 }
+  const singleWidth = measureTextPx(cleaned, fontSize, fontWeight)
+  if (singleWidth <= maxLinePx) {
+    return { lines: [cleaned], maxWidth: singleWidth }
+  }
+
+  const tokens = tokenizeForWrap(cleaned)
+  const lines: string[] = []
+  let current = ''
+
+  const pushCurrent = () => {
+    const trimmed = current.trim()
+    if (trimmed) lines.push(trimmed)
+    current = ''
+  }
+
+  for (const rawTok of tokens) {
+    const candidate = current ? `${current}${rawTok}` : rawTok
+    if (measureTextPx(candidate.trimEnd(), fontSize, fontWeight) <= maxLinePx) {
+      current = candidate
+      continue
+    }
+    if (current.trim()) {
+      pushCurrent()
+    }
+    const piece = rawTok.trimStart()
+    if (measureTextPx(piece.trimEnd(), fontSize, fontWeight) <= maxLinePx) {
+      current = piece
+      continue
+    }
+    // Single token wider than maxLinePx (e.g. long identifier): split safely by character.
+    let chunk = ''
+    for (const ch of piece) {
+      if (chunk && measureTextPx(chunk + ch, fontSize, fontWeight) > maxLinePx) {
+        lines.push(chunk)
+        chunk = ch
+      } else {
+        chunk += ch
+      }
+    }
+    current = chunk
+  }
+  pushCurrent()
+
+  if (lines.length === 0) lines.push(cleaned)
+  let maxWidth = 0
+  for (const line of lines) {
+    maxWidth = Math.max(maxWidth, measureTextPx(line, fontSize, fontWeight))
+  }
+  return { lines, maxWidth }
 }
 
 function countDescendants(node: MindmapNode): number {
@@ -164,13 +449,32 @@ function countDescendants(node: MindmapNode): number {
   return total
 }
 
-interface PositionedNode {
+interface NodeMetrics {
+  w: number
+  h: number
+  fontSize: number
+  fontWeight: number
+  lineHeight: number
+  lines: string[]
+  hasImage: boolean
+  hasDetail: boolean
+  badgeW: number
+}
+
+export interface PositionedNode {
   node: MindmapNode
   side: 1 | -1 | 0
   x: number
   y: number
   w: number
   h: number
+  lines: string[]
+  lineHeight: number
+  fontSize: number
+  fontWeight: number
+  hasImage: boolean
+  hasDetail: boolean
+  badgeW: number
   collapsed: boolean
   hiddenCount: number
 }
@@ -185,55 +489,253 @@ interface PositionedEdge {
   branchIndex: number
 }
 
-interface MindmapLayout {
+export interface PositionedRelation {
+  id: string
+  fromId: string
+  toId: string
+  path: string
+  midX: number
+  midY: number
+  label: string
+}
+
+export interface MindmapLayout {
   nodes: PositionedNode[]
   edges: PositionedEdge[]
+  relations: PositionedRelation[]
   width: number
   height: number
 }
 
-const PAD_X = 28
-const PAD_Y = 20
-const H_GAP = 38
-const V_GAP = 8
-const BRANCH_GAP = 18
+const PAD_X = 36
+const PAD_Y = 28
+const H_GAP = 42
+const V_GAP = 10
+const BRANCH_GAP = 20
 
-function nodeMetrics(node: MindmapNode): { w: number; h: number; fontSize: number } {
+function nodeMetrics(node: MindmapNode): NodeMetrics {
+  const hasImage = isSafeMindmapImageUrl(node.imageUrl)
+  const hasDetail = Boolean(node.detail && node.detail.trim())
+  const badgeW = hasImage ? 28 : hasDetail ? 22 : 0
+
   if (node.depth === 0) {
     const fontSize = 15
-    const w = Math.max(96, Math.min(260, estimateTextWidth(node.label, fontSize) + 38))
-    return { w, h: 40, fontSize }
+    const fontWeight = 600
+    const lineHeight = 21
+    const wrapped = wrapTextLines(node.label, 236, fontSize, fontWeight)
+    const w = Math.max(104, wrapped.maxWidth + 38 + badgeW)
+    const h = Math.max(42, wrapped.lines.length * lineHeight + 18)
+    return { w, h, fontSize, fontWeight, lineHeight, lines: wrapped.lines, hasImage, hasDetail, badgeW }
   }
   if (node.depth === 1) {
     const fontSize = 13.5
-    const w = Math.max(88, Math.min(240, estimateTextWidth(node.label, fontSize) + 32))
-    return { w, h: 32, fontSize }
+    const fontWeight = 600
+    const lineHeight = 19
+    const wrapped = wrapTextLines(node.label, 224, fontSize, fontWeight)
+    const w = Math.max(92, wrapped.maxWidth + 32 + badgeW)
+    const h = Math.max(34, wrapped.lines.length * lineHeight + 14)
+    return { w, h, fontSize, fontWeight, lineHeight, lines: wrapped.lines, hasImage, hasDetail, badgeW }
   }
   if (node.depth === 2) {
     const fontSize = 12.5
-    const w = Math.max(76, Math.min(230, estimateTextWidth(node.label, fontSize) + 26))
-    return { w, h: 28, fontSize }
+    const fontWeight = 500
+    const lineHeight = 18
+    const wrapped = wrapTextLines(node.label, 250, fontSize, fontWeight)
+    // Left dot occupies ~20px, right padding 16px => 36px horizontal chrome
+    const w = Math.max(84, wrapped.maxWidth + 36 + badgeW)
+    const h = Math.max(30, wrapped.lines.length * lineHeight + 12)
+    return { w, h, fontSize, fontWeight, lineHeight, lines: wrapped.lines, hasImage, hasDetail, badgeW }
   }
   const fontSize = 12
-  const w = Math.max(64, Math.min(240, estimateTextWidth(node.label, fontSize) + 18))
-  return { w, h: 25, fontSize }
+  const fontWeight = 400
+  const lineHeight = 17
+  const wrapped = wrapTextLines(node.label, 272, fontSize, fontWeight)
+  const w = Math.max(72, wrapped.maxWidth + 18 + badgeW)
+  const h = Math.max(26, wrapped.lines.length * lineHeight + 10)
+  return { w, h, fontSize, fontWeight, lineHeight, lines: wrapped.lines, hasImage, hasDetail, badgeW }
+}
+
+function buildRelationGeometry(
+  items: PositionedNode[],
+  rawRelations: MindmapRelation[],
+  baseWidth: number,
+  baseHeight: number,
+): { positioned: PositionedRelation[]; shiftX: number; shiftY: number; width: number; height: number } {
+  if (!rawRelations.length) {
+    return { positioned: [], shiftX: 0, shiftY: 0, width: baseWidth, height: baseHeight }
+  }
+
+  const byId = new Map<string, PositionedNode>()
+  const byLabel = new Map<string, PositionedNode>()
+  for (const item of items) {
+    byId.set(item.node.id, item)
+    byLabel.set(normalizeMatchKey(item.node.label), item)
+  }
+
+  const resolve = (ref: string): PositionedNode | undefined => {
+    const exact = byId.get(ref)
+    if (exact) return exact
+    const key = normalizeMatchKey(ref)
+    const direct = byLabel.get(key)
+    if (direct) return direct
+    for (const item of items) {
+      const lbl = normalizeMatchKey(item.node.label)
+      if (lbl.includes(key) || key.includes(lbl)) return item
+    }
+    return undefined
+  }
+
+  let minX = 0
+  let maxX = baseWidth
+  let minY = 0
+  let maxY = baseHeight
+
+  interface DraftRel {
+    id: string
+    fromId: string
+    toId: string
+    x1: number
+    y1: number
+    c1x: number
+    c1y: number
+    c2x: number
+    c2y: number
+    x2: number
+    y2: number
+    midX: number
+    midY: number
+    label: string
+  }
+
+  const drafts: DraftRel[] = []
+  let rightFlankCount = 0
+  let leftFlankCount = 0
+  let crossArcCount = 0
+
+  for (let idx = 0; idx < rawRelations.length; idx++) {
+    const rel = rawRelations[idx]
+    const a = resolve(rel.from)
+    const b = resolve(rel.to)
+    if (!a || !b || a.node.id === b.node.id) continue
+
+    const aMidY = a.y + a.h / 2
+    const bMidY = b.y + b.h / 2
+    let x1: number, y1: number, x2: number, y2: number
+    let c1x: number, c1y: number, c2x: number, c2y: number
+
+    if (a.side === 1 && b.side === 1) {
+      const bow = 36 + rightFlankCount * 22
+      rightFlankCount++
+      const flankX = Math.max(a.x + a.w, b.x + b.w) + bow
+      x1 = a.x + a.w + 4
+      y1 = aMidY
+      x2 = b.x + b.w + 4
+      y2 = bMidY
+      c1x = flankX
+      c1y = y1
+      c2x = flankX
+      c2y = y2
+    } else if (a.side === -1 && b.side === -1) {
+      const bow = 36 + leftFlankCount * 22
+      leftFlankCount++
+      const flankX = Math.min(a.x, b.x) - bow
+      x1 = a.x - 4
+      y1 = aMidY
+      x2 = b.x - 4
+      y2 = bMidY
+      c1x = flankX
+      c1y = y1
+      c2x = flankX
+      c2y = y2
+    } else {
+      // Cross-side or root-connected relation: gentle arc over top or below bottom
+      const useTop = (aMidY + bMidY) / 2 <= baseHeight / 2
+      const lift = 34 + crossArcCount * 20
+      crossArcCount++
+      x1 = a.x + a.w / 2
+      x2 = b.x + b.w / 2
+      if (useTop) {
+        y1 = a.y - 2
+        y2 = b.y - 2
+        const arcY = Math.min(y1, y2) - lift
+        c1x = x1
+        c1y = arcY
+        c2x = x2
+        c2y = arcY
+      } else {
+        y1 = a.y + a.h + 2
+        y2 = b.y + b.h + 2
+        const arcY = Math.max(y1, y2) + lift
+        c1x = x1
+        c1y = arcY
+        c2x = x2
+        c2y = arcY
+      }
+    }
+
+    // Cubic Bezier midpoint at t = 0.5
+    const midX = 0.125 * x1 + 0.375 * c1x + 0.375 * c2x + 0.125 * x2
+    const midY = 0.125 * y1 + 0.375 * c1y + 0.375 * c2y + 0.125 * y2
+    const label = (rel.label || '').trim()
+    const labelHalfW = label ? Math.ceil(measureTextPx(label, 10.5, 500) / 2) + 12 : 10
+
+    minX = Math.min(minX, x1, x2, c1x, c2x, midX - labelHalfW)
+    maxX = Math.max(maxX, x1, x2, c1x, c2x, midX + labelHalfW)
+    minY = Math.min(minY, y1, y2, c1y, c2y, midY - 14)
+    maxY = Math.max(maxY, y1, y2, c1y, c2y, midY + 14)
+
+    drafts.push({
+      id: rel.id || `rel-${idx}`,
+      fromId: a.node.id,
+      toId: b.node.id,
+      x1,
+      y1,
+      c1x,
+      c1y,
+      c2x,
+      c2y,
+      x2,
+      y2,
+      midX,
+      midY,
+      label,
+    })
+  }
+
+  const shiftX = minX < 12 ? Math.ceil(12 - minX) : 0
+  const shiftY = minY < 12 ? Math.ceil(12 - minY) : 0
+  const width = Math.ceil(maxX + shiftX + 16)
+  const height = Math.ceil(maxY + shiftY + 16)
+
+  const positioned: PositionedRelation[] = drafts.map(d => ({
+    id: d.id,
+    fromId: d.fromId,
+    toId: d.toId,
+    path: `M ${d.x1 + shiftX} ${d.y1 + shiftY} C ${d.c1x + shiftX} ${d.c1y + shiftY}, ${d.c2x + shiftX} ${d.c2y + shiftY}, ${d.x2 + shiftX} ${d.y2 + shiftY}`,
+    midX: d.midX + shiftX,
+    midY: d.midY + shiftY,
+    label: d.label,
+  }))
+
+  return { positioned, shiftX, shiftY, width, height }
 }
 
 export function layoutMindmap(
   root: MindmapNode,
   collapsedIds: Set<string>,
   mode: MindmapLayoutMode = 'balanced',
+  relations: MindmapRelation[] = [],
 ): MindmapLayout {
   const heightMap = new Map<string, number>()
   const widthMap = new Map<string, number>()
-  const metricMap = new Map<string, { w: number; h: number; fontSize: number }>()
+  const metricMap = new Map<string, NodeMetrics>()
 
   const measure = (node: MindmapNode): { h: number; w: number } => {
     const m = nodeMetrics(node)
     metricMap.set(node.id, m)
     const isCollapsed = collapsedIds.has(node.id)
     if (isCollapsed || node.children.length === 0) {
-      const ownW = m.w + (node.children.length > 0 ? 20 : 0)
+      const ownW = m.w + (node.children.length > 0 ? 22 : 0)
       heightMap.set(node.id, m.h)
       widthMap.set(node.id, ownW)
       return { h: m.h, w: ownW }
@@ -261,7 +763,6 @@ export function layoutMindmap(
   const rightBranches: MindmapNode[] = []
   const leftBranches: MindmapNode[] = []
   if (useBalanced) {
-    // Balance left & right sides by actual measured subtree height to avoid tall lopsided whitespace.
     let rAcc = 0
     let lAcc = 0
     for (const child of root.children) {
@@ -278,50 +779,84 @@ export function layoutMindmap(
     rightBranches.push(...root.children)
   }
 
-  const stackHeight = (list: MindmapNode[]) =>
-    list.reduce((sum, n, i) => sum + (i > 0 ? BRANCH_GAP : 0) + heightMap.get(n.id)!, 0)
-  const maxSpan = (list: MindmapNode[]) => list.reduce((mx, n) => Math.max(mx, widthMap.get(n.id)!), 0)
+  const sideSpan = (list: MindmapNode[]) =>
+    list.length ? H_GAP + Math.max(...list.map(c => widthMap.get(c.id)!)) : 0
+  const sideHeight = (list: MindmapNode[]) =>
+    list.reduce((acc, c, i) => acc + heightMap.get(c.id)! + (i > 0 ? BRANCH_GAP : 0), 0)
 
-  const leftH = stackHeight(leftBranches)
-  const rightH = stackHeight(rightBranches)
+  const leftSpan = sideSpan(leftBranches)
+  const rightSpan = sideSpan(rightBranches)
+  const leftH = sideHeight(leftBranches)
+  const rightH = sideHeight(rightBranches)
   const totalH = Math.max(rootM.h, leftH, rightH)
-  const leftSpan = leftBranches.length > 0 ? maxSpan(leftBranches) + H_GAP : 0
-  const rightSpan = rightBranches.length > 0 ? maxSpan(rightBranches) + H_GAP : 0
 
   const rootX = PAD_X + leftSpan
   const rootY = PAD_Y + (totalH - rootM.h) / 2
 
   const nodes: PositionedNode[] = [
-    { node: root, side: 0, x: rootX, y: rootY, w: rootM.w, h: rootM.h, collapsed: false, hiddenCount: 0 },
+    {
+      node: root,
+      side: 0,
+      x: rootX,
+      y: rootY,
+      w: rootM.w,
+      h: rootM.h,
+      lines: rootM.lines,
+      lineHeight: rootM.lineHeight,
+      fontSize: rootM.fontSize,
+      fontWeight: rootM.fontWeight,
+      hasImage: rootM.hasImage,
+      hasDetail: rootM.hasDetail,
+      badgeW: rootM.badgeW,
+      collapsed: false,
+      hiddenCount: 0,
+    },
   ]
   const edges: PositionedEdge[] = []
 
   const placeSubtree = (node: MindmapNode, side: 1 | -1, anchorX: number, topY: number) => {
     const m = metricMap.get(node.id)!
     const subH = heightMap.get(node.id)!
-    const y = topY + (subH - m.h) / 2
-    const x = side === 1 ? anchorX : anchorX - m.w
-    const collapsed = collapsedIds.has(node.id)
-    const hiddenCount = collapsed ? countDescendants(node) : 0
-    nodes.push({ node, side, x, y, w: m.w, h: m.h, collapsed, hiddenCount })
+    const nodeY = topY + (subH - m.h) / 2
+    const nodeX = side === 1 ? anchorX : anchorX - m.w
+    const isCollapsed = collapsedIds.has(node.id)
+    const hiddenCount = isCollapsed ? countDescendants(node) : 0
 
-    if (collapsed || node.children.length === 0) return
+    nodes.push({
+      node,
+      side,
+      x: nodeX,
+      y: nodeY,
+      w: m.w,
+      h: m.h,
+      lines: m.lines,
+      lineHeight: m.lineHeight,
+      fontSize: m.fontSize,
+      fontWeight: m.fontWeight,
+      hasImage: m.hasImage,
+      hasDetail: m.hasDetail,
+      badgeW: m.badgeW,
+      collapsed: isCollapsed,
+      hiddenCount,
+    })
 
-    let childrenTotal = 0
-    for (let i = 0; i < node.children.length; i++) {
-      if (i > 0) childrenTotal += V_GAP
-      childrenTotal += heightMap.get(node.children[i].id)!
-    }
-    let childY = topY + (subH - childrenTotal) / 2
-    const parentOutX = side === 1 ? x + m.w : x
-    const parentOutY = node.depth >= 3 ? y + m.h - 2 : y + m.h / 2
-    const childAnchorX = side === 1 ? x + m.w + H_GAP : x - H_GAP
+    if (isCollapsed || node.children.length === 0) return
+
+    const gap = V_GAP
+    const childrenTotalH = node.children.reduce(
+      (acc, c, i) => acc + heightMap.get(c.id)! + (i > 0 ? gap : 0),
+      0,
+    )
+    let curY = topY + (subH - childrenTotalH) / 2
+    const parentOutX = side === 1 ? nodeX + m.w : nodeX
+    const parentOutY = node.depth >= 3 ? nodeY + m.h - 2 : nodeY + m.h / 2
+    const childAnchorX = side === 1 ? parentOutX + H_GAP : parentOutX - H_GAP
 
     for (const child of node.children) {
       const childSubH = heightMap.get(child.id)!
-      const childM = metricMap.get(child.id)!
-      const childTop = childY + (childSubH - childM.h) / 2
-      const childInY = child.depth >= 3 ? childTop + childM.h - 2 : childTop + childM.h / 2
+      const cm = metricMap.get(child.id)!
+      const childTopY = curY + (childSubH - cm.h) / 2
+      const childInY = child.depth >= 3 ? childTopY + cm.h - 2 : childTopY + cm.h / 2
       edges.push({
         id: `${node.id}-${child.id}`,
         fromX: parentOutX,
@@ -331,8 +866,8 @@ export function layoutMindmap(
         depth: child.depth,
         branchIndex: child.branchIndex,
       })
-      placeSubtree(child, side, childAnchorX, childY)
-      childY += childSubH + V_GAP
+      placeSubtree(child, side, childAnchorX, curY)
+      curY += childSubH + gap
     }
   }
 
@@ -363,11 +898,29 @@ export function layoutMindmap(
   placeSideGroup(rightBranches, 1, rightH)
   placeSideGroup(leftBranches, -1, leftH)
 
+  const baseWidth = Math.ceil(PAD_X * 2 + leftSpan + rootM.w + rightSpan)
+  const baseHeight = Math.ceil(totalH + PAD_Y * 2)
+  const relGeo = buildRelationGeometry(nodes, relations, baseWidth, baseHeight)
+
+  if (relGeo.shiftX > 0 || relGeo.shiftY > 0) {
+    for (const item of nodes) {
+      item.x += relGeo.shiftX
+      item.y += relGeo.shiftY
+    }
+    for (const edge of edges) {
+      edge.fromX += relGeo.shiftX
+      edge.toX += relGeo.shiftX
+      edge.fromY += relGeo.shiftY
+      edge.toY += relGeo.shiftY
+    }
+  }
+
   return {
     nodes,
     edges,
-    width: Math.ceil(PAD_X * 2 + leftSpan + rootM.w + rightSpan),
-    height: Math.ceil(totalH + PAD_Y * 2),
+    relations: relGeo.positioned,
+    width: relGeo.width,
+    height: relGeo.height,
   }
 }
 
@@ -387,22 +940,32 @@ function escapeXml(text: string): string {
     .replace(/'/g, '&#39;')
 }
 
+function multilineTextStartY(y: number, h: number, linesCount: number, lineHeight: number, fontSize: number): number {
+  const blockH = linesCount * lineHeight
+  const topOffset = (h - blockH) / 2
+  return y + topOffset + fontSize * 0.85
+}
+
 export function buildMindmapSvgString(
   root: MindmapNode,
   collapsedIds: Set<string>,
   dark: boolean,
   mode: MindmapLayoutMode = 'balanced',
+  relations: MindmapRelation[] = [],
 ): string {
-  const layout = layoutMindmap(root, collapsedIds, mode)
+  const layout = layoutMindmap(root, collapsedIds, mode, relations)
   const palettes = dark ? DARK_PALETTES : LIGHT_PALETTES
   const bg = dark ? '#1C1A17' : '#FBFAF6'
   const rootBg = dark ? '#EEEAE2' : '#171614'
   const rootFg = dark ? '#131210' : '#FBFAF6'
   const surfaceBg = dark ? '#24211D' : '#FFFFFF'
+  const relStroke = dark ? '#E4AC57' : '#B4691E'
+  const relPillBg = dark ? '#2D2418' : '#FDF6E9'
   const font = "Inter, 'PingFang SC', 'Microsoft YaHei', sans-serif"
 
   const parts: string[] = [
     `<svg xmlns="http://www.w3.org/2000/svg" width="${layout.width}" height="${layout.height}" viewBox="0 0 ${layout.width} ${layout.height}" style="background:${bg};font-family:${font}">`,
+    `<defs><marker id="mm-rel-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="${relStroke}"/></marker></defs>`,
   ]
 
   for (const e of layout.edges) {
@@ -413,32 +976,65 @@ export function buildMindmapSvgString(
     )
   }
 
+  for (const rel of layout.relations) {
+    parts.push(
+      `<path d="${rel.path}" fill="none" stroke="${relStroke}" stroke-opacity="0.72" stroke-width="1.5" stroke-dasharray="5 3.5" marker-end="url(#mm-rel-arrow)"/>`,
+    )
+    if (rel.label) {
+      const lw = Math.max(36, measureTextPx(rel.label, 10.5, 500) + 14)
+      parts.push(
+        `<rect x="${rel.midX - lw / 2}" y="${rel.midY - 10}" width="${lw}" height="20" rx="10" fill="${relPillBg}" stroke="${relStroke}" stroke-opacity="0.5" stroke-width="1"/>`,
+      )
+      parts.push(
+        `<text x="${rel.midX}" y="${rel.midY + 3.5}" text-anchor="middle" font-size="10.5" font-weight="500" fill="${relStroke}">${escapeXml(rel.label)}</text>`,
+      )
+    }
+  }
+
   for (const item of layout.nodes) {
-    const { node, side, x, y, w, h } = item
+    const { node, side, x, y, w, h, lines, lineHeight, fontSize, fontWeight, badgeW } = item
     const pal = palettes[Math.max(0, node.branchIndex) % palettes.length]
-    const label = escapeXml(node.label)
     const isLeft = side === -1
+    const firstY = multilineTextStartY(y, h, lines.length, lineHeight, fontSize)
+
+    const buildTspans = (tx: number) =>
+      lines
+        .map((line, i) => `<tspan x="${tx}" dy="${i === 0 ? 0 : lineHeight}">${escapeXml(line)}</tspan>`)
+        .join('')
+
     if (node.depth === 0) {
+      const tx = x + (w - badgeW) / 2
       parts.push(`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="12" fill="${rootBg}"/>`)
       parts.push(
-        `<text x="${x + w / 2}" y="${y + h / 2 + 5}" text-anchor="middle" font-size="15" font-weight="600" fill="${rootFg}">${label}</text>`,
+        `<text x="${tx}" y="${firstY}" text-anchor="middle" font-size="${fontSize}" font-weight="${fontWeight}" fill="${rootFg}">${buildTspans(tx)}</text>`,
       )
     } else if (node.depth === 1) {
-      parts.push(`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="9" fill="${pal.soft}" stroke="${pal.border}" stroke-width="1"/>`)
-      parts.push(`<rect x="${isLeft ? x + w - 3.5 : x}" y="${y + 6}" width="3.5" height="${h - 12}" rx="2" fill="${pal.accent}"/>`)
+      const tx = isLeft ? x + w - 14 : x + 14
       parts.push(
-        `<text x="${isLeft ? x + w - 14 : x + 14}" y="${y + h / 2 + 4.5}" text-anchor="${isLeft ? 'end' : 'start'}" font-size="13.5" font-weight="600" fill="${pal.text}">${label}</text>`,
+        `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="9" fill="${pal.soft}" stroke="${pal.border}" stroke-width="1"/>`,
+      )
+      parts.push(
+        `<rect x="${isLeft ? x + w - 3.5 : x}" y="${y + 6}" width="3.5" height="${h - 12}" rx="2" fill="${pal.accent}"/>`,
+      )
+      parts.push(
+        `<text x="${tx}" y="${firstY}" text-anchor="${isLeft ? 'end' : 'start'}" font-size="${fontSize}" font-weight="${fontWeight}" fill="${pal.text}">${buildTspans(tx)}</text>`,
       )
     } else if (node.depth === 2) {
-      parts.push(`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="7" fill="${surfaceBg}" stroke="${pal.border}" stroke-width="1"/>`)
+      const tx = isLeft ? x + w - 20 : x + 20
+      parts.push(
+        `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="7" fill="${surfaceBg}" stroke="${pal.border}" stroke-width="1"/>`,
+      )
       parts.push(`<circle cx="${isLeft ? x + w - 11 : x + 11}" cy="${y + h / 2}" r="2.6" fill="${pal.accent}"/>`)
       parts.push(
-        `<text x="${isLeft ? x + w - 20 : x + 20}" y="${y + h / 2 + 4.2}" text-anchor="${isLeft ? 'end' : 'start'}" font-size="12.5" font-weight="500" fill="${pal.leafText}">${label}</text>`,
+        `<text x="${tx}" y="${firstY}" text-anchor="${isLeft ? 'end' : 'start'}" font-size="${fontSize}" font-weight="${fontWeight}" fill="${pal.leafText}">${buildTspans(tx)}</text>`,
       )
     } else {
-      parts.push(`<line x1="${x}" y1="${y + h - 2}" x2="${x + w}" y2="${y + h - 2}" stroke="${pal.border}" stroke-width="1.2"/>`)
+      const tx = isLeft ? x + w - 6 : x + 6
       parts.push(
-        `<text x="${isLeft ? x + w - 6 : x + 6}" y="${y + h - 8}" text-anchor="${isLeft ? 'end' : 'start'}" font-size="12" font-weight="400" fill="${pal.leafText}">${label}</text>`,
+        `<line x1="${x}" y1="${y + h - 2}" x2="${x + w}" y2="${y + h - 2}" stroke="${pal.border}" stroke-width="1.25"/>`,
+      )
+      parts.push(
+        `<text x="${tx}" y="${firstY}" text-anchor="${isLeft ? 'end' : 'start'}" font-size="${fontSize}" font-weight="${fontWeight}" fill="${pal.leafText}">${buildTspans(tx)}</text>`,
       )
     }
   }
@@ -451,14 +1047,41 @@ export const MindmapCanvas = forwardRef<
   MindmapCanvasHandle,
   {
     root: MindmapNode
+    relations?: MindmapRelation[]
     dark: boolean
     mode?: MindmapLayoutMode
     expanded?: boolean
     collapsedIds: Set<string>
     onToggleCollapse: (id: string) => void
+    resolveImageSrc?: (src: string) => string
+    onOpenMaterial?: (materialId: number) => void
   }
->(function MindmapCanvas({ root, dark, mode = 'balanced', expanded = false, collapsedIds, onToggleCollapse }, ref) {
-  const layout = useMemo(() => layoutMindmap(root, collapsedIds, mode), [root, collapsedIds, mode])
+>(function MindmapCanvas(
+  {
+    root,
+    relations = [],
+    dark,
+    mode = 'balanced',
+    expanded = false,
+    collapsedIds,
+    onToggleCollapse,
+    resolveImageSrc,
+    onOpenMaterial,
+  },
+  ref,
+) {
+  const markerUid = useId().replace(/[^a-zA-Z0-9_-]/g, '')
+  const [showRelations, setShowRelations] = useState(true)
+  const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null)
+  const [hoveredRelId, setHoveredRelId] = useState<string | null>(null)
+  const [selectedNode, setSelectedNode] = useState<MindmapNode | null>(null)
+  const [lightboxOpen, setLightboxOpen] = useState(false)
+
+  const activeRelations = showRelations ? relations : []
+  const layout = useMemo(
+    () => layoutMindmap(root, collapsedIds, mode, activeRelations),
+    [root, collapsedIds, mode, activeRelations],
+  )
   const viewportRef = useRef<HTMLDivElement | null>(null)
   const transformRef = useRef({ x: 0, y: 0, scale: 1 })
   const [transform, setTransform] = useState({ x: 0, y: 0, scale: 1 })
@@ -466,6 +1089,11 @@ export const MindmapCanvas = forwardRef<
   const dragRef = useRef<{ pointerId: number; lastX: number; lastY: number; moved: boolean } | null>(null)
   const suppressNodeClick = useRef(false)
   const lastSizeRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 })
+
+  useEffect(() => {
+    setSelectedNode(null)
+    setLightboxOpen(false)
+  }, [root])
 
   const applyTransform = useCallback((next: { x: number; y: number; scale: number }) => {
     const cur = transformRef.current
@@ -510,8 +1138,9 @@ export const MindmapCanvas = forwardRef<
     () => ({
       zoomBy: (factor: number) => {
         const el = viewportRef.current
-        if (!el) return
-        zoomAt(transformRef.current.scale * factor, el.clientWidth / 2, el.clientHeight / 2)
+        const cx = (el?.clientWidth || 720) / 2
+        const cy = (el?.clientHeight || 440) / 2
+        zoomAt(transformRef.current.scale * factor, cx, cy)
       },
       fitView,
     }),
@@ -552,13 +1181,12 @@ export const MindmapCanvas = forwardRef<
     return () => el.removeEventListener('wheel', onWheel)
   }, [zoomAt])
 
-  // Prevent browser middle-click auto-scroll circle inside the mindmap viewport.
   const onMouseDown = (e: MouseEvent<HTMLDivElement>) => {
     if (e.button === 1) e.preventDefault()
   }
 
   const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
-    // Support middle-button pan anywhere (even over nodes) OR left-button drag anywhere.
+    if ((e.target as HTMLElement | null)?.closest('[data-mm-interactive="true"]')) return
     if (e.button !== 0 && e.button !== 1) return
     if (e.button === 1) e.preventDefault()
     e.currentTarget.setPointerCapture(e.pointerId)
@@ -600,6 +1228,25 @@ export const MindmapCanvas = forwardRef<
   const rootBg = dark ? '#EEEAE2' : '#171614'
   const rootFg = dark ? '#131210' : '#FBFAF6'
   const surfaceBg = dark ? '#24211D' : '#FFFFFF'
+  const relStroke = dark ? '#E4AC57' : '#B4691E'
+  const relPillBg = dark ? '#2D2418' : '#FDF6E9'
+  const badgeBg = dark ? '#3B2D19' : '#FBF1DF'
+  const badgeStroke = dark ? '#8C6830' : '#D9B67C'
+  const badgeFg = dark ? '#F0C77B' : '#8A540C'
+
+  const resolvedSelectedImg = useMemo(() => {
+    if (!selectedNode?.imageUrl || !isSafeMindmapImageUrl(selectedNode.imageUrl)) return ''
+    return resolveImageSrc ? resolveImageSrc(selectedNode.imageUrl) : selectedNode.imageUrl
+  }, [selectedNode, resolveImageSrc])
+
+  const selectedMaterialId = useMemo(() => {
+    if (!selectedNode) return null
+    if (selectedNode.materialId && selectedNode.materialId > 0) return selectedNode.materialId
+    if (selectedNode.imageUrl) return extractMaterialIdFromImageUrl(selectedNode.imageUrl)
+    return null
+  }, [selectedNode])
+
+  const hasAnyFocus = Boolean(hoveredNodeId || hoveredRelId)
 
   return (
     <div
@@ -618,6 +1265,19 @@ export const MindmapCanvas = forwardRef<
         role="img"
         aria-label={`思维导图：${root.label}`}
       >
+        <defs>
+          <marker
+            id={`mm-arrow-${markerUid}`}
+            viewBox="0 0 10 10"
+            refX="8"
+            refY="5"
+            markerWidth="6"
+            markerHeight="6"
+            orient="auto-start-reverse"
+          >
+            <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill={relStroke} />
+          </marker>
+        </defs>
         <g transform={`translate(${transform.x}, ${transform.y}) scale(${transform.scale})`}>
           <g>
             {layout.edges.map(edge => {
@@ -636,37 +1296,117 @@ export const MindmapCanvas = forwardRef<
               )
             })}
           </g>
+
+          {layout.relations.length > 0 && (
+            <g className={s.relationsLayer}>
+              {layout.relations.map(rel => {
+                const emphasized =
+                  hoveredRelId === rel.id
+                  || (hoveredNodeId !== null && (rel.fromId === hoveredNodeId || rel.toId === hoveredNodeId))
+                const opacity = !hasAnyFocus ? 0.72 : emphasized ? 1 : 0.22
+                const lw = rel.label ? Math.max(36, measureTextPx(rel.label, 10.5, 500) + 14) : 0
+                return (
+                  <g
+                    key={rel.id}
+                    className={s.relationGroup}
+                    onMouseEnter={() => setHoveredRelId(rel.id)}
+                    onMouseLeave={() => setHoveredRelId(prev => (prev === rel.id ? null : prev))}
+                  >
+                    <path
+                      d={rel.path}
+                      fill="none"
+                      stroke={relStroke}
+                      strokeOpacity={opacity}
+                      strokeWidth={emphasized ? 2 : 1.45}
+                      strokeDasharray="5 3.5"
+                      markerEnd={`url(#mm-arrow-${markerUid})`}
+                    />
+                    {rel.label && (
+                      <g opacity={opacity}>
+                        <rect
+                          x={rel.midX - lw / 2}
+                          y={rel.midY - 10}
+                          width={lw}
+                          height={20}
+                          rx={10}
+                          fill={relPillBg}
+                          stroke={relStroke}
+                          strokeOpacity={0.55}
+                          strokeWidth={1}
+                        />
+                        <text
+                          x={rel.midX}
+                          y={rel.midY + 3.5}
+                          textAnchor="middle"
+                          fontSize={10.5}
+                          fontWeight={500}
+                          fill={relStroke}
+                        >
+                          {rel.label}
+                        </text>
+                      </g>
+                    )}
+                  </g>
+                )
+              })}
+            </g>
+          )}
+
           <g>
             {layout.nodes.map(item => {
-              const { node, side, x, y, w, h, collapsed, hiddenCount } = item
+              const {
+                node, side, x, y, w, h, lines, lineHeight, fontSize, fontWeight,
+                hasImage, hasDetail, badgeW, collapsed, hiddenCount,
+              } = item
               const pal = palettes[Math.max(0, node.branchIndex) % palettes.length]
               const hasChildren = node.children.length > 0 && node.depth > 0
+              const hasInspector = hasImage || hasDetail
               const isLeft = side === -1
               const toggleX = isLeft ? x - 9 : x + w + 9
               const toggleY = node.depth >= 3 ? y + h - 2 : y + h / 2
+              const firstY = multilineTextStartY(y, h, lines.length, lineHeight, fontSize)
+              const badgeBoxW = hasImage ? 22 : 18
+              const badgeX = isLeft ? x + 5 : x + w - badgeBoxW - 5
+              const badgeY = y + (h - 16) / 2
+              const isSelected = selectedNode?.id === node.id
+
+              const renderLines = (tx: number) =>
+                lines.map((line, idx) => (
+                  <tspan key={idx} x={tx} dy={idx === 0 ? 0 : lineHeight}>
+                    {line}
+                  </tspan>
+                ))
+
               return (
                 <g
                   key={node.id}
                   className={s.nodeGroup}
-                  data-collapsible={hasChildren || undefined}
+                  data-collapsible={hasChildren || hasInspector || undefined}
+                  data-selected={isSelected || undefined}
+                  onMouseEnter={() => setHoveredNodeId(node.id)}
+                  onMouseLeave={() => setHoveredNodeId(prev => (prev === node.id ? null : prev))}
                   onClick={() => {
                     if (suppressNodeClick.current) return
-                    if (hasChildren) onToggleCollapse(node.id)
+                    if (hasChildren) {
+                      onToggleCollapse(node.id)
+                    } else if (hasInspector) {
+                      setSelectedNode(prev => (prev?.id === node.id ? null : node))
+                    }
                   }}
                 >
                   {node.depth === 0 ? (
                     <>
                       <rect className={s.nodeBox} x={x} y={y} width={w} height={h} rx={12} fill={rootBg} />
                       <text
-                        x={x + w / 2}
-                        y={y + h / 2 + 5}
+                        x={x + (w - badgeW) / 2}
+                        y={firstY}
                         textAnchor="middle"
-                        fontSize={15}
-                        fontWeight={600}
+                        fontSize={fontSize}
+                        fontWeight={fontWeight}
                         fill={rootFg}
                         style={{ fontFamily: 'var(--mx-font-serif)' }}
                       >
-                        {node.label}
+                        {renderLines(x + (w - badgeW) / 2)}
                       </text>
                     </>
                   ) : node.depth === 1 ? (
@@ -679,8 +1419,8 @@ export const MindmapCanvas = forwardRef<
                         height={h}
                         rx={9}
                         fill={pal.soft}
-                        stroke={pal.border}
-                        strokeWidth={1}
+                        stroke={isSelected ? pal.accent : pal.border}
+                        strokeWidth={isSelected ? 1.6 : 1}
                       />
                       <rect
                         x={isLeft ? x + w - 3.5 : x}
@@ -692,13 +1432,13 @@ export const MindmapCanvas = forwardRef<
                       />
                       <text
                         x={isLeft ? x + w - 14 : x + 14}
-                        y={y + h / 2 + 4.5}
+                        y={firstY}
                         textAnchor={isLeft ? 'end' : 'start'}
-                        fontSize={13.5}
-                        fontWeight={600}
+                        fontSize={fontSize}
+                        fontWeight={fontWeight}
                         fill={pal.text}
                       >
-                        {node.label}
+                        {renderLines(isLeft ? x + w - 14 : x + 14)}
                       </text>
                     </>
                   ) : node.depth === 2 ? (
@@ -711,19 +1451,19 @@ export const MindmapCanvas = forwardRef<
                         height={h}
                         rx={7}
                         fill={surfaceBg}
-                        stroke={pal.border}
-                        strokeWidth={1}
+                        stroke={isSelected ? pal.accent : pal.border}
+                        strokeWidth={isSelected ? 1.6 : 1}
                       />
                       <circle cx={isLeft ? x + w - 11 : x + 11} cy={y + h / 2} r={2.6} fill={pal.accent} />
                       <text
                         x={isLeft ? x + w - 20 : x + 20}
-                        y={y + h / 2 + 4.2}
+                        y={firstY}
                         textAnchor={isLeft ? 'end' : 'start'}
-                        fontSize={12.5}
-                        fontWeight={500}
+                        fontSize={fontSize}
+                        fontWeight={fontWeight}
                         fill={pal.leafText}
                       >
-                        {node.label}
+                        {renderLines(isLeft ? x + w - 20 : x + 20)}
                       </text>
                     </>
                   ) : (
@@ -733,20 +1473,55 @@ export const MindmapCanvas = forwardRef<
                         y1={y + h - 2}
                         x2={x + w}
                         y2={y + h - 2}
-                        stroke={pal.border}
-                        strokeWidth={1.25}
+                        stroke={isSelected ? pal.accent : pal.border}
+                        strokeWidth={isSelected ? 1.8 : 1.25}
                       />
                       <text
                         x={isLeft ? x + w - 6 : x + 6}
-                        y={y + h - 8}
+                        y={firstY}
                         textAnchor={isLeft ? 'end' : 'start'}
-                        fontSize={12}
-                        fontWeight={400}
+                        fontSize={fontSize}
+                        fontWeight={fontWeight}
                         fill={pal.leafText}
                       >
-                        {node.label}
+                        {renderLines(isLeft ? x + w - 6 : x + 6)}
                       </text>
                     </>
+                  )}
+
+                  {hasInspector && (
+                    <g
+                      className={s.metaBadge}
+                      role="button"
+                      tabIndex={0}
+                      aria-label={hasImage ? `查看配图：${node.label}` : `查看节点说明：${node.label}`}
+                      onClick={ev => {
+                        ev.stopPropagation()
+                        if (suppressNodeClick.current) return
+                        setSelectedNode(prev => (prev?.id === node.id ? null : node))
+                      }}
+                    >
+                      <rect
+                        x={badgeX}
+                        y={badgeY}
+                        width={badgeBoxW}
+                        height={16}
+                        rx={5}
+                        fill={badgeBg}
+                        stroke={badgeStroke}
+                        strokeWidth={0.9}
+                      />
+                      <text
+                        x={badgeX + badgeBoxW / 2}
+                        y={badgeY + 11.5}
+                        textAnchor="middle"
+                        fontSize={9.5}
+                        fontWeight={600}
+                        fill={badgeFg}
+                      >
+                        {hasImage ? '图' : '注'}
+                      </text>
+                    </g>
                   )}
 
                   {hasChildren && (
@@ -776,6 +1551,92 @@ export const MindmapCanvas = forwardRef<
           </g>
         </g>
       </svg>
+
+      {relations.length > 0 && (
+        <button
+          type="button"
+          data-mm-interactive="true"
+          className={s.relToggle}
+          data-active={showRelations || undefined}
+          onClick={() => setShowRelations(v => !v)}
+          title={showRelations ? '隐藏跨分支关联线' : '显示跨分支关联线'}
+        >
+          <GitCompareArrows size={12} aria-hidden />
+          <span>关联线 ({relations.length})</span>
+        </button>
+      )}
+
+      {selectedNode && (
+        <div
+          className={s.inspectorCard}
+          data-mm-interactive="true"
+          role="dialog"
+          aria-label={`节点详情：${selectedNode.label}`}
+        >
+          <div className={s.inspectorHead}>
+            <span className={s.inspectorTitle}>
+              {resolvedSelectedImg && <ImageIcon size={13} aria-hidden />}
+              <span>{selectedNode.label}</span>
+            </span>
+            <button
+              type="button"
+              className={s.inspectorClose}
+              aria-label="关闭节点详情"
+              onClick={() => setSelectedNode(null)}
+            >
+              <X size={13} />
+            </button>
+          </div>
+          {resolvedSelectedImg && (
+            <div className={s.inspectorImageWrap}>
+              <img
+                src={resolvedSelectedImg}
+                alt={selectedNode.imageLabel || selectedNode.label}
+                className={s.inspectorImage}
+                onClick={() => setLightboxOpen(true)}
+              />
+              <button
+                type="button"
+                className={s.inspectorZoomBtn}
+                onClick={() => setLightboxOpen(true)}
+                aria-label="放大查看原图"
+                title="放大查看原图"
+              >
+                <Maximize2 size={12} />
+              </button>
+            </div>
+          )}
+          {selectedNode.imageLabel && (
+            <div className={s.inspectorCaption}>{selectedNode.imageLabel}</div>
+          )}
+          {selectedNode.detail && (
+            <p className={s.inspectorDetail}>{selectedNode.detail}</p>
+          )}
+          {selectedMaterialId && onOpenMaterial && (
+            <button
+              type="button"
+              className={s.inspectorLink}
+              onClick={() => onOpenMaterial(selectedMaterialId)}
+            >
+              <ExternalLink size={12} aria-hidden />
+              <span>打开关联资料</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {resolvedSelectedImg && (
+        <ImageLightbox
+          open={lightboxOpen}
+          src={resolvedSelectedImg}
+          alt={selectedNode?.imageLabel || selectedNode?.label}
+          caption={selectedNode?.detail || selectedNode?.imageLabel}
+          materialId={selectedMaterialId}
+          onOpenMaterial={onOpenMaterial}
+          onClose={() => setLightboxOpen(false)}
+        />
+      )}
+
       <span className={s.hint}>滚轮缩放 · 拖拽/中键平移 · {Math.round(transform.scale * 100)}%</span>
     </div>
   )

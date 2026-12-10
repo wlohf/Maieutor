@@ -16,7 +16,7 @@ class ClaudeProvider(AIProvider):
     def __init__(
         self,
         api_key: str,
-        model: str = "claude-3-opus-20240229",
+        model: str = "claude-sonnet-5-5",
         base_url: Optional[str] = None,
         max_context_tokens: Optional[int] = None,
         max_output_tokens: Optional[int] = None,
@@ -57,8 +57,9 @@ class ClaudeProvider(AIProvider):
         await super().aclose()
 
     def _supports_image_input(self) -> bool:
-        model_name = (self.model or "").lower()
-        return "claude" in model_name or "vision" in model_name
+        from app.ai.model_profile import model_supports_images
+
+        return model_supports_images(self.model)
 
     def _convert_messages(self, messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """Convert OpenAI-format image_url blocks to Claude's image format.
@@ -80,8 +81,18 @@ class ClaudeProvider(AIProvider):
                     for part in content
                     if isinstance(part, dict) and part.get("type") == "text"
                 ]
+                dropped_images = sum(
+                    1 for part in content
+                    if isinstance(part, dict) and part.get("type") in ("image_url", "input_image", "image")
+                )
                 text = "".join(text_parts).strip()
-                if not text:
+                if dropped_images:
+                    notice = (
+                        f"[图片未传入（共 {dropped_images} 张）：当前模型不支持图像输入，"
+                        "严禁猜测或编造图片内容；请如实说明无法看图]"
+                    )
+                    text = f"{text}\n\n{notice}" if text else notice
+                elif not text:
                     text = "[图片已省略：当前模型不支持图像输入]"
                 converted.append({"role": msg.get("role"), "content": text})
                 continue

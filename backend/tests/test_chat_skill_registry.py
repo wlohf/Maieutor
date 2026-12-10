@@ -11,8 +11,9 @@ from app.routers.chat import ChatRequest
 def test_skill_registry_has_explicit_roadmap_review_plan():
     assert set(BUILTIN_CHAT_SKILLS) >= {
         "roadmap", "review", "plan",
-        "mindmap", "diagram", "deepread", "feynman", "socratic", "compare", "quiz",
+        "diagram", "deepread", "feynman", "socratic", "compare", "quiz",
     }
+    assert "mindmap" not in BUILTIN_CHAT_SKILLS
     for skill_id, skill in BUILTIN_CHAT_SKILLS.items():
         assert skill["command"] == f"/{skill_id}"
         assert skill["name"].strip()
