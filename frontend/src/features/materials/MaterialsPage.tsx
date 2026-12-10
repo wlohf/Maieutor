@@ -37,6 +37,7 @@ import { renameNoteFolder } from '../../services/noteApi'
 import { syncEngine } from '../../sync/SyncEngine'
 import { NoteTreeSection } from './NoteTreeSection'
 import { EmbeddedNoteEditor } from './EmbeddedNoteEditor'
+import { NoteTreeDialogs } from './NoteTreeDialogs'
 import { MATERIAL_LIMIT, useContentSearch, useMaterialsLibrary, type UploadJob } from './useMaterials'
 import { useMaterialUploadStore } from './materialUploadStore'
 import { MaterialReader } from './MaterialReader'
@@ -111,6 +112,12 @@ export function MaterialsPage() {
   const [newNoteFolderName, setNewNoteFolderName] = useState('')
   const [renamingNoteFolder, setRenamingNoteFolder] = useState<string | null>(null)
   const [renameNoteFolderName, setRenameNoteFolderName] = useState('')
+  const [movingNoteFolder, setMovingNoteFolder] = useState<string | null>(null)
+  const [deletingNoteFolder, setDeletingNoteFolder] = useState<MaterialTreeNode<OfflineNoteItem> | null>(null)
+  const [renamingNote, setRenamingNote] = useState<OfflineNoteItem | null>(null)
+  const [renameNoteTitle, setRenameNoteTitle] = useState('')
+  const [movingNote, setMovingNote] = useState<OfflineNoteItem | null>(null)
+  const [deletingNote, setDeletingNote] = useState<OfflineNoteItem | null>(null)
 
   const saveCustomNoteFolders = (next: string[]) => {
     const unique = Array.from(new Set(next.map(normalizeFolderPath).filter(Boolean)))
@@ -280,7 +287,18 @@ export function MaterialsPage() {
   const handleDeleteNote = async (note: OfflineNoteItem) => {
     await offlineNotes.deleteNote(note._localId)
     if (selectedNoteId === note._localId) setSelectedNoteId(null)
+    void syncEngine.syncAll()
     toast.success('已删除笔记')
+  }
+
+  const submitRenameNote = async () => {
+    if (!renamingNote) return
+    const nextTitle = renameNoteTitle.trim()
+    if (!nextTitle) return
+    await offlineNotes.updateNote(renamingNote._localId, { title: nextTitle })
+    void syncEngine.syncAll()
+    setRenamingNote(null)
+    toast.success('已重命名笔记')
   }
 
   const createNoteFolder = () => {
@@ -293,7 +311,7 @@ export function MaterialsPage() {
     setNewNoteFolderParent('')
     setNewNoteFolderName('')
     setNewNoteFolderOpen(false)
-    toast.success(`已新建笔记文件夹「${fullPath}」`)
+    toast.success(`已新建文件夹「${fullPath}」`)
   }
 
   const submitRenameNoteFolder = async () => {
@@ -324,6 +342,52 @@ export function MaterialsPage() {
     expandNoteFolderAncestors(nextPath)
     setRenamingNoteFolder(null)
     toast.success(`已重命名为「${nextPath}」`)
+  }
+
+  const submitMoveNoteFolder = async (targetParent: string) => {
+    if (!movingNoteFolder) return
+    const leaf = movingNoteFolder.split(FOLDER_SEP).filter(Boolean).pop() ?? movingNoteFolder
+    const cleanParent = normalizeFolderPath(targetParent)
+    const nextPath = normalizeFolderPath(cleanParent ? `${cleanParent}${FOLDER_SEP}${leaf}` : leaf)
+    if (!nextPath || nextPath === movingNoteFolder) {
+      setMovingNoteFolder(null)
+      return
+    }
+    const prefix = `${movingNoteFolder}${FOLDER_SEP}`
+    const affected = offlineNotes.notes.filter(
+      n => n.folder_path === movingNoteFolder || (n.folder_path ?? '').startsWith(prefix),
+    )
+    for (const n of affected) {
+      const cur = n.folder_path ?? ''
+      const updatedPath = cur === movingNoteFolder ? nextPath : `${nextPath}${FOLDER_SEP}${cur.slice(prefix.length)}`
+      await offlineNotes.updateNote(n._localId, { folder_path: updatedPath })
+    }
+    void renameNoteFolder(movingNoteFolder, nextPath)
+    saveCustomNoteFolders(
+      customNoteFolders.map(fp =>
+        fp === movingNoteFolder ? nextPath : fp.startsWith(prefix) ? `${nextPath}${FOLDER_SEP}${fp.slice(prefix.length)}` : fp,
+      ),
+    )
+    expandNoteFolderAncestors(nextPath)
+    setMovingNoteFolder(null)
+    toast.success(cleanParent ? `已移入「${cleanParent}」` : '已移至笔记根目录')
+  }
+
+  const handleDeleteNoteFolder = async (node: MaterialTreeNode<OfflineNoteItem>) => {
+    const targetPath = node.path
+    const prefix = `${targetPath}${FOLDER_SEP}`
+    const affected = offlineNotes.notes.filter(
+      n => n.folder_path === targetPath || (n.folder_path ?? '').startsWith(prefix),
+    )
+    for (const n of affected) {
+      await offlineNotes.deleteNote(n._localId)
+      if (selectedNoteId === n._localId) setSelectedNoteId(null)
+    }
+    saveCustomNoteFolders(
+      customNoteFolders.filter(fp => fp !== targetPath && !fp.startsWith(prefix)),
+    )
+    void syncEngine.syncAll()
+    toast.success(`已删除文件夹「${node.name}」`)
   }
   const search = useContentSearch(query, mode === 'content')
   const toggleBulkSelected = (id: number, checked: boolean) => {
@@ -765,12 +829,6 @@ export function MaterialsPage() {
                   {libraryScope === 'all' && (
                     <div className={s.libraryGroupHead}>
                       <span className={s.libraryGroupTitle}>学习资料</span>
-                      <span
-                        className={s.libraryRoleHint}
-                        title="AI 学习路线、知识框架导图与测验出题严格基于学习资料生成"
-                      >
-                        权威基准
-                      </span>
                     </div>
                   )}
                   {lib.list.isLoading ? (
@@ -1059,13 +1117,6 @@ export function MaterialsPage() {
                 <section className={s.notesTreeGroup} aria-label="我的笔记">
                   <div className={s.libraryGroupHead}>
                     <span className={s.libraryGroupTitle}>我的笔记</span>
-                    <span
-                      className={s.libraryRoleHint}
-                      data-role="note"
-                      title="个人输出记录；不作为学习路线真值，教练对话与夜间复盘会结合权威资料帮你查漏"
-                    >
-                      个人输出
-                    </span>
                     <span className={s.libraryGroupActions}>
                       <IconButton
                         label="新建个人笔记"
@@ -1110,8 +1161,15 @@ export function MaterialsPage() {
                         setRenamingNoteFolder(folderPath)
                         setRenameNoteFolderName(leaf)
                       }}
+                      onMoveFolder={folderPath => setMovingNoteFolder(folderPath)}
+                      onDeleteFolder={node => setDeletingNoteFolder(node)}
                       onMoveNoteToFolder={(n, fp) => void handleMoveNoteToFolder(n, fp)}
-                      onDeleteNote={n => void handleDeleteNote(n)}
+                      onRenameNote={n => {
+                        setRenamingNote(n)
+                        setRenameNoteTitle(n.title || '')
+                      }}
+                      onRequestMoveNote={n => setMovingNote(n)}
+                      onDeleteNote={n => setDeletingNote(n)}
                     />
                   )}
                 </section>
@@ -1168,12 +1226,10 @@ export function MaterialsPage() {
         <EmbeddedNoteEditor
           key={selectedNote._localId}
           note={selectedNote}
-          allFolders={noteTreeMeta.allFolders}
           onSave={async (localId, data) => {
             await offlineNotes.updateNote(localId, data)
             void syncEngine.syncAll()
           }}
-          onDelete={handleDeleteNote}
         />
       ) : selected ? (
         <MaterialReader
@@ -1563,69 +1619,42 @@ export function MaterialsPage() {
         onClose={() => setProjectLinkingFolder(null)}
       />
 
-      <Dialog
-        open={newNoteFolderOpen}
-        onOpenChange={open => {
-          setNewNoteFolderOpen(open)
-          if (!open) {
-            setNewNoteFolderParent('')
-            setNewNoteFolderName('')
-          }
+      <NoteTreeDialogs
+        allFolders={noteTreeMeta.allFolders}
+        newFolderOpen={newNoteFolderOpen}
+        newFolderParent={newNoteFolderParent}
+        newFolderName={newNoteFolderName}
+        onNewFolderNameChange={setNewNoteFolderName}
+        onCloseNewFolder={() => {
+          setNewNoteFolderOpen(false)
+          setNewNoteFolderParent('')
+          setNewNoteFolderName('')
         }}
-        title={newNoteFolderParent ? `在「${newNoteFolderParent}」下新建笔记文件夹` : '新建笔记文件夹'}
-        width={28}
-        footer={
-          <>
-            <Button variant="ghost" onClick={() => setNewNoteFolderOpen(false)}>
-              取消
-            </Button>
-            <Button variant="primary" disabled={!normalizeFolderPath(newNoteFolderName)} onClick={createNoteFolder}>
-              创建文件夹
-            </Button>
-          </>
-        }
-      >
-        <Input
-          autoFocus
-          placeholder="例如：Agent工程 / 第3章复盘"
-          aria-label="笔记文件夹名称"
-          value={newNoteFolderName}
-          onChange={e => setNewNoteFolderName(e.target.value)}
-          onKeyDown={e => {
-            if (e.key === 'Enter') createNoteFolder()
-          }}
-        />
-      </Dialog>
-
-      <Dialog
-        open={Boolean(renamingNoteFolder)}
-        onOpenChange={open => {
-          if (!open) setRenamingNoteFolder(null)
-        }}
-        title="重命名笔记文件夹"
-        width={28}
-        footer={
-          <>
-            <Button variant="ghost" onClick={() => setRenamingNoteFolder(null)}>
-              取消
-            </Button>
-            <Button variant="primary" disabled={!normalizeFolderPath(renameNoteFolderName)} onClick={() => void submitRenameNoteFolder()}>
-              保存名称
-            </Button>
-          </>
-        }
-      >
-        <Input
-          autoFocus
-          placeholder="输入新文件夹名"
-          aria-label="新笔记文件夹名称"
-          value={renameNoteFolderName}
-          onChange={e => setRenameNoteFolderName(e.target.value)}
-          onKeyDown={e => {
-            if (e.key === 'Enter') void submitRenameNoteFolder()
-          }}
-        />
-      </Dialog>
+        onSubmitNewFolder={createNoteFolder}
+        renamingNote={renamingNote}
+        renameNoteTitle={renameNoteTitle}
+        onRenameNoteTitleChange={setRenameNoteTitle}
+        onCloseRenameNote={() => setRenamingNote(null)}
+        onSubmitRenameNote={submitRenameNote}
+        movingNote={movingNote}
+        onCloseMoveNote={() => setMovingNote(null)}
+        onMoveNoteToFolder={handleMoveNoteToFolder}
+        onAddCustomFolder={fp => saveCustomNoteFolders([...customNoteFolders, fp])}
+        deletingNote={deletingNote}
+        onCloseDeleteNote={() => setDeletingNote(null)}
+        onConfirmDeleteNote={handleDeleteNote}
+        renamingFolder={renamingNoteFolder}
+        renameFolderName={renameNoteFolderName}
+        onRenameFolderNameChange={setRenameNoteFolderName}
+        onCloseRenameFolder={() => setRenamingNoteFolder(null)}
+        onSubmitRenameFolder={submitRenameNoteFolder}
+        movingFolder={movingNoteFolder}
+        onCloseMoveFolder={() => setMovingNoteFolder(null)}
+        onSubmitMoveFolder={submitMoveNoteFolder}
+        deletingFolder={deletingNoteFolder}
+        onCloseDeleteFolder={() => setDeletingNoteFolder(null)}
+        onConfirmDeleteFolder={handleDeleteNoteFolder}
+      />
 
       <Dialog
         open={urlDialogOpen}

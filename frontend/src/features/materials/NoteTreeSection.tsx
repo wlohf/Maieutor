@@ -1,8 +1,6 @@
 import { useState, type DragEvent } from 'react'
 import {
   ChevronRight,
-  FileText,
-  Folder,
   FolderInput,
   FolderPlus,
   MoreHorizontal,
@@ -11,7 +9,7 @@ import {
   Trash2,
 } from 'lucide-react'
 import type { OfflineNoteItem } from '../../hooks/useOfflineNotes'
-import { IconButton, Menu } from '../../ui'
+import { Menu } from '../../ui'
 import { buildNoteTree, type MaterialTreeNode } from './folderDrop'
 import s from './materials.module.css'
 
@@ -24,9 +22,12 @@ export interface NoteTreeSectionProps {
   onSelectNote: (note: OfflineNoteItem) => void
   onCreateNoteInFolder: (folderPath: string) => void
   onCreateSubfolder: (parentPath: string) => void
-  onRenameFolder?: (folderPath: string) => void
+  onRenameFolder: (folderPath: string) => void
+  onMoveFolder: (folderPath: string) => void
+  onDeleteFolder: (node: MaterialTreeNode<OfflineNoteItem>) => void
   onMoveNoteToFolder: (note: OfflineNoteItem, targetFolderPath: string) => void
-  onRequestMoveNote?: (note: OfflineNoteItem) => void
+  onRenameNote: (note: OfflineNoteItem) => void
+  onRequestMoveNote: (note: OfflineNoteItem) => void
   onDeleteNote: (note: OfflineNoteItem) => void
   ariaLabel?: string
 }
@@ -41,7 +42,10 @@ export function NoteTreeSection({
   onCreateNoteInFolder,
   onCreateSubfolder,
   onRenameFolder,
+  onMoveFolder,
+  onDeleteFolder,
   onMoveNoteToFolder,
+  onRenameNote,
   onRequestMoveNote,
   onDeleteNote,
   ariaLabel = '个人笔记目录树',
@@ -80,7 +84,7 @@ export function NoteTreeSection({
             handleDropToFolder('')
           }}
         >
-          拖到这里移出文件夹（放到笔记根目录）
+          拖到这里移出文件夹（放到根目录）
         </div>
       )}
 
@@ -98,6 +102,9 @@ export function NoteTreeSection({
             onCreateNoteInFolder={onCreateNoteInFolder}
             onCreateSubfolder={onCreateSubfolder}
             onRenameFolder={onRenameFolder}
+            onMoveFolder={onMoveFolder}
+            onDeleteFolder={onDeleteFolder}
+            onRenameNote={onRenameNote}
             onRequestMoveNote={onRequestMoveNote}
             onDeleteNote={onDeleteNote}
             onDragStartNote={(noteId, e) => {
@@ -126,7 +133,8 @@ export function NoteTreeSection({
             current={selectedLocalId === note._localId}
             dragging={draggingNoteId === note._localId}
             onOpen={() => onSelectNote(note)}
-            onMove={onRequestMoveNote ? () => onRequestMoveNote(note) : undefined}
+            onRename={() => onRenameNote(note)}
+            onMove={() => onRequestMoveNote(note)}
             onDelete={() => onDeleteNote(note)}
             onDragStart={e => {
               setDraggingNoteId(note._localId)
@@ -155,6 +163,9 @@ function NoteTreeBranch({
   onCreateNoteInFolder,
   onCreateSubfolder,
   onRenameFolder,
+  onMoveFolder,
+  onDeleteFolder,
+  onRenameNote,
   onRequestMoveNote,
   onDeleteNote,
   onDragStartNote,
@@ -172,8 +183,11 @@ function NoteTreeBranch({
   onSelectNote: (note: OfflineNoteItem) => void
   onCreateNoteInFolder: (folderPath: string) => void
   onCreateSubfolder: (parentPath: string) => void
-  onRenameFolder?: (folderPath: string) => void
-  onRequestMoveNote?: (note: OfflineNoteItem) => void
+  onRenameFolder: (folderPath: string) => void
+  onMoveFolder: (folderPath: string) => void
+  onDeleteFolder: (node: MaterialTreeNode<OfflineNoteItem>) => void
+  onRenameNote: (note: OfflineNoteItem) => void
+  onRequestMoveNote: (note: OfflineNoteItem) => void
   onDeleteNote: (note: OfflineNoteItem) => void
   onDragStartNote: (noteId: string, e: DragEvent<HTMLLIElement>) => void
   onDragEndNote: () => void
@@ -182,31 +196,6 @@ function NoteTreeBranch({
   onDropOnFolder: (path: string) => void
 }) {
   const expanded = expandedFolders.has(node.path)
-  const menuItems = [
-    {
-      key: 'new-note',
-      label: '在此新建笔记',
-      icon: <Plus />,
-      onSelect: () => onCreateNoteInFolder(node.path),
-    },
-    {
-      key: 'new-sub',
-      label: '新建子文件夹',
-      icon: <FolderPlus />,
-      onSelect: () => onCreateSubfolder(node.path),
-    },
-    ...(onRenameFolder
-      ? [
-          {
-            key: 'rename',
-            label: '重命名文件夹',
-            icon: <Pencil />,
-            onSelect: () => onRenameFolder(node.path),
-          },
-        ]
-      : []),
-  ]
-
   return (
     <li className={s.treeBranch}>
       <div
@@ -228,32 +217,80 @@ function NoteTreeBranch({
       >
         <button
           type="button"
-          className={s.treeFolderToggle}
+          className={s.treeFolderBtn}
           aria-expanded={expanded}
           title={node.path}
           onClick={() => onToggleFolder(node.path)}
         >
-          <ChevronRight className={s.treeChevron} data-open={expanded || undefined} aria-hidden />
-          <Folder className={s.treeFolderIcon} aria-hidden />
+          <ChevronRight
+            size={14}
+            className={s.treeChevron}
+            data-expanded={expanded || undefined}
+            aria-hidden="true"
+          />
           <span className={s.treeFolderName}>{node.name}</span>
-          <span className={s.treeFolderCount}>{node.totalCount}</span>
+          <span className={s.treeCount}>{node.totalCount}</span>
         </button>
 
-        <span className={s.treeFolderActions}>
-          <IconButton
-            label={`在「${node.name}」下新建笔记`}
-            size="sm"
-            onClick={() => onCreateNoteInFolder(node.path)}
+        <span className={s.treeRowActions}>
+          <button
+            type="button"
+            className={s.treeRowActionBtn}
+            aria-label={`在「${node.name}」下新建笔记`}
+            title="新建笔记"
+            onClick={e => {
+              e.stopPropagation()
+              onCreateNoteInFolder(node.path)
+            }}
           >
             <Plus />
-          </IconButton>
+          </button>
           <Menu
+            side="right"
+            align="start"
             trigger={
-              <IconButton label={`管理笔记文件夹：${node.name}`} size="sm">
+              <button
+                type="button"
+                className={s.treeRowMore}
+                aria-label={`管理笔记文件夹：${node.name}`}
+              >
                 <MoreHorizontal />
-              </IconButton>
+              </button>
             }
-            items={menuItems}
+            items={[
+              {
+                key: 'new-note',
+                label: '在此新建笔记',
+                icon: <Plus />,
+                onSelect: () => onCreateNoteInFolder(node.path),
+              },
+              {
+                key: 'new-sub',
+                label: '新建子文件夹',
+                icon: <FolderPlus />,
+                onSelect: () => onCreateSubfolder(node.path),
+              },
+              {
+                key: 'rename',
+                label: '重命名文件夹',
+                icon: <Pencil />,
+                onSelect: () => onRenameFolder(node.path),
+              },
+              {
+                key: 'move',
+                label: '移动文件夹',
+                icon: <FolderInput />,
+                onSelect: () => onMoveFolder(node.path),
+              },
+              { key: 'sep', type: 'separator' },
+              {
+                key: 'delete',
+                label: '删除文件夹',
+                icon: <Trash2 />,
+                tone: 'danger',
+                onSelect: () => onDeleteFolder(node),
+              },
+            ]}
           />
         </span>
       </div>
@@ -273,6 +310,9 @@ function NoteTreeBranch({
               onCreateNoteInFolder={onCreateNoteInFolder}
               onCreateSubfolder={onCreateSubfolder}
               onRenameFolder={onRenameFolder}
+              onMoveFolder={onMoveFolder}
+              onDeleteFolder={onDeleteFolder}
+              onRenameNote={onRenameNote}
               onRequestMoveNote={onRequestMoveNote}
               onDeleteNote={onDeleteNote}
               onDragStartNote={onDragStartNote}
@@ -289,12 +329,16 @@ function NoteTreeBranch({
               current={selectedLocalId === note._localId}
               dragging={draggingNoteId === note._localId}
               onOpen={() => onSelectNote(note)}
-              onMove={onRequestMoveNote ? () => onRequestMoveNote(note) : undefined}
+              onRename={() => onRenameNote(note)}
+              onMove={() => onRequestMoveNote(note)}
               onDelete={() => onDeleteNote(note)}
               onDragStart={e => onDragStartNote(note._localId, e)}
               onDragEnd={onDragEndNote}
             />
           ))}
+          {node.children.length === 0 && node.files.length === 0 && (
+            <li className={s.treeEmptyHint}>空文件夹，可拖入笔记或点右侧 + 新建</li>
+          )}
         </ul>
       )}
     </li>
@@ -306,6 +350,7 @@ function NoteTreeFileRow({
   current,
   dragging,
   onOpen,
+  onRename,
   onMove,
   onDelete,
   onDragStart,
@@ -315,7 +360,8 @@ function NoteTreeFileRow({
   current: boolean
   dragging: boolean
   onOpen: () => void
-  onMove?: () => void
+  onRename: () => void
+  onMove: () => void
   onDelete: () => void
   onDragStart: (e: DragEvent<HTMLLIElement>) => void
   onDragEnd: () => void
@@ -336,35 +382,43 @@ function NoteTreeFileRow({
         title={title}
         onClick={onOpen}
       >
-        <FileText className={s.treeNoteGlyph} aria-hidden />
-        <span className={s.treeFileTitle}>{title}</span>
         {note._syncStatus !== 'synced' && (
-          <i className={s.treeStatusDot} data-tone="warning" aria-label="等待同步" />
+          <i className={s.treeStatusDot} data-tone="ink" aria-label="等待同步" />
         )}
+        <span className={s.treeFileTitle}>{title}</span>
       </button>
-      <span className={s.treeFileActions}>
+      <span className={s.treeRowActions}>
         <Menu
+          side="right"
+          align="start"
           trigger={
-            <IconButton label={`管理笔记：${title}`} size="sm">
+            <button
+              type="button"
+              className={s.treeRowMore}
+              aria-label={`管理笔记：${title}`}
+            >
               <MoreHorizontal />
-            </IconButton>
+            </button>
           }
           items={[
-            ...(onMove
-              ? [
-                  {
-                    key: 'move',
-                    label: '移动到文件夹',
-                    icon: <FolderInput />,
-                    onSelect: onMove,
-                  },
-                ]
-              : []),
+            {
+              key: 'rename',
+              label: '重命名',
+              icon: <Pencil />,
+              onSelect: onRename,
+            },
+            {
+              key: 'move',
+              label: '移动到文件夹',
+              icon: <FolderInput />,
+              onSelect: onMove,
+            },
+            { key: 'sep', type: 'separator' },
             {
               key: 'delete',
               label: '删除笔记',
               icon: <Trash2 />,
-              tone: 'danger' as const,
+              tone: 'danger',
               onSelect: onDelete,
             },
           ]}
