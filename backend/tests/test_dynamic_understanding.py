@@ -361,31 +361,6 @@ class DynamicUnderstandingTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(job.status,'pending')
             self.assertEqual(job.checkpoint['calls'][0]['usage']['total_tokens'],140)
 
-    async def test_graph_retry_does_not_repeat_completed_candidate_inference(self):
-        async with self.factory() as db:
-            db.add(self.focus())
-            pref = await db.get(UnderstandingPreference,self.uid)
-            pref.graph_enabled = True
-            job = await enqueue_understanding(db,self.uid,task='analyze')
-            await db.commit()
-            ident = job.id
-        with patch('app.ai.factory.AIProviderFactory.create_provider',return_value=ProposalProvider()) as factory, \
-             patch('app.services.graphiti_episode_service.process_episode_job',side_effect=ConnectionError):
-            await run_understanding_once(self.factory)
-            self.assertEqual(factory.call_count,1)
-        async with self.factory() as db:
-            job = await db.get(AgentJob,ident)
-            self.assertEqual(job.status,'pending')
-            job.scheduled_for = NOW
-            await db.commit()
-        with patch('app.ai.factory.AIProviderFactory.create_provider',side_effect=AssertionError('no repeated inference')), \
-             patch('app.services.graphiti_episode_service.process_episode_job',return_value={'processed':0}):
-            await run_understanding_once(self.factory)
-        async with self.factory() as db:
-            job = await db.get(AgentJob,ident)
-            self.assertEqual(job.status,'completed',job.result)
-            self.assertEqual(len(job.checkpoint['calls']),1)
-
     async def test_legacy_stats_share_missingness_and_synthetic_exclusion(self):
         from app.routers.analytics import get_time_slot_efficiency, get_eda_report
         from app.routers.pomodoro import get_total_statistics

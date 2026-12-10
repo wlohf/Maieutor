@@ -256,9 +256,10 @@ async def run_understanding_once(factory):
             else:
                 outcome.update(accepted=[], abstention_reason='尚无可用的原始经历，暂不判断')
         if graph_enabled or task in {'graph_rebuild', 'graph_cleanup', 'graph_reextract', 'invalidate'}:
-            from app.services.graphiti_episode_service import process_episode_job
-            outcome['graph'] = saved_graph if saved_graph is not None else await asyncio.wait_for(
-                process_episode_job(factory, meter, task, payload), timeout=170)
+            outcome['graph'] = saved_graph if saved_graph is not None else {
+                'backend': 'sql',
+                'reason': 'sql_native_understanding',
+            }
         async with transaction(factory) as db:
             await lock_user_mutation(db, uid)
             job = await meter.owned(db)

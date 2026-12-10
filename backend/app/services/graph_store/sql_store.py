@@ -1,6 +1,7 @@
 """Strictly user-scoped SQL implementation of the fixed graph paths."""
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Sequence
 from typing import Any
 
@@ -20,10 +21,16 @@ from app.models.knowledge import (
 from app.services.graph_store.base import (
     CLAIM_PATTERNS,
     CONCEPT_PATTERNS,
-    GraphCapabilityUnsupported,
+    GraphEdgeRef,
     GraphHit,
+    GraphNodeRef,
     GraphPath,
     TraversalDirection,
+)
+
+_UNDIRECTED_CONCEPT_RELATIONS = frozenset({"related_to", "contradicts", "analogous_to"})
+_ALLOWED_CONCEPT_PATH_RELATIONS = frozenset(
+    {"prerequisite_of", "related_to", "part_of", "example_of", "contradicts", "analogous_to"}
 )
 
 
@@ -204,14 +211,128 @@ class SqlGraphStore:
         max_depth: int = 4,
         limit: int = 10,
     ) -> list[GraphPath]:
-        # Stage 7 intentionally does not turn SqlGraphStore into a generic graph
-        # engine. Existing bounded/fixed neighborhood queries remain available,
-        # while graph-native path search is introduced by a backend that can
-        # express it naturally. A product-level caller may choose a narrower SQL
-        # fallback later, but must do so explicitly rather than silently changing
-        # path semantics.
-        del user_id, start_concept_ids, target_concept_ids, relation_types, direction, max_depth, limit
-        raise GraphCapabilityUnsupported("concept_path_search_not_supported_by_sql_backend")
+        """Bounded, user-scoped BFS shortest-path search over canonical SQL concept edges."""
+        uid = int(user_id)
+        starts = _ids(start_concept_ids)
+        targets = set(_ids(target_concept_ids))
+        if not starts or not targets:
+            return []
+
+        bounded_depth = max(1, min(6, int(max_depth)))
+        bounded_limit = max(1, min(20, int(limit)))
+        selected_relations = tuple(
+            dict.fromkeys(str(value).strip() for value in relation_types if str(value).strip())
+        )
+        unknown = set(selected_relations) - _ALLOWED_CONCEPT_PATH_RELATIONS
+        if not selected_relations or unknown:
+            raise ValueError(f"unsupported concept path relation: {', '.join(sorted(unknown))}")
+        if direction not in ("outgoing", "incoming", "both"):
+            raise ValueError(f"unsupported traversal direction: {direction}")
+
+        confirmed_concepts = set(
+            (
+                await self.db.scalars(
+                    select(Concept.id).where(
+                        Concept.user_id == uid,
+                        Concept.review_status == "confirmed",
+                    )
+                )
+            ).all()
+        )
+        valid_starts = [cid for cid in starts if cid in confirmed_concepts]
+        valid_targets = {cid for cid in targets if cid in confirmed_concepts}
+        if not valid_starts or not valid_targets:
+            return []
+
+        edges = list(
+            (
+                await self.db.scalars(
+                    select(ConceptEdge)
+                    .where(
+                        ConceptEdge.user_id == uid,
+                        ConceptEdge.review_status == "confirmed",
+                        ConceptEdge.edge_type.in_(selected_relations),
+                    )
+                    .order_by(ConceptEdge.confidence.desc(), ConceptEdge.id.asc())
+                )
+            ).all()
+        )
+
+        # Build bounded adjacency list honoring edge directionality.
+        adjacency: dict[int, list[tuple[int, ConceptEdge, bool]]] = {}
+        for edge in edges:
+            src = int(edge.from_concept_id)
+            dst = int(edge.to_concept_id)
+            if src not in confirmed_concepts or dst not in confirmed_concepts or src == dst:
+                continue
+            undirected = str(edge.edge_type) in _UNDIRECTED_CONCEPT_RELATIONS
+            if direction in ("outgoing", "both") or undirected:
+                adjacency.setdefault(src, []).append((dst, edge, True))
+            if direction in ("incoming", "both") or undirected:
+                adjacency.setdefault(dst, []).append((src, edge, False))
+
+        found: list[GraphPath] = []
+        seen_signatures: set[tuple[int, ...]] = set()
+        # Queue entries: (current_id, node_id_tuple, edge_tuple, score)
+        queue: deque[tuple[int, tuple[int, ...], tuple[tuple[ConceptEdge, bool], ...], float]] = deque()
+        for start_id in valid_starts:
+            if start_id in valid_targets:
+                sig = (start_id,)
+                if sig not in seen_signatures:
+                    seen_signatures.add(sig)
+                    found.append(
+                        GraphPath(
+                            nodes=(GraphNodeRef("concept", start_id),),
+                            edges=(),
+                            score=1.0,
+                            metadata={"backend": "sql"},
+                        )
+                    )
+                continue
+            queue.append((start_id, (start_id,), (), 1.0))
+
+        # Bounded BFS expansion to guarantee deterministic performance even on dense graphs.
+        max_expansions = 4000
+        expansions = 0
+        while queue and len(found) < bounded_limit * 4 and expansions < max_expansions:
+            current, node_seq, edge_seq, score = queue.popleft()
+            if len(edge_seq) >= bounded_depth:
+                continue
+            expansions += 1
+            for neighbor, edge, traversed_forward in adjacency.get(current, ()):
+                if neighbor in node_seq:
+                    continue
+                next_nodes = node_seq + (neighbor,)
+                next_edges = edge_seq + ((edge, traversed_forward),)
+                next_score = round(score * max(0.05, float(edge.confidence or 1.0)), 6)
+                if neighbor in valid_targets:
+                    if next_nodes not in seen_signatures:
+                        seen_signatures.add(next_nodes)
+                        found.append(
+                            GraphPath(
+                                nodes=tuple(GraphNodeRef("concept", cid) for cid in next_nodes),
+                                edges=tuple(
+                                    GraphEdgeRef(
+                                        edge_type="concept_edge",
+                                        edge_id=int(e.id),
+                                        relation_type=str(e.edge_type),
+                                        from_node=GraphNodeRef("concept", int(e.from_concept_id)),
+                                        to_node=GraphNodeRef("concept", int(e.to_concept_id)),
+                                        directed=str(e.edge_type) not in _UNDIRECTED_CONCEPT_RELATIONS,
+                                        traversed_forward=fwd,
+                                        confidence=float(e.confidence or 1.0),
+                                    )
+                                    for e, fwd in next_edges
+                                ),
+                                score=next_score,
+                                metadata={"backend": "sql"},
+                            )
+                        )
+                elif len(next_edges) < bounded_depth:
+                    queue.append((neighbor, next_nodes, next_edges, next_score))
+
+        found.sort(key=lambda p: (p.depth, -p.score, tuple(n.object_id for n in p.nodes)))
+        return found[:bounded_limit]
 
     async def rebuild_user(self, *, user_id: int) -> dict[str, Any]:
         return {"backend": "sql", "user_id": int(user_id), "rebuilt": False, "authoritative": True}

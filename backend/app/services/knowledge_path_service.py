@@ -15,7 +15,7 @@ from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.models.concept import Concept, ConceptEdge, ConceptSourceEvidence
+from app.models.concept import Concept, ConceptAlias, ConceptEdge, ConceptLink, ConceptSourceEvidence
 from app.models.learner_model import LearnerEvidence, UserConceptState
 from app.services.graph_store.base import (
     GraphCapabilityUnsupported,
@@ -26,7 +26,9 @@ from app.services.graph_store.factory import create_graph_store
 from app.utils.utc import to_utc_iso
 
 
-SUPPORTED_PATH_RELATIONS = frozenset({"prerequisite_of", "related_to"})
+SUPPORTED_PATH_RELATIONS = frozenset(
+    {"prerequisite_of", "related_to", "part_of", "example_of", "contradicts", "analogous_to"}
+)
 DEFAULT_PATH_RELATIONS = ("prerequisite_of",)
 
 
@@ -464,4 +466,281 @@ async def build_learning_paths(
         },
         "paths": path_payloads,
         "runtime": runtime,
+    }
+
+
+async def _resolve_concept_by_query(
+    db: AsyncSession,
+    *,
+    user_id: int,
+    query: str,
+) -> tuple[Concept | None, list[str]]:
+    from app.services.concept_service import normalize_concept_name
+
+    raw = str(query or "").strip()
+    norm = normalize_concept_name(raw)
+    if not norm:
+        return None, []
+
+    exact = await db.scalar(
+        select(Concept).where(
+            Concept.user_id == int(user_id),
+            Concept.review_status == "confirmed",
+            Concept.name_normalized == norm,
+        )
+    )
+    if exact is not None:
+        return exact, []
+
+    alias_cid = await db.scalar(
+        select(ConceptAlias.concept_id).where(
+            ConceptAlias.user_id == int(user_id),
+            ConceptAlias.alias_normalized == norm,
+        )
+    )
+    if alias_cid is not None:
+        aliased = await db.scalar(
+            select(Concept).where(
+                Concept.id == int(alias_cid),
+                Concept.user_id == int(user_id),
+                Concept.review_status == "confirmed",
+            )
+        )
+        if aliased is not None:
+            return aliased, []
+
+    pattern = f"%{raw.lower()}%"
+    candidates = list(
+        (
+            await db.scalars(
+                select(Concept)
+                .where(
+                    Concept.user_id == int(user_id),
+                    Concept.review_status == "confirmed",
+                    Concept.name_normalized.like(pattern),
+                )
+                .order_by(func.length(Concept.name_normalized).asc(), Concept.id.asc())
+                .limit(8)
+            )
+        ).all()
+    )
+    if candidates:
+        return candidates[0], [str(c.name) for c in candidates[1:6]]
+    return None, []
+
+
+async def diagnose_concept_graph(
+    db: AsyncSession,
+    *,
+    user_id: int,
+    concept_query: str,
+    target_concept_query: str | None = None,
+    depth: int = 2,
+) -> dict[str, Any]:
+    """Coach-facing PostgreSQL knowledge graph diagnosis: prerequisite gaps + learning path."""
+    uid = int(user_id)
+    bounded_depth = max(1, min(3, int(depth)))
+    concept, similar = await _resolve_concept_by_query(db, user_id=uid, query=concept_query)
+    if concept is None:
+        return {
+            "found": False,
+            "query": concept_query,
+            "suggestions": similar,
+            "note": "概念图谱中暂未匹配到该概念；可直接基于资料原文或思维导图展开讲解。",
+        }
+
+    # Load all confirmed edges for this user (fast & bounded at personal-learner scale).
+    all_edges = list(
+        (
+            await db.scalars(
+                select(ConceptEdge)
+                .where(
+                    ConceptEdge.user_id == uid,
+                    ConceptEdge.review_status == "confirmed",
+                )
+                .order_by(ConceptEdge.confidence.desc(), ConceptEdge.id.asc())
+            )
+        ).all()
+    )
+
+    incoming_prereqs: dict[int, list[ConceptEdge]] = defaultdict(list)
+    outgoing_prereqs: dict[int, list[ConceptEdge]] = defaultdict(list)
+    neighbors_by_id: dict[int, list[tuple[int, str, float]]] = defaultdict(list)
+    for edge in all_edges:
+        src, dst = int(edge.from_concept_id), int(edge.to_concept_id)
+        etype = str(edge.edge_type)
+        conf = float(edge.confidence or 1.0)
+        if etype == "prerequisite_of":
+            incoming_prereqs[dst].append(edge)
+            outgoing_prereqs[src].append(edge)
+        else:
+            neighbors_by_id[src].append((dst, etype, conf))
+            neighbors_by_id[dst].append((src, etype, conf))
+
+    # Multi-hop upstream prerequisite BFS (1..bounded_depth)
+    prereq_hops: dict[int, int] = {}
+    frontier = {int(concept.id)}
+    visited = {int(concept.id)}
+    for hop in range(1, bounded_depth + 1):
+        next_frontier: set[int] = set()
+        for cid in frontier:
+            for edge in incoming_prereqs.get(cid, ()):
+                pre_id = int(edge.from_concept_id)
+                if pre_id not in visited:
+                    visited.add(pre_id)
+                    prereq_hops[pre_id] = hop
+                    next_frontier.add(pre_id)
+        if not next_frontier:
+            break
+        frontier = next_frontier
+
+    unlock_ids = [int(e.to_concept_id) for e in outgoing_prereqs.get(int(concept.id), ())[:10]]
+    neighbor_pairs = neighbors_by_id.get(int(concept.id), ())[:12]
+    neighbor_ids = [nid for nid, _, _ in neighbor_pairs]
+
+    involved_ids = tuple(
+        dict.fromkeys([int(concept.id), *prereq_hops.keys(), *unlock_ids, *neighbor_ids])
+    )
+    concepts_map = await _load_requested_concepts(db, user_id=uid, concept_ids=involved_ids)
+    states_map, evidence_map = await _learner_overlay(db, user_id=uid, concept_ids=involved_ids)
+
+    # Fetch linked chapter/material IDs for the concept and its prerequisite gaps
+    links = list(
+        (
+            await db.scalars(
+                select(ConceptLink).where(
+                    ConceptLink.user_id == uid,
+                    ConceptLink.concept_id.in_(involved_ids),
+                    ConceptLink.target_type.in_(("chapter", "material", "wrong_question")),
+                )
+            )
+        ).all()
+    )
+    links_by_cid: dict[int, list[dict[str, Any]]] = defaultdict(list)
+    for ln in links:
+        bucket = links_by_cid[int(ln.concept_id)]
+        if len(bucket) < 4:
+            bucket.append({"target_type": str(ln.target_type), "target_id": int(ln.target_id)})
+
+    def brief_node(cid: int, *, extra: dict[str, Any] | None = None) -> dict[str, Any] | None:
+        c = concepts_map.get(cid)
+        if c is None:
+            return None
+        st = states_map.get(cid)
+        ev_total = int(evidence_map.get(cid, {}).get("total", 0) or 0)
+        item: dict[str, Any] = {
+            "concept_id": cid,
+            "name": str(c.name),
+            "learning_status": _learning_status(st, evidence_total=ev_total),
+            "mastery_estimate": round(float(st.mastery_estimate), 1) if st is not None else 0.0,
+        }
+        if links_by_cid.get(cid):
+            item["links"] = links_by_cid[cid]
+        if extra:
+            item.update(extra)
+        return item
+
+    upstream_nodes: list[dict[str, Any]] = []
+    for cid, hop in sorted(prereq_hops.items(), key=lambda kv: (-kv[1], kv[0])):
+        node = brief_node(cid, extra={"hop": hop})
+        if node is not None:
+            upstream_nodes.append(node)
+    prerequisite_gaps = [
+        node for node in upstream_nodes if node["learning_status"] in ("unseen", "weak")
+    ]
+
+    downstream_unlocks = [
+        node for cid in unlock_ids if (node := brief_node(cid)) is not None
+    ]
+    related_neighbors = []
+    seen_nb: set[int] = set()
+    for nid, etype, conf in neighbor_pairs:
+        if nid in seen_nb:
+            continue
+        seen_nb.add(nid)
+        node = brief_node(nid, extra={"relation": etype, "confidence": round(conf, 2)})
+        if node is not None:
+            related_neighbors.append(node)
+
+    # Optional explainable learning path
+    learning_paths: list[dict[str, Any]] = []
+    target_info: dict[str, Any] | None = None
+    try:
+        if target_concept_query:
+            target_c, _ = await _resolve_concept_by_query(
+                db, user_id=uid, query=target_concept_query
+            )
+            if target_c is not None:
+                target_info = {"concept_id": int(target_c.id), "name": str(target_c.name)}
+                res = await build_learning_paths(
+                    db,
+                    user_id=uid,
+                    start_concept_ids=(int(concept.id),),
+                    target_concept_id=int(target_c.id),
+                    relation_types=("prerequisite_of", "part_of", "related_to"),
+                    max_depth=min(6, bounded_depth + 2),
+                    limit=3,
+                )
+                for p in res.get("paths") or []:
+                    learning_paths.append(
+                        {
+                            "depth": p["depth"],
+                            "steps": [
+                                f"{n['name']}({n['learning_status']})" for n in p.get("nodes") or []
+                            ],
+                            "relations": [e["relation_type"] for e in p.get("edges") or []],
+                        }
+                    )
+        else:
+            mastered_rows = list(
+                (
+                    await db.scalars(
+                        select(UserConceptState.concept_id)
+                        .where(
+                            UserConceptState.user_id == uid,
+                            UserConceptState.mastery_estimate >= 70.0,
+                            UserConceptState.concept_id != int(concept.id),
+                        )
+                        .order_by(UserConceptState.mastery_estimate.desc())
+                        .limit(8)
+                    )
+                ).all()
+            )
+            if mastered_rows:
+                res = await build_learning_paths(
+                    db,
+                    user_id=uid,
+                    start_concept_ids=[int(cid) for cid in mastered_rows],
+                    target_concept_id=int(concept.id),
+                    relation_types=("prerequisite_of", "part_of", "related_to"),
+                    max_depth=min(5, bounded_depth + 2),
+                    limit=2,
+                )
+                for p in res.get("paths") or []:
+                    learning_paths.append(
+                        {
+                            "depth": p["depth"],
+                            "steps": [
+                                f"{n['name']}({n['learning_status']})" for n in p.get("nodes") or []
+                            ],
+                            "relations": [e["relation_type"] for e in p.get("edges") or []],
+                        }
+                    )
+    except Exception:
+        learning_paths = []
+
+    return {
+        "found": True,
+        "backend": "postgresql_sql",
+        "concept": brief_node(
+            int(concept.id),
+            extra={"description": str(concept.description or "")[:240] or None},
+        ),
+        "similar_matches": similar,
+        "prerequisite_gaps": prerequisite_gaps[:12],
+        "all_prerequisites": upstream_nodes[:12],
+        "downstream_unlocks": downstream_unlocks[:8],
+        "related_concepts": related_neighbors[:10],
+        "target_concept": target_info,
+        "learning_paths": learning_paths,
     }

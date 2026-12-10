@@ -189,25 +189,6 @@ async def associate(
                 _put(pool, hit.object_id, "graph_path_score", hit.confidence * (1.0 if hit.path_type == "direct_claim_relations" else 0.82), path=hit, concept_ids=((hit.metadata.get("concept_id"),) if hit.metadata.get("concept_id") else ()))
         except Exception:
             degraded["graph"] = "unavailable"
-        if graph_hits and settings.NEO4J_GRAPH_SHADOW and graph_store is None:
-            try:
-                from app.services.graph_shadow_service import compare_neo4j_claim_shadow
-
-                graph_shadow_diagnostics["neo4j"] = await compare_neo4j_claim_shadow(
-                    db,
-                    user_id=user_id,
-                    claim_ids=representation.claim_ids,
-                    patterns=("direct_claim_relations", "shared_concept_claims"),
-                    depth=2,
-                    limit=50,
-                    sql_hits=graph_hits,
-                )
-            except Exception as exc:
-                graph_shadow_diagnostics["neo4j"] = {
-                    "backend": "neo4j",
-                    "status": "unavailable",
-                    "error_type": exc.__class__.__name__,
-                }
 
     dense = dense_index
     if dense is None and settings.KNOWLEDGE_EMBEDDING_ENABLED:

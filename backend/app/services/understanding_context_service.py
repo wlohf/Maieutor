@@ -3,7 +3,7 @@ import json
 from app.config import settings
 from app.models.understanding import UnderstandingPreference
 from app.services.experience_service import live_experiences
-from app.services.graphiti_episode_service import search_episode_memory
+from app.services.episode_recall_service import search_episode_memory
 from app.services.hypothesis_context_service import select_hypothesis_context
 from app.services.context_policy import request_for_user
 from app.utils.prompt_safety import wrap_untrusted_context

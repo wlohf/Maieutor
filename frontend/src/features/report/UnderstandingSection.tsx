@@ -90,14 +90,11 @@ export function UnderstandingSection() {
           <summary>分析偏好与用量说明</summary>
           <div className={s.foldBody}>
             <div className={s.preferences}>
-              {([['analysis_enabled', '阶段性分析'], ['graph_enabled', 'Graphiti 经历增强'], ['consume_enabled', '用于聊天与 Coach']] as const).map(([key, label]) => <label key={key}>
-                <Switch ariaLabel={label} checked={data.preferences[key]} disabled={busy || (key === 'graph_enabled' && !data.capabilities.graphiti_episodes)} onCheckedChange={value => void run(() => setUnderstandingPreferences({ ...data.preferences, [key]: value }))} />{label}
+              {([['analysis_enabled', '阶段性分析'], ['consume_enabled', '用于聊天与 Coach']] as const).map(([key, label]) => <label key={key}>
+                <Switch ariaLabel={label} checked={data.preferences[key]} disabled={busy} onCheckedChange={value => void run(() => setUnderstandingPreferences({ ...data.preferences, [key]: value }))} />{label}
               </label>)}
             </div>
-            <p className={s.meta}>这些是可以被推翻的阶段性估计。记录数量和使用天数不等于可信度；原始经历与后续验证分别计算。</p>
-            {data.preferences.graph_enabled && <p className={s.meta}>新复盘、带备注的专注记录及 Coach 结果会在后台抽取，使用你的 AI 配置和每日预算。</p>}
-            {!data.capabilities.graphiti_episodes && <p className={s.meta}>Graphiti 经历增强是实验功能，需要在服务器配置中开启；当前部署未开启，所以这个开关暂时不能打开。</p>}
-            {data.graph_projection && <p className={s.meta}>可抽取经历 {data.graph_projection.eligible} 条，已保存抽取 {data.graph_projection.saved} 条，待处理 {data.graph_projection.pending} 条。</p>}
+            <p className={s.meta}>这些是可以被推翻的阶段性估计。记录数量和使用天数不等于可信度；原始经历与后续验证均直接基于 PostgreSQL 规范记录计算。</p>
             {data.daily_usage && <p className={s.meta}>今日用量（UTC {data.daily_usage.date_utc}）：{usageText(data.daily_usage)}。调用上限 {data.daily_usage.call_limit} 次。</p>}
           </div>
         </details>

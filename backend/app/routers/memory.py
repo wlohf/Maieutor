@@ -19,10 +19,6 @@ from app.services.memory_declaration_service import (
     record_manual_memory_declaration,
     sync_memory_declaration_review_status,
 )
-from app.services.graphiti_temporal_service import (
-    GraphitiTemporalService,
-    GraphitiTemporalUnavailable,
-)
 from app.services.memory_service import list_memories, list_summaries, get_relevant_memories
 from app.models.memory import MemoryDeclaration, UserMemory
 from app.auth import get_current_user
@@ -146,11 +142,6 @@ class TemporalGraphQueryRequest(BaseModel):
     limit: int = Field(default=10, ge=1, le=25)
 
 
-def _require_graphiti_temporal() -> None:
-    if not settings.GRAPHITI_ENABLED:
-        raise HTTPException(status_code=409, detail="Graphiti Temporal Slice 尚未启用")
-
-
 def _memory_response(memory: UserMemory) -> dict:
     return {
         "id": memory.id,
@@ -170,42 +161,15 @@ async def get_temporal_graph_status(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    _require_graphiti_temporal()
-    service: GraphitiTemporalService | None = None
-    try:
-        service = GraphitiTemporalService(db)
-        status = await service.status(user_id=int(current_user.id))
-    except GraphitiTemporalUnavailable as exc:
-        raise HTTPException(
-            status_code=503,
-            detail="Graphiti Temporal Slice 当前不可用",
-        ) from exc
-    finally:
-        if service is not None:
-            await service.close()
-    if not bool(status.get("ok")):
-        raise HTTPException(status_code=503, detail="Graphiti Temporal Slice 当前不可用")
-    return status
-
-
-@router.post("/temporal-graph/rebuild")
-async def rebuild_temporal_graph(
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    _require_graphiti_temporal()
-    service: GraphitiTemporalService | None = None
-    try:
-        service = GraphitiTemporalService(db)
-        return await service.rebuild_user(user_id=int(current_user.id))
-    except GraphitiTemporalUnavailable as exc:
-        raise HTTPException(
-            status_code=503,
-            detail="Graphiti Temporal Slice 当前不可用",
-        ) from exc
-    finally:
-        if service is not None:
-            await service.close()
+    rows = await list_memory_declarations(db, user_id=int(current_user.id), limit=200)
+    return {
+        "ok": True,
+        "backend": "postgresql_temporal_sql",
+        "declarations_total": len(rows),
+        "confirmed_count": sum(1 for r in rows if r.review_status == "confirmed"),
+        "superseded_count": sum(1 for r in rows if r.review_status == "superseded"),
+        "expired_count": sum(1 for r in rows if r.review_status == "expired"),
+    }
 
 
 @router.post("/temporal-graph/query")
@@ -214,25 +178,55 @@ async def query_temporal_graph(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    _require_graphiti_temporal()
-    service: GraphitiTemporalService | None = None
-    try:
-        service = GraphitiTemporalService(db)
-        return await service.query(
-            user_id=int(current_user.id),
-            query=body.query,
-            fact_key=body.fact_key,
-            as_of=body.as_of,
-            limit=body.limit,
-        )
-    except GraphitiTemporalUnavailable as exc:
-        raise HTTPException(
-            status_code=503,
-            detail="Graphiti Temporal Slice 当前不可用",
-        ) from exc
-    finally:
-        if service is not None:
-            await service.close()
+    rows = await list_memory_declarations(db, user_id=int(current_user.id), limit=200)
+    q = body.query.strip().lower()
+    matched = []
+    for row in rows:
+        if body.fact_key and str(row.fact_key or "") != body.fact_key:
+            continue
+        if body.as_of is not None:
+            point = body.as_of.replace(tzinfo=None)
+            if row.valid_from and row.valid_from.replace(tzinfo=None) > point:
+                continue
+            if row.valid_to and row.valid_to.replace(tzinfo=None) <= point:
+                continue
+        haystack = f"{row.fact_key or ''} {row.value or ''} {row.predicate or ''}".lower()
+        if q in haystack or not q:
+            matched.append(
+                {
+                    "declaration_id": int(row.id),
+                    "fact_key": row.fact_key,
+                    "memory_value": row.value,
+                    "category": row.predicate,
+                    "review_status": row.review_status,
+                    "valid_from": to_utc_iso(row.valid_from) if row.valid_from else None,
+                    "valid_to": to_utc_iso(row.valid_to) if row.valid_to else None,
+                    "observed_at": to_utc_iso(row.observed_at) if row.observed_at else None,
+                    "supersedes_id": row.supersedes_id,
+                }
+            )
+    return {
+        "backend": "postgresql_temporal_sql",
+        "query": body.query,
+        "results": matched[: body.limit],
+    }
+
+
+@router.get("/evolution-timeline")
+async def get_evolution_timeline(
+    query: str = Query(default="", max_length=200),
+    limit: int = Query(default=10, ge=1, le=20),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    from app.services.cognitive_evolution_service import build_cognitive_evolution_timeline
+
+    return await build_cognitive_evolution_timeline(
+        db,
+        user_id=int(current_user.id),
+        query=query,
+        limit=limit,
+    )
 
 
 @router.get("/memories")

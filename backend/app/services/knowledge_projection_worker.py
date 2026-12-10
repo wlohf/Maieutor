@@ -12,7 +12,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.config import settings
 from app.services.knowledge_projection_service import (
     KNOWLEDGE_PROJECTION_TARGET,
-    NEO4J_GRAPH_PROJECTION_TARGET,
     SPARSE_KNOWLEDGE_PROJECTION_TARGET,
     claim_next_knowledge_projection,
     process_claimed_knowledge_projection,
@@ -62,12 +61,6 @@ class KnowledgeProjectionWorker:
             targets.append(KNOWLEDGE_PROJECTION_TARGET)
         if str(settings.KNOWLEDGE_SPARSE_BACKEND or "reference").strip().casefold() != "reference":
             targets.append(SPARSE_KNOWLEDGE_PROJECTION_TARGET)
-        if (
-            str(settings.GRAPH_BACKEND or "sql").strip().casefold() == "neo4j"
-            or settings.NEO4J_GRAPH_SHADOW
-            or settings.NEO4J_GRAPH_ENABLED
-        ):
-            targets.append(NEO4J_GRAPH_PROJECTION_TARGET)
         self._projection_targets = tuple(targets or (KNOWLEDGE_PROJECTION_TARGET,))
 
     def snapshot(self) -> dict[str, Any]:

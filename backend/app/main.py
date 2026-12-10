@@ -120,14 +120,9 @@ def _knowledge_projection_worker_allowed() -> bool:
         str(settings.KNOWLEDGE_SPARSE_BACKEND or "reference").strip().casefold()
         != "reference"
     )
-    graph_enabled = bool(
-        str(settings.GRAPH_BACKEND or "sql").strip().casefold() == "neo4j"
-        or settings.NEO4J_GRAPH_SHADOW
-        or settings.NEO4J_GRAPH_ENABLED
-    )
     return bool(
         settings.KNOWLEDGE_V2_ENABLED
-        and (settings.KNOWLEDGE_EMBEDDING_ENABLED or sparse_enabled or graph_enabled)
+        and (settings.KNOWLEDGE_EMBEDDING_ENABLED or sparse_enabled)
     )
 
 
@@ -524,15 +519,6 @@ async def lifespan(app: FastAPI):
                 logger.info("projection outbox worker stopped worker_id=%s", outbox_worker.worker_id)
             except Exception as exc:
                 logger.warning("projection outbox worker shutdown failed: %s", safe_exception_summary(exc))
-        # Close the optional shared graph runtime before database shutdown. The
-        # module is safe to import without the Neo4j optional dependency because
-        # the driver is loaded lazily only when GRAPH_BACKEND=neo4j is selected.
-        try:
-            from app.services.graph_store.neo4j_store import close_shared_neo4j_executor
-
-            await close_shared_neo4j_executor()
-        except Exception as exc:
-            logger.warning("neo4j graph runtime shutdown failed: %s", safe_exception_summary(exc))
         # 关闭时清理资源
         await close_db()
         logger.info("应用关闭，数据库连接已关闭")

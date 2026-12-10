@@ -28,12 +28,11 @@ services:
     volumes:
       - runtime_data:/mnt/runtime
       - uploads:/mnt/uploads
-      - chromadb:/mnt/chromadb
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
         set -eu
-        for path in /mnt/runtime /mnt/uploads /mnt/chromadb; do
+        for path in /mnt/runtime /mnt/uploads; do
           test -d "$$path"
           test ! -L "$$path"
           chown -R 10001:10001 "$$path"
@@ -100,25 +99,12 @@ services:
       KNOWLEDGE_LLM_EXTRACTION_ENABLED: ${KNOWLEDGE_LLM_EXTRACTION_ENABLED:-false}
       KNOWLEDGE_EMBEDDING_ENABLED: ${KNOWLEDGE_EMBEDDING_ENABLED:-false}
       ASSOCIATION_V2_ENABLED: ${ASSOCIATION_V2_ENABLED:-false}
-      KNOWLEDGE_PATH_ENABLED: ${KNOWLEDGE_PATH_ENABLED:-false}
+      KNOWLEDGE_PATH_ENABLED: ${KNOWLEDGE_PATH_ENABLED:-true}
       ASSOCIATION_MULTIHOP_EXPLANATION_ENABLED: ${ASSOCIATION_MULTIHOP_EXPLANATION_ENABLED:-false}
-      GRAPH_BACKEND: ${GRAPH_BACKEND:-sql}
-      NEO4J_GRAPH_ROLLOUT_PERCENT: ${NEO4J_GRAPH_ROLLOUT_PERCENT:-100}
-      NEO4J_GRAPH_ROLLOUT_USER_IDS: ${NEO4J_GRAPH_ROLLOUT_USER_IDS:-}
-      NEO4J_GRAPH_ENABLED: ${NEO4J_GRAPH_ENABLED:-false}
-      NEO4J_GRAPH_SHADOW: ${NEO4J_GRAPH_SHADOW:-false}
-      NEO4J_URI: ${NEO4J_URI:-bolt://neo4j:7687}
-      NEO4J_USER: ${NEO4J_USER:-neo4j}
-      # Local-only Stage 6 fallback. Override this before any non-local Shadow use.
-      NEO4J_PASSWORD: ${NEO4J_PASSWORD:-mnemox-shadow-local}
-      NEO4J_DATABASE: ${NEO4J_DATABASE:-neo4j}
+      GRAPH_BACKEND: sql
       UNDERSTANDING_ENABLED: ${UNDERSTANDING_ENABLED:-true}
-      GRAPHITI_EPISODES_ENABLED: ${GRAPHITI_EPISODES_ENABLED:-false}
       UNDERSTANDING_DAILY_MODEL_CALLS: ${UNDERSTANDING_DAILY_MODEL_CALLS:-40}
       UNDERSTANDING_DAILY_TOKENS: ${UNDERSTANDING_DAILY_TOKENS:-160000}
-      GRAPHITI_ENABLED: ${GRAPHITI_ENABLED:-false}
-      GRAPHITI_SHADOW: ${GRAPHITI_SHADOW:-false}
-      GRAPHITI_TELEMETRY_ENABLED: "false"
       OUTBOX_WORKER_ENABLED: ${OUTBOX_WORKER_ENABLED:-true}
       OUTBOX_WORKER_POLL_INTERVAL_SECONDS: ${OUTBOX_WORKER_POLL_INTERVAL_SECONDS:-2}
       OUTBOX_WORKER_BATCH_SIZE: ${OUTBOX_WORKER_BATCH_SIZE:-50}
@@ -158,7 +144,6 @@ services:
     volumes:
       - runtime_data:/app/data
       - uploads:/app/data/uploads
-      - chromadb:/app/data/chromadb
 
   frontend:
     restart: unless-stopped
@@ -174,29 +159,7 @@ services:
     depends_on:
       - backend
 
-  # Optional graph server profile. The default deployment does not start Neo4j.
-  # `graph-shadow` remains as a compatibility alias for the Stage 6 workflow;
-  # Stage 7 server testing should prefer `--profile graph`.
-  neo4j:
-    image: neo4j:5.26-community
-    profiles: ["graph", "graph-shadow"]
-    environment:
-      NEO4J_AUTH: ${NEO4J_USER:-neo4j}/${NEO4J_PASSWORD:-mnemox-shadow-local}
-    ports:
-      - "127.0.0.1:17474:7474"
-      - "127.0.0.1:17687:7687"
-    volumes:
-      - neo4j_shadow_data:/data
-    healthcheck:
-      test: ["CMD-SHELL", "auth=$${NEO4J_AUTH}; cypher-shell -u \"$${auth%%/*}\" -p \"$${auth#*/}\" 'RETURN 1;' >/dev/null 2>&1"]
-      interval: 5s
-      timeout: 5s
-      retries: 20
-      start_period: 20s
-
 volumes:
   runtime_data:
   pgdata:
   uploads:
-  chromadb:
-  neo4j_shadow_data:

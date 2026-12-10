@@ -64,9 +64,17 @@ def _sensitive(value: str, key: str) -> bool:
 _PROGRESS_KEYS = frozenset({
     'current_chapter', 'learning_progress', 'current_topic', 'current_learning_topic',
     'study_progress', 'current_learning_progress',
+    'learning_focus', 'study_focus', 'study_stage',
+    'concept_breakthrough', 'misconception_resolved', 'resolved_confusion',
+    'mastery_shift', 'current_goal_step',
 })
 _CHAPTER = re.compile(r'第[零〇一二三四五六七八九十百千万两\d]+[章节课]|chapter\s+\d+', re.I)
-_LEARNING_NOW = re.compile(r'(?:开始|正在|当前|继续|学到|学完|学习到).{0,12}(?:学|章|节|课)|(?:start|studying|learning|continue).{0,30}chapter', re.I)
+_LEARNING_NOW = re.compile(
+    r'(?:开始|正在|当前|继续|学到|学完|学习到|主攻|转向|切换).{0,14}(?:学|章|节|课|专题|概念|框架)'
+    r'|(?:理解了|搞懂了|掌握了|打通了|纠正了|明白了).{0,20}'
+    r'|(?:start|studying|learning|continue|mastered|understood).{0,30}(?:chapter|topic|concept)',
+    re.I,
+)
 _NOT_PROGRESS = re.compile(r'不想|不要|不学|还没|尚未|如果|假如|也许|可能|打算|计划|以后|明年|长期|职业|转行|考研|if\b|might\b|plan to', re.I)
 
 

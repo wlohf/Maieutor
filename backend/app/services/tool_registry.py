@@ -202,6 +202,12 @@ class WrongQuestionFilterArguments(SearchArguments):
     since: str | None = None
 
 
+class ConceptGraphTraceArguments(ToolArguments):
+    concept: str = Field(min_length=1, max_length=120)
+    target_concept: str | None = Field(default=None, max_length=120)
+    depth: int = Field(default=2, ge=1, le=3)
+
+
 class FetchUrlArguments(ToolArguments):
     url: str = Field(min_length=10, max_length=2048)
 
@@ -235,6 +241,14 @@ COACH_READ_TOOLS.update({
                                        WrongQuestionFilterArguments, label='查错题本'),
     'search_memories': ToolSpec('search_memories',
         '检索当前有效的长期记忆；候选推测明确标为未确认，可按资料ID限定范围', MemorySearchArguments, label='查学习记忆'),
+    'trace_concept_graph': ToolSpec(
+        'trace_concept_graph',
+        '基于知识图谱诊断某个概念的 1~3 跳前置先修缺口（未学/薄弱前置）、关联概念、后续解锁知识点，以及从已掌握概念到目标概念的可解释学习路径；适合开新主题、学习卡壳排查前置或规划下一步学什么时调用。',
+        ConceptGraphTraceArguments, label='图谱路径诊断', result_cap=10000),
+    'get_learning_timeline': ToolSpec(
+        'get_learning_timeline',
+        '查询学习者近期的认知演变时间线（记忆状态的新旧替代轨迹、过往主教练对话里的卡点/误区/突破、以及近期概念掌握度变化）；适合回顾近期学习变化、检查之前踩过的坑或衔接上次学习进度时调用。',
+        SearchArguments, label='认知演变时间线', result_cap=10000),
 })
 
 

@@ -424,6 +424,21 @@ async def create_coach_mindmap(
                 payload=block.model_dump(mode="json"),
             )
         )
+        harvest_stats = {"concepts_touched": 0, "edges_added": 0, "links_added": 0}
+        try:
+            from app.services.mindmap_graph_service import harvest_mindmap_to_concept_graph
+
+            async with db.begin_nested():
+                harvest_stats = await harvest_mindmap_to_concept_graph(
+                    db,
+                    user_id=user_id,
+                    root=root_node,
+                    relations=resolved_relations,
+                    material_id=effective_material_id,
+                    chapter_id=effective_chapter_id,
+                )
+        except Exception:
+            harvest_stats = {"concepts_touched": 0, "edges_added": 0, "links_added": 0}
         conv.updated_at = utc_now_db()
         await db.commit()
 
@@ -435,6 +450,7 @@ async def create_coach_mindmap(
         "max_depth": max_depth,
         "relation_count": len(resolved_relations),
         "image_count": image_count,
+        "graph_edges_added": harvest_stats["edges_added"],
         "note": (
             "交互式思维导图已渲染在回复下方（支持缩放、节点配图/说明查看与跨分支关联线）；"
             "正文中不要重复贴出 Mermaid 源码，只需简短给出阅读路径、重点关联说明或 1 个检验问题。"

@@ -626,10 +626,6 @@ async def create_concept_relation(
         ).scalars().all():
             row.review_status = "confirmed"
         await db.flush()
-        if settings.KNOWLEDGE_V2_ENABLED:
-            from app.services.knowledge_projection_service import enqueue_neo4j_user_rebuild
-
-            await enqueue_neo4j_user_rebuild(db, user_id=int(user_id), force=True)
         restored = True
     else:
         created = await add_edge(
@@ -684,14 +680,6 @@ async def review_concept_relation(
         db, user_id, int(edge.to_concept_id), "relation_reviewed",
         payload={"edge_id": int(edge.id), "review_status": review_status},
     )
-    if settings.KNOWLEDGE_V2_ENABLED:
-        from app.services.knowledge_projection_service import enqueue_neo4j_user_rebuild
-
-        await enqueue_neo4j_user_rebuild(
-            db,
-            user_id=int(user_id),
-            force=True,
-        )
     return {"id": int(edge.id), "review_status": edge.review_status}
 
 

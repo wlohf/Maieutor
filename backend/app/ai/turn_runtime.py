@@ -338,6 +338,8 @@ def _digest_result(name: str, value: Any) -> str:
         'inspect_material_image': '资料原图',
         'present_question_set': '交互题卡',
         'present_mindmap': '思维导图',
+        'trace_concept_graph': '知识图谱诊断',
+        'get_learning_timeline': '认知演变时间线',
         'search_persona_quotes': '角色语录库',
         'save_persona_quote': '收藏角色语录',
     }
@@ -354,6 +356,17 @@ def _digest_result(name: str, value: Any) -> str:
         rels = int(value.get('relation_count') or 0)
         rel_tag = f' · {rels} 条跨分支关联' if rels else ''
         return f'已生成思维导图《{title}》（{nodes} 节点{rel_tag}）'
+    if name == 'trace_concept_graph':
+        if not value.get('found'):
+            return f'图谱诊断：未找到《{str(value.get("query") or "")[:40]}》'
+        cname = str((value.get('concept') or {}).get('name') or '')[:40]
+        gaps = len(value.get('prerequisite_gaps') or [])
+        paths = len(value.get('learning_paths') or [])
+        return f'图谱诊断《{cname}》：{gaps} 个前置缺口 · {paths} 条学习路径'
+    if name == 'get_learning_timeline':
+        trans = len(value.get('memory_transitions') or [])
+        miles = len(value.get('coach_milestones') or [])
+        return f'认知演变时间线：{trans} 条状态演进 · {miles} 条对话里程碑'
     if name == 'inspect_material_image':
         title = ' '.join(str(value.get('title') or '').split())[:110]
         return f'已读取原图《{title}》' if title else '已读取原图细节'

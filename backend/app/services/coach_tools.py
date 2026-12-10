@@ -186,6 +186,25 @@ async def execute_coach_read_tool(user_id: int, name: str, args: dict[str, Any],
                 payload['hint'] = f"调用 inspect_material_image(material_id={row.id}) 直接查看原图。"
             return payload
 
+        if name == 'trace_concept_graph':
+            from app.services.knowledge_path_service import diagnose_concept_graph
+            return await diagnose_concept_graph(
+                db,
+                user_id=user_id,
+                concept_query=str(args['concept']),
+                target_concept_query=args.get('target_concept'),
+                depth=int(args.get('depth', 2)),
+            )
+
+        if name == 'get_learning_timeline':
+            from app.services.cognitive_evolution_service import build_cognitive_evolution_timeline
+            return await build_cognitive_evolution_timeline(
+                db,
+                user_id=user_id,
+                query=str(args.get('query') or ''),
+                limit=int(args.get('limit', 8)),
+            )
+
         if name == 'search_memories':
             from app.services.context_policy import ContextRequest
             from app.services.memory_context_service import select_memory_context, select_memory_candidates

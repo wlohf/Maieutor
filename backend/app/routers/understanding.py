@@ -1,4 +1,4 @@
-"""Functional entry points for provisional understanding, independent of Neo4j."""
+"""Functional entry points for provisional understanding (SQL-native)."""
 from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -14,7 +14,7 @@ from app.schemas.understanding import PreferenceUpdate, HypothesisReview
 from app.services.experience_service import live_experiences, public_experience, refresh_experiences
 from app.services.hypothesis_service import hypothesis_dto, review_hypothesis, evaluate_all
 from app.services.understanding_runtime import enqueue_understanding
-from app.services.graphiti_episode_service import search_episode_memory, meaningful
+from app.services.episode_recall_service import search_episode_memory, meaningful
 from app.services.agent_budget_service import understanding_usage_summary
 from app.utils.utc import utc_now_db, to_utc_iso
 from app.utils.mutation_lock import lock_user_mutation
@@ -61,7 +61,7 @@ async def overview(db: AsyncSession = Depends(get_db), user: User = Depends(get_
     usage = understanding_usage_summary([c for cp in checkpoints for c in (cp or {}).get('calls', []) if c.get('date') == today])
     eligible = [r for r in live if meaningful(r)]
     return {'preferences': preferences(pref), 'capabilities': {'sql_understanding': settings.UNDERSTANDING_ENABLED,
-        'graphiti_episodes': settings.GRAPHITI_EPISODES_ENABLED, 'retrieval': 'entity_linked_lexical'},
+        'graphiti_episodes': False, 'retrieval': 'sql_chronological_lexical'},
         'daily_usage': {**usage, 'date_utc': today, 'call_limit': settings.UNDERSTANDING_DAILY_MODEL_CALLS,
             'token_limit': settings.UNDERSTANDING_DAILY_TOKENS},
         'graph_projection': {'eligible': len(eligible), 'saved': sum(bool(r.extraction) for r in eligible),
@@ -73,8 +73,8 @@ async def overview(db: AsyncSession = Depends(get_db), user: User = Depends(get_
 
 @router.put('/preferences')
 async def set_preferences(body: PreferenceUpdate, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
-    if body.graph_enabled and not settings.GRAPHITI_EPISODES_ENABLED:
-        raise HTTPException(409, '部署尚未启用 Graphiti 经历增强，SQL 分析仍可用')
+    if body.graph_enabled:
+        raise HTTPException(409, '历史经历检索已收敛为 PostgreSQL 原生实现，SQL 阶段性分析可直接使用')
     await lock_user_mutation(db, user.id)
     pref = await db.get(UnderstandingPreference, user.id)
     if pref is None:
@@ -113,9 +113,8 @@ async def retry_job(ident: str, body: JobRequest, db: AsyncSession = Depends(get
         raise HTTPException(409, '请先开启对应分析功能')
     if old.task == 'analyze' and not pref.analysis_enabled:
         raise HTTPException(409, '请先启用阶段性分析')
-    if old.task in {'graph_rebuild', 'graph_reextract', 'graph_drain'} and (
-        not settings.GRAPHITI_EPISODES_ENABLED or not pref.graph_enabled):
-        raise HTTPException(409, '请先开启 Graphiti 经历增强')
+    if old.task in {'graph_rebuild', 'graph_reextract', 'graph_drain'}:
+        raise HTTPException(409, '历史经历检索已收敛为 PostgreSQL 原生实现，无需单独图重建任务')
     job = await enqueue_understanding(db, user.id, task=old.task, run_key='retry:' + ident + ':' + body.request_id,
         payload={**(old.payload or {}), 'retry_of': ident})
     if not job.checkpoint.get('retry_initialized'):
@@ -218,21 +217,7 @@ async def memory(q: str = Query(default='上次卡在哪里，试过什么，现
 @router.post('/graph/{action}', status_code=202)
 async def graph_action(action: str, body: GraphJobRequest, experience_id: str | None = None,
                        db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    del body, experience_id, db, user
     if action not in {'rebuild', 'reextract', 'cleanup'}:
         raise HTTPException(404)
-    await lock_user_mutation(db, user.id)
-    pref = await db.get(UnderstandingPreference, user.id)
-    if not settings.GRAPHITI_EPISODES_ENABLED or not pref or (action != 'cleanup' and
-        (not settings.UNDERSTANDING_ENABLED or not pref.graph_enabled)):
-        raise HTTPException(409, 'Graphiti 经历增强未开启')
-    if action == 'reextract':
-        live, _ = await live_experiences(db, user.id)
-        owned = next((r for r in live if r.id == experience_id and meaningful(r)), None)
-        if owned is None:
-            raise HTTPException(404, '经历不存在')
-        if body.experience_version != owned.source_version:
-            raise HTTPException(409, '依据版本已变化，请重新查看后再抽取')
-    job = await enqueue_understanding(db, user.id, task='graph_' + action,
-        run_key=action + ':' + body.request_id, payload={'experience_id': experience_id, 'experience_version': body.experience_version})
-    await db.commit()
-    return job_dto(job)
+    raise HTTPException(410, '外部图经历投影已移除，系统直接使用 PostgreSQL 原始经历与认知演变时间线')

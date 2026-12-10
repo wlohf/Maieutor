@@ -862,32 +862,24 @@ def create_material_retrieval_backend(
     mode: str = "hybrid",
     rag: Optional[RAGService] = None,
 ) -> MaterialRetrievalBackend:
+    del rag
     normalized = (mode or "hybrid").strip().lower()
-    semantic = ChromaMaterialRetrievalBackend(db, rag=rag)
     keyword = KeywordMaterialRetrievalBackend(db)
-    if normalized in {"chroma", "semantic"}:
-        return semantic
-    if normalized in {"keyword", "bm25", "sparse"}:
+    if normalized in {"hybrid", "keyword", "bm25", "sparse", "sql", "chroma", "semantic"}:
         return keyword
-    if normalized == "hybrid":
-        return HybridMaterialRetrievalBackend(semantic, keyword)
     raise ValueError(f"Unsupported material retrieval backend: {mode}")
 
 
 class MaterialIndexRebuilder:
-    """User-scoped one-click Chroma rebuild without clearing other users' chunks."""
+    """User-scoped SQL retrieval projection rebuilder (ChromaDB removed)."""
 
     def __init__(self, db: AsyncSession, rag: Optional[RAGService] = None) -> None:
         self.db = db
         self.rag = rag or get_rag_service()
 
     async def _delete_user_chunks(self, user_id: int) -> None:
-        await self.rag.initialize()
-
-        def _delete() -> None:
-            self.rag._collection.delete(where={"user_id": str(user_id)})
-
-        await asyncio.to_thread(_delete)
+        del user_id
+        return None
 
     async def rebuild_user(
         self,

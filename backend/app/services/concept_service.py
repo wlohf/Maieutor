@@ -214,14 +214,6 @@ async def add_edge(
         )
     )
     await db.flush()
-    if settings.KNOWLEDGE_V2_ENABLED:
-        from app.services.knowledge_projection_service import enqueue_neo4j_user_rebuild
-
-        await enqueue_neo4j_user_rebuild(
-            db,
-            user_id=int(user_id),
-            force=True,
-        )
     return True
 
 
@@ -319,6 +311,13 @@ async def ingest_structure_concepts(
                     review_status="confirmed",
                 )
             ingested += 1
+    if ingested > 0:
+        try:
+            from app.services.mindmap_graph_service import enrich_material_concept_edges
+
+            await enrich_material_concept_edges(db, user_id=user_id, material_id=int(material_id))
+        except Exception as exc:
+            logger.warning("章节概念自动连边跳过 (material_id=%s): %s", material_id, exc)
     return ingested
 
 

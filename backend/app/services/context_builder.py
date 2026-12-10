@@ -337,6 +337,17 @@ async def _add_personal_context(builder, db, user_id, request: ContextRequest, *
                 builder.source_diagnostics["continuation"] = card.content["source_refs"]
         except Exception as exc:
             builder.source_diagnostics["continuation"] = {"degraded": True, "error_type": type(exc).__name__}
+    try:
+        from app.services.cognitive_evolution_service import compact_cognitive_evolution_brief
+        evolution = await compact_cognitive_evolution_brief(db, user_id=user_id, query=request.query)
+        if evolution:
+            builder.add("memory:cognitive_evolution", "state", evolution, priority=58)
+            builder.source_diagnostics["cognitive_evolution"] = {
+                "transitions": len(evolution.get("memory_transitions") or []),
+                "milestones": len(evolution.get("recent_coach_milestones") or []),
+            }
+    except Exception as exc:
+        builder.source_diagnostics["cognitive_evolution"] = {"degraded": True, "error_type": type(exc).__name__}
     if decision.needs_deep_recall:
         builder.add("memory:coverage", "state", {
             "needs_review": True,

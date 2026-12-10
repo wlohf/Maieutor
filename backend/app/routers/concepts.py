@@ -247,6 +247,24 @@ class ConnectionSubmitRequest(BaseModel):
     use_ai: bool = False
 
 
+@router.post("/enrich-edges")
+async def enrich_edges(
+    material_id: int | None = None,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """基于资料章节共现与章节顺序自动补全缺失的概念关系边（零 LLM 消耗，幂等）。"""
+    from app.services.mindmap_graph_service import enrich_material_concept_edges
+
+    result = await enrich_material_concept_edges(
+        db,
+        user_id=int(current_user.id),
+        material_id=material_id,
+    )
+    await db.commit()
+    return {"ok": True, **result}
+
+
 @router.post("/connection-practice/start")
 async def start_connection_practice(
     body: ConnectionStartRequest,

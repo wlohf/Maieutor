@@ -570,6 +570,14 @@ class RetrievalProjectionService:
         try:
             await self.rag.initialize()
             status = await self.rag.get_status(int(user_id))
+            if status.get("backend") == "postgresql_sql":
+                return await self._finish_version(
+                    projection,
+                    indexing_version,
+                    status="ready",
+                    vector_chunk_count=0,
+                    last_error=None,
+                )
             if not status.get("embedding_enabled"):
                 return await self._finish_version(projection, indexing_version, status="degraded",
                     last_error="未配置 embedding；SQL 关键词检索仍然可用。")
@@ -733,18 +741,8 @@ class RetrievalProjectionService:
 
         if material_ids is None:
             try:
-                user_rt = (
-                    await self.rag._ensure_user_runtime(int(user_id))
-                    if hasattr(self.rag, "_ensure_user_runtime")
-                    else None
-                )
-                if user_rt is not None:
-                    await self.rag.reset_index(
-                        "正在重建个人资料向量索引…",
-                        user_id=int(user_id),
-                    )
-                else:
-                    await self.rag.initialize()
+                await self.rag.initialize()
+                if getattr(self.rag, "_collection", None) is not None:
                     await asyncio.to_thread(
                         self.rag._collection.delete,
                         where={"user_id": str(user_id)},
@@ -769,7 +767,7 @@ class RetrievalProjectionService:
             )
             if projection["status"] == "ready":
                 indexed += 1
-                total_chunks += int(projection["vector_chunk_count"])
+                total_chunks += int(projection.get("chunk_count") or projection.get("vector_chunk_count") or 0)
             elif projection["status"] == "degraded":
                 degraded += 1
             else:
@@ -803,7 +801,8 @@ class RetrievalProjectionService:
 
     async def _forget_user_locked(self, user_id: int) -> dict[str, Any]:
         await self.rag.initialize()
-        await asyncio.to_thread(self.rag._collection.delete, where={"user_id": str(user_id)})
+        if getattr(self.rag, "_collection", None) is not None:
+            await asyncio.to_thread(self.rag._collection.delete, where={"user_id": str(user_id)})
         result = await self.db.execute(
             select(RetrievalProjection).where(RetrievalProjection.user_id == int(user_id))
         )

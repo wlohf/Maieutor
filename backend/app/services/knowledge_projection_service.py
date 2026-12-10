@@ -39,7 +39,6 @@ from app.utils.utc import to_utc_iso, utc_now_db
 OBJECT_TYPES = frozenset({"claim", "concept", "note_unit", "material_unit"})
 KNOWLEDGE_PROJECTION_TARGET = "chroma_knowledge"
 SPARSE_KNOWLEDGE_PROJECTION_TARGET = "sparse_knowledge"
-NEO4J_GRAPH_PROJECTION_TARGET = "neo4j_graph"
 
 
 def _sha256(value: str) -> str:
@@ -238,57 +237,6 @@ def _sparse_projection_enabled() -> bool:
     return str(settings.KNOWLEDGE_SPARSE_BACKEND or "reference").strip().casefold() != "reference"
 
 
-def _neo4j_projection_enabled() -> bool:
-    return bool(
-        str(settings.GRAPH_BACKEND or "sql").strip().casefold() == "neo4j"
-        or settings.NEO4J_GRAPH_SHADOW
-        or settings.NEO4J_GRAPH_ENABLED
-    )
-
-
-async def enqueue_neo4j_user_rebuild(
-    db: AsyncSession,
-    *,
-    user_id: int,
-    force: bool = False,
-) -> KnowledgeProjectionOutbox | None:
-    """Queue a rebuild-only graph projection without dropping in-flight dirtiness.
-
-    The normal slot is reused to keep the queue bounded. If that slot is already
-    processing and a mutation forces another rebuild, a fixed follow-up slot is
-    queued instead. The Neo4j worker serializes rebuilds per user, so repeated
-    mutations collapse into at most one pending follow-up rather than spawning an
-    unbounded number of full rebuild tasks.
-    """
-    if not _neo4j_projection_enabled():
-        return None
-    user_id = int(user_id)
-    primary = await enqueue_knowledge_projection(
-        db,
-        user_id=user_id,
-        aggregate_type="user",
-        aggregate_id=user_id,
-        operation="rebuild_user",
-        idempotency_key=f"neo4j:user:{user_id}:rebuild:v1",
-        payload={},
-        requeue_existing=bool(force),
-        projection_target=NEO4J_GRAPH_PROJECTION_TARGET,
-    )
-    if bool(force) and str(primary.status) == "processing":
-        return await enqueue_knowledge_projection(
-            db,
-            user_id=user_id,
-            aggregate_type="user",
-            aggregate_id=user_id,
-            operation="rebuild_user",
-            idempotency_key=f"neo4j:user:{user_id}:rebuild:followup:v1",
-            payload={"coalesced_followup": True},
-            requeue_existing=True,
-            projection_target=NEO4J_GRAPH_PROJECTION_TARGET,
-        )
-    return primary
-
-
 async def _enqueue_sparse_claim_projection(
     db: AsyncSession,
     *,
@@ -339,15 +287,7 @@ async def enqueue_knowledge_object_projection(
     force: bool = False,
     mark_graph_dirty: bool = True,
 ) -> KnowledgeProjectionOutbox:
-    if mark_graph_dirty:
-        # Neo4j remains rebuild-only in this phase. Any graph-affecting object
-        # mutation requeues the single per-user rebuild command so a processed
-        # historical row cannot make a later projection appear caught up.
-        await enqueue_neo4j_user_rebuild(
-            db,
-            user_id=int(user_id),
-            force=True,
-        )
+    del mark_graph_dirty
     if str(object_type) == "claim":
         await mark_sparse_knowledge_dirty(
             db,
@@ -402,12 +342,7 @@ async def enqueue_knowledge_projection_delete(
     object_id: int,
     mark_graph_dirty: bool = True,
 ) -> KnowledgeProjectionOutbox:
-    if mark_graph_dirty:
-        await enqueue_neo4j_user_rebuild(
-            db,
-            user_id=int(user_id),
-            force=True,
-        )
+    del mark_graph_dirty
     if str(object_type) == "claim":
         await mark_sparse_knowledge_dirty(
             db,
@@ -442,11 +377,6 @@ async def enqueue_user_knowledge_rebuild(
     force: bool = False,
 ) -> KnowledgeProjectionOutbox:
     await mark_sparse_knowledge_dirty(db, user_id=int(user_id))
-    await enqueue_neo4j_user_rebuild(
-        db,
-        user_id=int(user_id),
-        force=bool(force),
-    )
     if _sparse_projection_enabled():
         await enqueue_knowledge_projection(
             db,
@@ -795,23 +725,12 @@ async def claim_next_knowledge_projection(
             & (KnowledgeProjectionOutbox.locked_at <= cutoff)
         ),
     )
-    other_graph_task = aliased(KnowledgeProjectionOutbox)
-    neo4j_user_serialized = or_(
-        KnowledgeProjectionOutbox.projection_target != NEO4J_GRAPH_PROJECTION_TARGET,
-        ~exists().where(
-            other_graph_task.user_id == KnowledgeProjectionOutbox.user_id,
-            other_graph_task.projection_target == NEO4J_GRAPH_PROJECTION_TARGET,
-            other_graph_task.status == "processing",
-            other_graph_task.id != KnowledgeProjectionOutbox.id,
-        ),
-    )
     row = await db.scalar(
         select(KnowledgeProjectionOutbox)
         .where(
             eligible,
             KnowledgeProjectionOutbox.attempts < max(1, int(max_attempts)),
             KnowledgeProjectionOutbox.projection_target.in_(tuple(projection_targets)),
-            neo4j_user_serialized,
         )
         .order_by(
             KnowledgeProjectionOutbox.available_at,
@@ -877,66 +796,37 @@ async def process_claimed_knowledge_projection(
     degraded_error = None
     upsert_error = None
     external_error = None
-    if target == NEO4J_GRAPH_PROJECTION_TARGET or (
-        target == KNOWLEDGE_PROJECTION_TARGET and operation != "rebuild_user"
-    ):
+    if target == KNOWLEDGE_PROJECTION_TARGET and operation != "rebuild_user":
         try:
-            if target == NEO4J_GRAPH_PROJECTION_TARGET:
-                if operation != "rebuild_user":
-                    raise ValueError("Neo4j Shadow 投影当前只接受 rebuild_user。")
-                from app.services.graph_store.neo4j_store import Neo4jGraphStore
-
-                async with serialized_user_operation(db, namespace="neo4j-graph-rebuild", user_id=user_id):
-                    graph_store = Neo4jGraphStore(db)
-                    executor = getattr(graph_store, "executor", None)
-                    plan = _ProjectionIOPlan()
-                    try:
-                        if executor is None:
-                            # Adapters without an SQL-backed executor (including
-                            # lightweight GraphStore implementations) need no plan.
-                            await db.rollback()
-                            await graph_store.rebuild_user(user_id=user_id)
-                        else:
-                            graph_store.executor = plan
-                            await graph_store.rebuild_user(user_id=user_id)
-                            await db.rollback()
-                            for query, parameters in plan.commands:
-                                await executor.execute(query, parameters)
-                    finally:
-                        await db.rollback()
-                        if executor is not None:
-                            graph_store.executor = executor
-                        await graph_store.close()
-            else:
-                if object_type not in OBJECT_TYPES:
-                    raise ValueError("知识投影任务缺少有效 object_type。")
-                if operation != "delete":
-                    snapshot = await load_knowledge_object(db, user_id=user_id,
+            if object_type not in OBJECT_TYPES:
+                raise ValueError("知识投影任务缺少有效 object_type。")
+            if operation != "delete":
+                snapshot = await load_knowledge_object(db, user_id=user_id,
                         object_type=object_type, object_id=object_id)
-                config = knowledge_embedding_configuration()
-                projections = list((await db.scalars(
-                    select(KnowledgeEmbeddingProjection).where(
-                        KnowledgeEmbeddingProjection.user_id == user_id,
-                        KnowledgeEmbeddingProjection.object_type == object_type,
-                        KnowledgeEmbeddingProjection.object_id == object_id,
-                        KnowledgeEmbeddingProjection.status != "deleted",
-                    )
-                )).all())
-                deletes = [(str(p.vector_key), str(p.collection)) for p in projections
-                           if snapshot is None or p.configuration_fingerprint != config.fingerprint
-                           or (p.embedding_model == config.embedding_model and p.collection != config.collection)]
-                await db.rollback()
-                index = embedding_index or get_knowledge_embedding_index()
-                for vector_key, collection in deletes:
-                    await index.delete(vector_key=vector_key, collection=collection)
-                if snapshot is not None:
-                    try:
-                        await index.upsert(vector_key=snapshot.vector_key, text=snapshot.text,
-                                           metadata=snapshot.metadata)
-                    except KnowledgeEmbeddingUnavailable as exc:
-                        degraded_error = safe_exception_summary(exc)[:500]
-                    except Exception as exc:
-                        upsert_error = exc
+            config = knowledge_embedding_configuration()
+            projections = list((await db.scalars(
+                select(KnowledgeEmbeddingProjection).where(
+                    KnowledgeEmbeddingProjection.user_id == user_id,
+                    KnowledgeEmbeddingProjection.object_type == object_type,
+                    KnowledgeEmbeddingProjection.object_id == object_id,
+                    KnowledgeEmbeddingProjection.status != "deleted",
+                )
+            )).all())
+            deletes = [(str(p.vector_key), str(p.collection)) for p in projections
+                       if snapshot is None or p.configuration_fingerprint != config.fingerprint
+                       or (p.embedding_model == config.embedding_model and p.collection != config.collection)]
+            await db.rollback()
+            index = embedding_index or get_knowledge_embedding_index()
+            for vector_key, collection in deletes:
+                await index.delete(vector_key=vector_key, collection=collection)
+            if snapshot is not None:
+                try:
+                    await index.upsert(vector_key=snapshot.vector_key, text=snapshot.text,
+                                       metadata=snapshot.metadata)
+                except KnowledgeEmbeddingUnavailable as exc:
+                    degraded_error = safe_exception_summary(exc)[:500]
+                except Exception as exc:
+                    upsert_error = exc
         except Exception as exc:
             external_error = exc
         # Also release a read transaction if input construction failed. Never
@@ -956,9 +846,7 @@ async def process_claimed_knowledge_projection(
     try:
         if external_error is not None:
             raise external_error
-        if str(row.projection_target) == NEO4J_GRAPH_PROJECTION_TARGET:
-            pass  # Rebuilt outside the SQL transaction above.
-        elif str(row.projection_target) == SPARSE_KNOWLEDGE_PROJECTION_TARGET:
+        if str(row.projection_target) == SPARSE_KNOWLEDGE_PROJECTION_TARGET:
             sparse_index = create_sparse_knowledge_index(db)
             if row.operation == "rebuild_user":
                 await sparse_index.rebuild_user(user_id=int(row.user_id))

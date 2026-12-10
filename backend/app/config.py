@@ -112,7 +112,7 @@ class Settings(BaseSettings):
     RAG_TOP_K: int = 5
     RAG_SIMILARITY_THRESHOLD: float = 0.3
     RAG_COLLECTION_NAME: str = "study_materials"
-    SMALL_MATERIAL_THRESHOLD: int = 4000
+    SMALL_MATERIAL_THRESHOLD: int = 30000
     MATERIAL_UPLOAD_MAX_MB: int = 200
     IMAGE_UPLOAD_MAX_MB: int = 50
     MAX_REQUEST_BODY_MB: int = 20
@@ -146,29 +146,15 @@ class Settings(BaseSettings):
     PUBLIC_DEMO_LOGIN_PASSWORD: str = ""
     PUBLIC_DEMO_ACCESS_KEY: str = ""
     AGENT_LLM_PLANNER_TIMEOUT_SECONDS: float = 12.0
-    # Mnemox V2 feature flags remain opt-in. Stage 6 ended 2026-09-04 with
-    # Neo4j/Graphiti default-runtime NO-GO. Stage 7 adds an explicit graph
-    # backend selector while keeping SQL as the default and canonical source.
+    # Canonical graph & temporal memory run natively on PostgreSQL / SQLite.
     KNOWLEDGE_V2_ENABLED: bool = False
     KNOWLEDGE_LLM_EXTRACTION_ENABLED: bool = False
     ASSOCIATION_V2_ENABLED: bool = False
     ASSOCIATION_V2_SHADOW: bool = False
     ASSOCIATION_MULTIHOP_EXPLANATION_ENABLED: bool = False
-    KNOWLEDGE_PATH_ENABLED: bool = False
+    KNOWLEDGE_PATH_ENABLED: bool = True
     KNOWLEDGE_SEMANTIC_AUTO_RESOLVE_ENABLED: bool = False
-    GRAPH_BACKEND: Literal["sql", "neo4j"] = "sql"
-    # Stage 7 rollout gate. When Neo4j is selected, reads still require the
-    # current user to be admitted by this stable cohort policy and to have a
-    # caught-up projection. Explicit user IDs are useful for canary accounts.
-    NEO4J_GRAPH_ROLLOUT_PERCENT: int = Field(default=100, ge=0, le=100)
-    NEO4J_GRAPH_ROLLOUT_USER_IDS: str = Field(default="", max_length=2_000)
-    NEO4J_GRAPH_ENABLED: bool = False
-    NEO4J_GRAPH_SHADOW: bool = False
-    NEO4J_URI: str = Field(default="bolt://localhost:7687", max_length=500)
-    NEO4J_USER: str = Field(default="neo4j", max_length=120)
-    NEO4J_PASSWORD: str = Field(default="", max_length=500)
-    NEO4J_DATABASE: str = Field(default="neo4j", min_length=1, max_length=120)
-    NEO4J_GRAPH_SHADOW_TIMEOUT_SECONDS: float = Field(default=2.0, ge=0.1, le=30.0)
+    GRAPH_BACKEND: Literal["sql"] = "sql"
     # Separate opt-ins: SQL understanding is available without Neo4j.
     # Memory projections are disposable. Existing SQL records remain authoritative.
     MEMORY_MULTIGRAIN_ENABLED: bool = True
@@ -209,14 +195,9 @@ class Settings(BaseSettings):
     TYPESAFE_MODEL: str = "jev-latest"
 
     UNDERSTANDING_ENABLED: bool = True
-    GRAPHITI_EPISODES_ENABLED: bool = False
     UNDERSTANDING_DAILY_MODEL_CALLS: int = Field(default=40, ge=1, le=500)
     UNDERSTANDING_DAILY_TOKENS: int = Field(default=160000, ge=1024, le=2000000)
     UNDERSTANDING_MODEL_TIMEOUT: float = Field(default=35, ge=1, le=120)
-
-    GRAPHITI_ENABLED: bool = False
-    GRAPHITI_SHADOW: bool = False
-    GRAPHITI_SHADOW_TIMEOUT_SECONDS: float = Field(default=5.0, ge=0.1, le=60.0)
     # Initial extraction safety and budget defaults. Stage 0 records and
     # validates them but does not start an extraction worker or model call.
     KNOWLEDGE_EXTRACTION_MAX_UNIT_CHARS: int = Field(default=8_000, ge=512, le=50_000)

@@ -92,15 +92,4 @@ async def create_claim_relation(
     if status == "confirmed":
         row.reviewed_at = utc_now_db()
     await db.flush()
-
-    # ClaimRelation is part of the Neo4j read model even though it does not
-    # change Claim embedding content. Requeue the rebuild-only projection on
-    # every relation mutation so a previously processed rebuild cannot go stale.
-    from app.services.knowledge_projection_service import enqueue_neo4j_user_rebuild
-
-    await enqueue_neo4j_user_rebuild(
-        db,
-        user_id=user_id,
-        force=True,
-    )
     return row

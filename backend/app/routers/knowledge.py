@@ -120,7 +120,7 @@ async def knowledge_learning_path(
     except KnowledgePathUnavailable as exc:
         raise HTTPException(
             status_code=503,
-            detail="Knowledge Path 需要已就绪的 Neo4j 图后端；当前高级路径能力不可用",
+            detail="知识路径查询当前不可用，请稍后重试",
         ) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=redact_sensitive_text(exc)) from exc

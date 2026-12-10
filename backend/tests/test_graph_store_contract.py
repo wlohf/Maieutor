@@ -1,12 +1,9 @@
-"""Stage 7 storage-neutral GraphStore contract tests."""
+"""Storage-neutral GraphStore contract tests (SQL-native canonical graph)."""
 from __future__ import annotations
 
 import unittest
-from unittest.mock import patch
 
-from app.config import settings
 from app.services.graph_store.base import (
-    GraphCapabilityUnsupported,
     GraphEdgeRef,
     GraphHit,
     GraphNodeRef,
@@ -42,32 +39,15 @@ class GraphPathDtoTests(unittest.TestCase):
 
 
 class GraphBackendSelectionTests(unittest.TestCase):
-    def test_sql_is_default_even_if_legacy_neo4j_flag_is_enabled(self):
-        with (
-            patch.object(settings, "GRAPH_BACKEND", "sql"),
-            patch.object(settings, "NEO4J_GRAPH_ENABLED", True),
-        ):
-            store = create_graph_store(None)  # type: ignore[arg-type]
+    def test_factory_always_returns_canonical_sql_graph_store(self):
+        store = create_graph_store(None)  # type: ignore[arg-type]
         self.assertIsInstance(store, SqlGraphStore)
-
-    def test_neo4j_selection_requires_explicit_credentials(self):
-        with (
-            patch.object(settings, "GRAPH_BACKEND", "neo4j"),
-            patch.object(settings, "NEO4J_PASSWORD", ""),
-        ):
-            with self.assertRaisesRegex(RuntimeError, "neo4j_graph_backend_not_configured"):
-                create_graph_store(None)  # type: ignore[arg-type]
-
-    def test_unknown_runtime_value_fails_closed(self):
-        with patch.object(settings, "GRAPH_BACKEND", "mystery"):
-            with self.assertRaisesRegex(ValueError, "unsupported_graph_backend:mystery"):
-                create_graph_store(None)  # type: ignore[arg-type]
 
 
 class FallbackGraphStoreTests(unittest.IsolatedAsyncioTestCase):
     async def test_read_failure_falls_back_without_exposing_exception_message(self):
         class BrokenPrimary:
-            backend = "neo4j"
+            backend = "external"
 
             async def expand_claims(self, **_kwargs):
                 raise RuntimeError("MATCH secret-user-query-body")
@@ -88,61 +68,3 @@ class FallbackGraphStoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(store.last_diagnostics["fallback_succeeded"])
         self.assertEqual(store.last_diagnostics["primary_error_type"], "RuntimeError")
         self.assertNotIn("secret-user-query-body", repr(store.last_diagnostics))
-
-    async def test_health_distinguishes_primary_failure_from_serving_fallback(self):
-        class UnhealthyPrimary:
-            backend = "neo4j"
-
-            async def health(self):
-                return {"ok": False, "backend": "neo4j", "error": "connection refused"}
-
-        class HealthyFallback:
-            async def health(self):
-                return {"ok": True, "backend": "sql", "authoritative": True}
-
-        store = FallbackGraphStore(UnhealthyPrimary(), HealthyFallback())  # type: ignore[arg-type]
-        health = await store.health()
-        self.assertFalse(health["ok"])
-        self.assertTrue(health["serving_ok"])
-        self.assertTrue(health["fallback_available"])
-
-    async def test_projection_rebuild_failure_does_not_fallback(self):
-        calls: list[str] = []
-
-        class BrokenPrimary:
-            backend = "neo4j"
-
-            async def rebuild_user(self, **_kwargs):
-                raise RuntimeError("projection unavailable")
-
-        class SqlFallback:
-            async def rebuild_user(self, **_kwargs):
-                calls.append("fallback")
-                return {"rebuilt": False}
-
-        store = FallbackGraphStore(BrokenPrimary(), SqlFallback())  # type: ignore[arg-type]
-        with self.assertRaisesRegex(RuntimeError, "projection unavailable"):
-            await store.rebuild_user(user_id=1)
-        self.assertEqual(calls, [])
-
-
-class SqlGraphCapabilityTests(unittest.IsolatedAsyncioTestCase):
-    async def test_generic_concept_path_search_is_explicitly_not_implemented(self):
-        store = SqlGraphStore(None)  # type: ignore[arg-type]
-        with self.assertRaisesRegex(
-            GraphCapabilityUnsupported,
-            "concept_path_search_not_supported_by_sql_backend",
-        ):
-            await store.find_concept_paths(
-                user_id=1,
-                start_concept_ids=(10,),
-                target_concept_ids=(20,),
-                relation_types=("prerequisite_of",),
-                direction="outgoing",
-                max_depth=4,
-                limit=3,
-            )
-
-
-if __name__ == "__main__":
-    unittest.main()

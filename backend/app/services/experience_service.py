@@ -10,7 +10,7 @@ from app.models.coach import CoachActionAttempt, CoachNudge
 from app.models.daily_plan import DailyPlan
 from app.models.goal import Goal, Task
 from app.models.pomodoro import Pomodoro
-from app.models.memory import UserMemory
+from app.models.memory import ConversationSummary, UserMemory
 from app.models.understanding import Experience, BehavioralHypothesis, HypothesisRevision
 from app.services.behavior_evidence_service import read_focus_evidence, resolve_analysis_time_zone
 from app.utils.utc import utc_now_db, to_db_utc, to_utc_iso
@@ -125,6 +125,33 @@ async def canonical_experiences(db, user_id, *, now=None):
             'independence_day': day, 'epistemic_type': 'action_record',
             'quality_flags': ['derived_action_link', 'not_independent_evidence'] +
                 (['outcome_unknown'] if not a.completed_at else [])}, occurred, a.updated_at, f'day:{day}')
+    summaries = (await db.scalars(select(ConversationSummary).where(
+        ConversationSummary.user_id == user_id)
+        .order_by(ConversationSummary.updated_at.desc()).limit(120)
+        .execution_options(populate_existing=True))).all()
+    for s in summaries:
+        def _jlist(raw):
+            try:
+                vals = json.loads(raw) if raw else []
+                return [str(v).strip() for v in vals if str(v).strip()] if isinstance(vals, list) else []
+            except (TypeError, ValueError, json.JSONDecodeError):
+                return []
+        topics = _jlist(s.topics)[:4]
+        confusions = _jlist(s.confusions)[:3]
+        misconceptions = _jlist(s.misconceptions)[:3]
+        decisions = _jlist(s.decisions)[:2]
+        summary_text = str(s.summary or '').strip()[:360]
+        if not (summary_text or confusions or misconceptions or topics):
+            continue
+        occurred = s.last_message_at or s.updated_at
+        day = occurred.replace(tzinfo=timezone.utc).astimezone(ZoneInfo(tz)).date().isoformat() if occurred else None
+        put('coach', f'digest:{s.conversation_id}', {
+            'summary': summary_text, 'topics': topics,
+            'confusions': confusions, 'misconceptions': misconceptions, 'decisions': decisions,
+            'outcome': 'completed', 'evolution': bool(confusions or misconceptions or decisions),
+            'independence_day': day, 'epistemic_type': 'coach_digest',
+            'quality_flags': ['derived_conversation_digest']},
+            occurred, s.updated_at, f'day:{day}' if day else f'conv:{s.conversation_id}')
     return data, incomplete
 
 
