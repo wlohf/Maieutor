@@ -132,7 +132,12 @@ function cleanNodeLabel(raw: string): string {
   if ((text.startsWith('"') && text.endsWith('"')) || (text.startsWith("'") && text.endsWith("'"))) {
     text = text.slice(1, -1).trim()
   }
-  return text.replace(/<br\s*\/?>/gi, ' ').replace(/\s+/g, ' ').trim()
+  return text
+    .replace(/<br\s*\/?>/gi, '\n')
+    .split('\n')
+    .map(part => part.replace(/\s+/g, ' ').trim())
+    .filter(Boolean)
+    .join('\n')
 }
 
 export function looksLikeAsciiTree(code: string): boolean {
@@ -186,7 +191,7 @@ export function isMindmapSource(lang: string, code: string): boolean {
 }
 
 function normalizeMatchKey(text: string): string {
-  return text.trim().toLowerCase().replace(/\s+/g, ' ')
+  return text.replace(/<br\s*\/?>/gi, ' ').trim().toLowerCase().replace(/\s+/g, ' ')
 }
 
 function findNodeByRef(root: MindmapNode, ref: string): MindmapNode | null {
