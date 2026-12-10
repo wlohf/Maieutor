@@ -27,13 +27,22 @@ const operations: Record<string, string> = {
   conversation_digest: '对话摘要',
 }
 
-function safeLabel(value: string | null) {
+const UNSAFE_LABEL_RE = /https?:\/\/|[{}<>]|\bbearer\s+|\b(?:sk[-_]|AIza|gsk_|xai-)[\w-]{8,}|\b(?:api[_-]?key|token|secret|password)\s*[:=]\s*\S/i
+
+function safeLabel(value: string | null | undefined) {
   if (!value) return ''
   const label = value.trim()
   // These fields are application-authored labels and instructions. Drop legacy
   // values that resemble a returned URL, response body, or credential.
-  if (/https?:\/\/|[{}<>]|\bbearer\s+|\b(?:sk[-_]|AIza|gsk_|xai-)[\w-]{8,}|\b(?:api[_-]?key|token|secret|password)\s*[:=]\s*\S/i.test(label)) return ''
+  if (UNSAFE_LABEL_RE.test(label)) return ''
   return tr(label)
+}
+
+function safeIdentifier(value: string | null | undefined) {
+  if (!value) return ''
+  const label = value.trim()
+  if (UNSAFE_LABEL_RE.test(label)) return ''
+  return label
 }
 
 export function AIIssuePanel({ autoFocus, checkingDisabled, onCheckSettings, onInspectIssue }: AIIssuePanelProps) {
@@ -121,6 +130,15 @@ export function AIIssuePanel({ autoFocus, checkingDisabled, onCheckSettings, onI
           : providedInstruction && !(localeTag() === 'en-US' && /[\u3400-\u9fff]/.test(providedInstruction))
             ? providedInstruction : instruction
         const activeAction = pending?.id === issue.id ? pending.action : null
+        const providerLabel = safeIdentifier(issue.provider_display_name) || safeIdentifier(issue.provider_name)
+        const modelLabel = safeIdentifier(issue.model_name)
+        const sourceTag = modelLabel
+          ? (issue.model_source === 'provider_default'
+              ? tr('默认模型')
+              : issue.model_source === 'scenario_route'
+                ? tr('场景路由')
+                : '')
+          : ''
 
         return (
           <li className={s.item} key={issue.id}>
@@ -128,6 +146,15 @@ export function AIIssuePanel({ autoFocus, checkingDisabled, onCheckSettings, onI
               <h4>{title}</h4>
               <Badge tone={retrying ? 'warning' : 'danger'}>{retrying ? tr('正在重试') : tr('已暂停')}</Badge>
             </div>
+            {(providerLabel || modelLabel) && (
+              <p className={s.target}>
+                <span className={s.targetLabel}>{modelLabel ? tr('命中模型') : tr('命中连接')}</span>
+                {providerLabel && <span className={s.targetProvider}>{providerLabel}</span>}
+                {providerLabel && modelLabel && <span aria-hidden="true">·</span>}
+                {modelLabel && <code className={s.targetModel}>{modelLabel}</code>}
+                {sourceTag && <span className={s.targetSource}>{sourceTag}</span>}
+              </p>
+            )}
             <p className={s.cause}>{cause}</p>
             <p className={s.progress}>
               {trf('尝试 {0}/{1}', [numbers.format(issue.attempts), numbers.format(issue.max_attempts || query.data?.retry_limit || 0)])}

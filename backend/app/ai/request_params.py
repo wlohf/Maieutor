@@ -52,7 +52,7 @@ def omit_sampling_parameters(model: str) -> bool:
 def is_thinking_model(model: str) -> bool:
     name = _model_id(model)
     return (omit_sampling_parameters(model)
-            or bool(re.search(r"(?<![a-z0-9])deepseek[-_](?:reasoner|v4(?:[.\-_]|$))", name))
+            or bool(re.search(r"(?<![a-z0-9])deepseek[-_](?:reasoner|v4(?:[.\-_]|$)|flash(?:[.\-_]|$))", name))
             or bool(re.search(r"(?<![a-z0-9])thinking(?=$|[.\-_\[\s])", name)))
 
 

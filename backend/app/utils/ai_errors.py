@@ -48,6 +48,14 @@ class AIFailure:
         }
 
 
+class DigestFormatError(Exception):
+    """Raised when a model returns malformed or unusable structured digest output."""
+
+    def __init__(self, message: str = "digest output format invalid", *, truncated: bool = False):
+        super().__init__(message)
+        self.truncated = truncated
+
+
 def _provider_fields(exc: Exception) -> tuple[int | None, set[str], str | None, str]:
     response = getattr(exc, "response", None)
     status = next((value for value in (
@@ -106,6 +114,14 @@ def _classify(exc: Exception) -> AIFailure:
             retryable=False,
             configuration=False,
         )
+    if isinstance(exc, DigestFormatError):
+        return AIFailure(
+            "digest_output_invalid",
+            "模型本次生成的摘要格式不完整，系统将自动重试。",
+            "请等待系统自动重试。若多次失败，可在 AI 设置中切换更稳定的模型。",
+            retryable=True,
+            configuration=False,
+        )
     status, codes, upstream, lower = _provider_fields(exc)
 
     def failure(code, message, action=_SETTINGS, *, retryable=False, configuration=False):
@@ -144,8 +160,12 @@ def _classify(exc: Exception) -> AIFailure:
     if any(marker in lower for marker in (
         "没有返回回复内容", "模型没有返回内容", "返回空响应",
     )):
-        return failure("empty_response", "模型没有返回回复内容，当前可能不可用。",
-                       "请在 AI 设置中选择其他可用模型并测试连接。")
+        return failure(
+            "empty_response",
+            "模型没有返回回复内容，当前可能不可用。",
+            "请等待系统自动重试，或在 AI 设置中选择其他可用模型并测试连接。",
+            retryable=True,
+        )
     if codes & _FORBIDDEN or status == 403:
         return failure("provider_forbidden", "AI 供应商拒绝了当前账号的请求。",
                        "请检查 API Key 的权限、模型访问权限和供应商的账号限制。", configuration=True)

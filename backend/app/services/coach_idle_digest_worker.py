@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from datetime import datetime, timedelta
 
 from sqlalchemy import and_, exists, func, or_, select, text
@@ -10,19 +11,31 @@ from sqlalchemy.orm import aliased
 
 from app.config import settings
 from app.models.ai_issue import AIIssue
+from app.models.ai_settings import AIProviderSetting
 from app.models.chat import ChatConversation, ChatMessage, ChatTurn
 from app.models.memory import ConversationSummary
 from app.models.external_chat import ExternalChatSession, ExternalChatSettings
 from app.services.ai_issue_service import DIGEST_OPERATION, INTERRUPTED, record_failure, resolve_issue, retry_limit
 from app.utils.ai_errors import classify_ai_failure
+from app.utils.provider_credentials import user_provider_key
 from app.utils.utc import utc_now_db
 from app.services.agent_job_recovery_service import STALE_STREAM_SECONDS, active_streaming_message
 
 logger = logging.getLogger(__name__)
 
 _IDLOCK_NAMESPACE = 620312
-_TIMEOUT = 90
-_LEASE = timedelta(minutes=3)
+_TIMEOUT = 180
+_LEASE = timedelta(minutes=5)
+
+
+async def _user_has_configured_ai_key(db, user_id: int) -> bool:
+    rows = (await db.scalars(select(AIProviderSetting).where(
+        AIProviderSetting.user_id == user_id,
+        AIProviderSetting.enabled.is_(True),
+        AIProviderSetting.credential_source == "user",
+        func.trim(func.coalesce(AIProviderSetting.api_key, "")) != "",
+    ))).all()
+    return any(bool(user_provider_key(row)) for row in rows)
 
 
 def _eligible_jobs(now: datetime, *, idle: bool, retry_only: bool = False):
@@ -60,7 +73,13 @@ def _eligible_jobs(now: datetime, *, idle: bool, retry_only: bool = False):
             ),
         ),
     ))
-    initial = and_(pending, or_(AIIssue.id.is_(None), AIIssue.status == "resolved"))
+    has_user_key = exists(select(AIProviderSetting.id).where(
+        AIProviderSetting.user_id == ChatConversation.user_id,
+        AIProviderSetting.enabled.is_(True),
+        AIProviderSetting.credential_source == "user",
+        func.trim(func.coalesce(AIProviderSetting.api_key, "")) != "",
+    ))
+    initial = and_(pending, has_user_key, or_(AIIssue.id.is_(None), AIIssue.status == "resolved"))
     if idle:
         idle_minutes = max(1, int(getattr(settings, "COACH_IDLE_DIGEST_MINUTES", 30)))
         initial = and_(initial, ChatConversation.updated_at <= now - timedelta(minutes=idle_minutes))
@@ -138,6 +157,9 @@ async def _reserve_digest(session_factory, user_id: int, conversation_id: int, *
             AIIssue.operation == DIGEST_OPERATION,
         ).with_for_update())
         if issue is None or issue.status == "resolved":
+            if not await _user_has_configured_ai_key(db, user_id):
+                await db.commit()
+                return None
             if issue is None:
                 issue = AIIssue(user_id=user_id, conversation_id=conversation_id, operation=DIGEST_OPERATION)
                 db.add(issue)
@@ -171,7 +193,7 @@ async def _claimed_issue(db, claim):
 async def run_digest_job(session_factory, user_id: int, conversation_id: int, *,
                          force: bool = False, now: datetime | None = None, retry_only: bool = False) -> str:
     """Reserve an attempt before calling the provider and fence late DB writes."""
-    from app.services.conversation_digest_service import run_conversation_digest
+    from app.services.conversation_digest_service import _DIGEST_META, run_conversation_digest
 
     claim = await _reserve_digest(session_factory, user_id, conversation_id,
                                   now=now or utc_now_db(), force=force, retry_only=retry_only)
@@ -184,6 +206,9 @@ async def run_digest_job(session_factory, user_id: int, conversation_id: int, *,
         nonlocal provider_name
         provider_name = name
 
+    started = time.monotonic()
+    digest_meta: dict[str, object] = {"model": None, "truncated": False}
+    meta_token = _DIGEST_META.set(digest_meta)
     try:
         async with session_factory() as db:
             result = await asyncio.wait_for(
@@ -221,6 +246,10 @@ async def run_digest_job(session_factory, user_id: int, conversation_id: int, *,
     except Exception as exc:
         failure = classify_ai_failure(exc)
         is_storage_error = failure.code == "internal_storage_error"
+        elapsed_ms = int((time.monotonic() - started) * 1000)
+        exc_type = type(exc).__name__
+        model_name = digest_meta.get("model")
+        truncated = bool(digest_meta.get("truncated") or getattr(exc, "truncated", False))
         async with session_factory() as db:
             issue = await _claimed_issue(db, claim)
             if issue is None:
@@ -235,14 +264,19 @@ async def run_digest_job(session_factory, user_id: int, conversation_id: int, *,
             constraint = getattr(getattr(orig, "diag", None), "constraint_name", None)
             pgcode = getattr(orig, "pgcode", None)
             logger.error(
-                "Conversation digest persistence failed owner=%s conversation=%s code=%s exc_type=%s orig_type=%s pgcode=%s constraint=%s",
-                user_id, conversation_id, failure.code, type(exc).__name__,
-                type(orig).__name__ if orig is not None else None, pgcode, constraint,
+                "Conversation digest persistence failed owner=%s conversation=%s code=%s exc_type=%s orig_type=%s pgcode=%s constraint=%s elapsed_ms=%d",
+                user_id, conversation_id, failure.code, exc_type,
+                type(orig).__name__ if orig is not None else None, pgcode, constraint, elapsed_ms,
             )
         else:
-            logger.warning("Conversation digest failed owner=%s conversation=%s code=%s status=%s",
-                           user_id, conversation_id, failure.code, failure.upstream_status)
+            logger.warning(
+                "Conversation digest failed owner=%s conversation=%s code=%s status=%s exc_type=%s model=%s elapsed_ms=%d truncated=%s",
+                user_id, conversation_id, failure.code, failure.upstream_status,
+                exc_type, model_name, elapsed_ms, truncated,
+            )
         return "failed"
+    finally:
+        _DIGEST_META.reset(meta_token)
 
 
 async def run_idle_digest_iteration(session_factory, *, now: datetime | None = None,

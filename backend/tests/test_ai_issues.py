@@ -14,13 +14,22 @@ from app.auth import create_access_token
 from app.config import settings
 from app.database import Base, get_db
 from app.models.ai_issue import AIIssue
+from app.models.ai_routing import AIRoutingSetting
+from app.models.ai_settings import AIProviderSetting
 from app.models.chat import ChatConversation, ChatMessage
 from app.models.memory import ConversationSummary
 from app.models.notification import UserNotification
 from app.models.user import User
 from app.routers.ai_issues import router
 from app.services.ai_issue_service import retry_limit
-from app.services.coach_idle_digest_worker import run_digest_job, run_idle_digest_iteration
+from app.services.coach_idle_digest_worker import (
+    _LEASE,
+    _TIMEOUT,
+    idle_digest_candidates,
+    run_digest_job,
+    run_idle_digest_iteration,
+)
+from app.utils.secret_crypto import encrypt_secret
 from app.utils.utc import utc_now_db
 
 DIGEST = "app.services.conversation_digest_service.run_conversation_digest"
@@ -38,6 +47,13 @@ async def state(tmp_path):
         for name in ("one", "two"):
             db.add(User(username=name, email=f"{name}@example.test", hashed_password="mock"))
         await db.flush()
+        for owner in (1, 2):
+            db.add(AIProviderSetting(
+                user_id=owner, provider_name="openai", display_name="OpenAI",
+                api_protocol="chat_completions", api_key=encrypt_secret("sk-test-configured"),
+                credential_source="user", base_url="https://api.openai.com/v1",
+                model="gpt-4o", enabled=True, is_active=True,
+            ))
         for owner in (1, 1, 2):
             conv = ChatConversation(user_id=owner, title="synthetic", updated_at=now - timedelta(hours=1))
             db.add(conv)
@@ -98,7 +114,8 @@ async def test_owner_pause_dismissal_fairness_api_and_manual_success(state, api,
     assert page["retry_limit"] == 3
     assert set(issue) == {
         "id", "operation", "title", "code", "message", "action", "status", "attempts", "max_attempts",
-        "retryable", "next_retry_at", "upstream_status", "provider_name", "model_name", "created_at", "updated_at",
+        "retryable", "next_retry_at", "upstream_status", "provider_name", "provider_display_name",
+        "model_name", "model_source", "created_at", "updated_at",
     }
     assert issue["status"] == "paused" and issue["attempts"] == 1 and not issue["retryable"]
     assert issue["operation"] == "conversation_digest" and issue["code"] == "api_key_missing"
@@ -194,8 +211,9 @@ async def test_default_budget_and_crashed_reservation_survive_new_engine(state, 
     engine = create_async_engine(url)
     try:
         restarted = async_sessionmaker(engine, expire_on_commit=False)
+        assert _LEASE.total_seconds() > _TIMEOUT
         assert (await run_idle_digest_iteration(restarted, now=now, retry_only=True))["attempted"] == 0
-        now += timedelta(minutes=3)
+        now += _LEASE
         assert (await run_idle_digest_iteration(restarted, now=now, retry_only=True))["attempted"] == 0
         async with restarted() as db:
             issue, = (await db.scalars(select(AIIssue))).all()
@@ -218,6 +236,18 @@ async def test_default_budget_and_crashed_reservation_survive_new_engine(state, 
 @pytest.mark.asyncio
 async def test_real_missing_provider_bound_to_owner_and_new_chat_does_not_bypass(state):
     factory, now, _ = state
+    # User 1 has a configured primary key, but routes conversation_digest to a second provider without a key.
+    async with factory() as db:
+        db.add(AIProviderSetting(
+            user_id=1, provider_name="unconfigured-route", display_name="Broken Route",
+            api_protocol="chat_completions", api_key="", credential_source="legacy",
+            base_url="https://api.openai.com/v1", model="gpt-4o", enabled=True, is_active=False,
+        ))
+        db.add(AIRoutingSetting(
+            user_id=1, scenario="conversation_digest", provider_name="unconfigured-route", model="gpt-4o",
+        ))
+        await db.commit()
+
     assert await run_digest_job(factory, 1, 1, force=True, now=now) == "failed"
     async with factory() as db:
         issue, = (await db.scalars(select(AIIssue))).all()
@@ -231,8 +261,6 @@ async def test_real_missing_provider_bound_to_owner_and_new_chat_does_not_bypass
 
 @pytest.mark.asyncio
 async def test_list_ai_issues_resolves_failing_model_from_route_or_provider_default(state, monkeypatch):
-    from app.models.ai_routing import AIRoutingSetting
-    from app.models.ai_settings import AIProviderSetting
     from app.services.ai_issue_service import list_ai_issues
 
     factory, now, _ = state
@@ -244,9 +272,10 @@ async def test_list_ai_issues_resolves_failing_model_from_route_or_provider_defa
     monkeypatch.setattr(DIGEST, fail_timeout)
     async with factory() as db:
         db.add(AIProviderSetting(
-            user_id=1, provider_name="relay", display_name="Relay",
-            api_protocol="chat_completions", api_key="enc", base_url="https://relay.example/v1",
-            model="gpt-5", enabled=True, is_active=True,
+            user_id=1, provider_name="relay", display_name="Relay Gateway",
+            api_protocol="chat_completions", api_key=encrypt_secret("sk-relay"),
+            credential_source="user", base_url="https://relay.example/v1",
+            model="gpt-5", enabled=True, is_active=False,
         ))
         await db.commit()
 
@@ -254,14 +283,18 @@ async def test_list_ai_issues_resolves_failing_model_from_route_or_provider_defa
     async with factory() as db:
         listed = await list_ai_issues(db, 1)
         assert listed["items"][0]["provider_name"] == "relay"
+        assert listed["items"][0]["provider_display_name"] == "Relay Gateway"
         assert listed["items"][0]["model_name"] == "gpt-5"
+        assert listed["items"][0]["model_source"] == "provider_default"
 
         db.add(AIRoutingSetting(
             user_id=1, scenario="conversation_digest", provider_name="relay", model="gemini-2.5-pro",
         ))
         await db.commit()
         listed_routed = await list_ai_issues(db, 1)
+        assert listed_routed["items"][0]["provider_display_name"] == "Relay Gateway"
         assert listed_routed["items"][0]["model_name"] == "gemini-2.5-pro"
+        assert listed_routed["items"][0]["model_source"] == "scenario_route"
 
 
 @pytest.mark.asyncio
@@ -362,8 +395,9 @@ async def test_storage_error_does_not_blame_provider_or_model(state, monkeypatch
     async with factory() as db:
         db.add(AIProviderSetting(
             user_id=1, provider_name="relay", display_name="Relay",
-            api_protocol="chat_completions", api_key="enc", base_url="https://relay.example/v1",
-            model="gpt-5", enabled=True, is_active=True,
+            api_protocol="chat_completions", api_key=encrypt_secret("sk-relay"),
+            credential_source="user", base_url="https://relay.example/v1",
+            model="gpt-5", enabled=True, is_active=False,
         ))
         await db.commit()
 
@@ -376,5 +410,154 @@ async def test_storage_error_does_not_blame_provider_or_model(state, monkeypatch
         listed = await list_ai_issues(db, 1)
         assert listed["items"][0]["code"] == "internal_storage_error"
         assert listed["items"][0]["provider_name"] is None
+        assert listed["items"][0]["provider_display_name"] is None
         assert listed["items"][0]["model_name"] is None
+        assert listed["items"][0]["model_source"] is None
+
+
+@pytest.mark.asyncio
+async def test_unconfigured_user_without_api_key_is_skipped_until_key_added(state, monkeypatch):
+    factory, now, _ = state
+    monkeypatch.setattr(DIGEST, finish_digest)
+
+    async with factory() as db:
+        user_no_key = User(username="nokey", email="nokey@example.test", hashed_password="mock")
+        db.add(user_no_key)
+        await db.flush()
+        # Seeded legacy/empty provider row, mirroring real newly registered users
+        db.add(AIProviderSetting(
+            user_id=user_no_key.id, provider_name="openai", display_name="OpenAI",
+            api_protocol="responses", api_key="", credential_source="legacy",
+            base_url="https://api.openai.com/v1", model="", enabled=True, is_active=True,
+        ))
+        conv = ChatConversation(user_id=user_no_key.id, title="idle", updated_at=now - timedelta(hours=2))
+        db.add(conv)
+        await db.flush()
+        db.add(ChatMessage(conversation_id=conv.id, role="user", status="completed", content="hello"))
+        await db.commit()
+        no_key_uid, no_key_cid = user_no_key.id, conv.id
+
+    async with factory() as db:
+        candidates = await idle_digest_candidates(db, now=now, limit=20)
+        assert (no_key_cid, no_key_uid) not in candidates
+
+    assert await run_digest_job(factory, no_key_uid, no_key_cid, force=True, now=now) == "skipped"
+    async with factory() as db:
+        assert (await db.scalars(select(AIIssue).where(AIIssue.user_id == no_key_uid))).all() == []
+        assert (await db.scalars(select(UserNotification).where(UserNotification.user_id == no_key_uid))).all() == []
+
+    # Once the user configures a valid API key, the next idle scan picks up and digests cleanly.
+    async with factory() as db:
+        row = await db.scalar(select(AIProviderSetting).where(AIProviderSetting.user_id == no_key_uid))
+        assert row is not None
+        row.api_key = encrypt_secret("sk-newly-configured")
+        row.credential_source = "user"
+        row.model = "gpt-4o"
+        await db.commit()
+        candidates_after = await idle_digest_candidates(db, now=now, limit=20)
+        assert (no_key_cid, no_key_uid) in candidates_after
+
+    assert await run_digest_job(factory, no_key_uid, no_key_cid, force=True, now=now) == "digested"
+
+
+@pytest.mark.asyncio
+async def test_recover_running_issue_invalidates_lease_fence_against_stale_timeout(state, monkeypatch):
+    from app.services.ai_issue_service import list_ai_issues, recover_issue_after_check
+
+    factory, now, _ = state
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_then_timeout(*args, **kwargs):
+        kwargs["on_provider"]("openai")
+        started.set()
+        await release.wait()
+        raise TimeoutError("stale attempt timed out")
+
+    monkeypatch.setattr(DIGEST, slow_then_timeout)
+    in_flight = asyncio.create_task(run_digest_job(factory, 1, 1, force=True, now=now))
+    await asyncio.wait_for(started.wait(), timeout=5)
+
+    async with factory() as db:
+        issue = await db.scalar(select(AIIssue).where(AIIssue.user_id == 1, AIIssue.conversation_id == 1))
+        assert issue is not None and issue.status == "running" and issue.lease_expires_at is not None
+        issue_id = issue.id
+        assert await recover_issue_after_check(db, 1, issue_id) is True
+        await db.commit()
+
+        recovered = await db.get(AIIssue, issue_id)
+        assert recovered is not None
+        assert recovered.status == "retrying"
+        assert recovered.attempts == 0
+        assert recovered.lease_expires_at is None
+        assert recovered.code is None
+
+    # Now let the stale in-flight attempt time out: lease fence must discard its failure write.
+    release.set()
+    assert await in_flight == "skipped"
+
+    async with factory() as db:
+        after_stale = await db.get(AIIssue, issue_id)
+        assert after_stale is not None
+        assert after_stale.status == "retrying"
+        assert after_stale.code is None
+        assert (await list_ai_issues(db, 1))["items"] == []
+
+    monkeypatch.setattr(DIGEST, finish_digest)
+    assert await run_digest_job(factory, 1, 1, force=True, now=now + timedelta(seconds=10)) == "digested"
+    async with factory() as db:
+        resolved = await db.get(AIIssue, issue_id)
+        assert resolved is not None and resolved.status == "resolved"
+
+
+@pytest.mark.asyncio
+async def test_digest_format_and_empty_errors_are_retryable_with_safe_diagnostic_logs(state, monkeypatch, caplog):
+    import logging
+    from app.services.conversation_digest_service import _DIGEST_META
+    from app.utils.ai_errors import DigestFormatError
+
+    factory, now, _ = state
+
+    async def fail_format(*args, **kwargs):
+        kwargs["on_provider"]("deepseek")
+        meta = _DIGEST_META.get()
+        if meta is not None:
+            meta["model"] = "deepseek-flash"
+            meta["truncated"] = True
+        raise DigestFormatError("secret-raw-output-must-not-log", truncated=True)
+
+    monkeypatch.setattr(DIGEST, fail_format)
+    with caplog.at_level(logging.WARNING):
+        assert await run_digest_job(factory, 1, 1, force=True, now=now) == "failed"
+
+    async with factory() as db:
+        issue = await db.scalar(select(AIIssue).where(AIIssue.user_id == 1, AIIssue.conversation_id == 1))
+        assert issue is not None
+        assert issue.code == "digest_output_invalid"
+        assert issue.retryable is True
+        assert issue.status == "retrying"
+        assert issue.attempts == 1
+        assert issue.next_retry_at is not None
+
+    assert "code=digest_output_invalid" in caplog.text
+    assert "exc_type=DigestFormatError" in caplog.text
+    assert "model=deepseek-flash" in caplog.text
+    assert "elapsed_ms=" in caplog.text
+    assert "truncated=True" in caplog.text
+    assert "secret-raw-output-must-not-log" not in caplog.text
+
+    async def fail_empty(*args, **kwargs):
+        kwargs["on_provider"]("deepseek")
+        raise RuntimeError("模型没有返回内容")
+
+    monkeypatch.setattr(DIGEST, fail_empty)
+    assert await run_digest_job(factory, 1, 1, force=True, now=now + timedelta(minutes=2)) == "failed"
+    async with factory() as db:
+        issue = await db.scalar(select(AIIssue).where(AIIssue.user_id == 1, AIIssue.conversation_id == 1))
+        assert issue is not None
+        assert issue.code == "empty_response"
+        assert issue.retryable is True
+        assert issue.status == "retrying"
+        assert issue.attempts == 2
+
 

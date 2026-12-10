@@ -117,9 +117,18 @@ async def test_idle_digest_only_targets_completed_idle_conversations(tmp_path):
     factory = async_sessionmaker(engine, expire_on_commit=False)
     now = datetime.utcnow()
     async with factory() as db:
+        from app.models.ai_settings import AIProviderSetting
+        from app.utils.secret_crypto import encrypt_secret
+
         owner = User(username='s7-user', email='s7-user@test.local', hashed_password='x')
         db.add(owner)
         await db.flush()
+        db.add(AIProviderSetting(
+            user_id=owner.id, provider_name='openai', display_name='OpenAI',
+            api_protocol='chat_completions', api_key=encrypt_secret('sk-s7-test'),
+            credential_source='user', base_url='https://api.openai.com/v1',
+            model='gpt-4o', enabled=True, is_active=True,
+        ))
         idle = ChatConversation(user_id=owner.id, title='旧的学习')
         active = ChatConversation(user_id=owner.id, title='还在生成')
         recent = ChatConversation(user_id=owner.id, title='刚聊完')

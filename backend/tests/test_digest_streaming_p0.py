@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 import app.models  # noqa: F401
 from app.database import Base
+from app.models.ai_settings import AIProviderSetting
 from app.models.chat import ChatConversation, ChatMessage, ChatTurn
 from app.models.memory import ConversationSummary
 from app.models.user import User
@@ -19,6 +20,7 @@ from app.services.conversation_digest_service import run_conversation_digest
 from app.services.agent_job_recovery_service import STALE_STREAM_SECONDS, recover_stale_streaming_turns
 from app.services.coach_idle_digest_worker import idle_digest_candidates, run_digest_job
 from app.services.memory_consolidation_service import is_idle
+from app.utils.secret_crypto import encrypt_secret
 from app.utils.utc import utc_now_db
 
 
@@ -34,6 +36,12 @@ async def store(tmp_path):
         user = User(username='p0', email='p0@test.local', hashed_password='x', is_active=True)
         db.add(user)
         await db.flush()
+        db.add(AIProviderSetting(
+            user_id=user.id, provider_name='openai', display_name='OpenAI',
+            api_protocol='chat_completions', api_key=encrypt_secret('sk-p0-test'),
+            credential_source='user', base_url='https://api.openai.com/v1',
+            model='gpt-4o', enabled=True, is_active=True,
+        ))
         conv = ChatConversation(user_id=user.id, title='test', updated_at=now-timedelta(days=1))
         db.add(conv)
         await db.flush()

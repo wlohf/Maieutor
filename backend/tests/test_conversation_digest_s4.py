@@ -298,3 +298,150 @@ async def test_digest_user_only_conversation_with_foreign_keys_enabled(tmp_path,
     finally:
         await engine.dispose()
 
+
+def test_parse_payload_tolerates_prose_fences_trailing_commas_and_salvages_dirty_fields():
+    from app.services.conversation_digest_service import _parse_payload
+    from app.services.conversation_digest import DIGEST_MAX_CHARS
+
+    raw = (
+        "以下是为您整理好的摘要结果：\n"
+        "```json\n"
+        "{\n"
+        '  "title": "概率论复习",\n'
+        f'  "summary": "{"核心结论。" * 900}",\n'
+        '  "key_points": ["贝叶斯公式", {"bad": 1}, "  全概率公式  ", ""],\n'
+        '  "topics": ["概率论",],\n'
+        '  "memory_candidates": [\n'
+        '    {"key": "bad_cat", "value": "x", "category": "unsupported_enum", "evidence_message_ids": [1]},\n'
+        '    {"key": "study_style", "value": "喜欢先看例子", "category": "PREFERENCE", "kind": "STATED", '
+        '"importance": "HIGH", "sensitive": false, "evidence_message_ids": ["#12", "15", "bad"], '
+        '"evidence_text": "先看例子",},\n'
+        "  ],\n"
+        "}\n"
+        "```\n"
+        "希望这份摘要对你有帮助！"
+    )
+    payload = _parse_payload(raw)
+    assert payload.title == "概率论复习"
+    assert len(payload.summary) == DIGEST_MAX_CHARS
+    assert payload.key_points == ["贝叶斯公式", "全概率公式"]
+    assert payload.topics == ["概率论"]
+    assert len(payload.memory_candidates) == 1
+    cand = payload.memory_candidates[0]
+    assert cand.key == "study_style"
+    assert cand.category == "preference"
+    assert cand.kind == "stated"
+    assert cand.importance == "high"
+    assert cand.evidence_message_ids == [12, 15]
+
+
+def test_parse_payload_raises_retryable_digest_format_error_on_unusable_output():
+    from app.services.conversation_digest_service import _parse_payload
+    from app.utils.ai_errors import DigestFormatError, classify_ai_failure
+
+    for bad in ("完全不是 JSON 的自然语言回复", '{"title": "缺摘要"}', '{"summary": "   "}'):
+        with pytest.raises(DigestFormatError) as exc_info:
+            _parse_payload(bad, truncated=True)
+        assert exc_info.value.truncated is True
+        failure = classify_ai_failure(exc_info.value)
+        assert failure.code == "digest_output_invalid"
+        assert failure.retryable is True
+        assert failure.configuration is False
+
+
+@pytest.mark.asyncio
+async def test_digest_passes_low_reasoning_and_raises_thinking_cap_and_rejects_empty_response(fixture, monkeypatch):
+    from app.services.conversation_digest_service import _DIGEST_META
+    from app.utils.ai_errors import DigestFormatError, classify_ai_failure
+
+    factory, user_id, conv_id, _ = fixture
+    captured: list[dict] = []
+
+    class ThinkingProvider:
+        model = 'deepseek-flash'
+        api_protocol = 'chat_completions'
+        max_output_tokens = 16000
+        last_response_truncated = False
+        model_profile = resolve_profile('https://api.deepseek.com/v1', 'deepseek-flash')
+
+        async def chat(self, messages, system_prompt=None, temperature=0.7, reasoning_effort=None):
+            captured.append({
+                'max_output_tokens': self.max_output_tokens,
+                'reasoning_effort': reasoning_effort,
+            })
+            return json.dumps({'title': 'ok', 'summary': '有效摘要'}, ensure_ascii=False)
+
+    async def _make_thinking(**kwargs):
+        return ThinkingProvider()
+
+    monkeypatch.setattr('app.ai.factory.AIProviderFactory.create_provider', _make_thinking)
+    meta: dict = {'model': None, 'truncated': False}
+    token = _DIGEST_META.set(meta)
+    try:
+        async with factory() as db:
+            out = await run_conversation_digest(db, user_id, conv_id, force=True)
+            assert out['status'] == 'digested'
+    finally:
+        _DIGEST_META.reset(token)
+
+    assert captured == [{'max_output_tokens': 16000, 'reasoning_effort': 'low'}]
+    assert meta['model'] == 'deepseek-flash'
+    assert meta['truncated'] is False
+
+    # Empty response must raise retryable empty_response (not invalid_provider_response).
+    class EmptyProvider(ThinkingProvider):
+        async def chat(self, messages, system_prompt=None, temperature=0.7, reasoning_effort=None):
+            self.last_response_truncated = True
+            return '   '
+
+    async def _make_empty(**kwargs):
+        return EmptyProvider()
+
+    monkeypatch.setattr('app.ai.factory.AIProviderFactory.create_provider', _make_empty)
+    async with factory() as db:
+        with pytest.raises(RuntimeError) as exc_info:
+            await run_conversation_digest(db, user_id, conv_id, force=True)
+    empty_failure = classify_ai_failure(exc_info.value)
+    assert empty_failure.code == 'empty_response'
+    assert empty_failure.retryable is True
+
+    # Truncated invalid JSON raises DigestFormatError(truncated=True).
+    class TruncatedProvider(ThinkingProvider):
+        async def chat(self, messages, system_prompt=None, temperature=0.7, reasoning_effort=None):
+            self.last_response_truncated = True
+            return '{"title": "半截", "summary": "未闭合'
+
+    async def _make_truncated(**kwargs):
+        return TruncatedProvider()
+
+    monkeypatch.setattr('app.ai.factory.AIProviderFactory.create_provider', _make_truncated)
+    async with factory() as db:
+        with pytest.raises(DigestFormatError) as fmt_exc:
+            await run_conversation_digest(db, user_id, conv_id, force=True)
+    assert fmt_exc.value.truncated is True
+    assert classify_ai_failure(fmt_exc.value).code == 'digest_output_invalid'
+
+    # Claude Messages protocol should not force reasoning_effort='low'.
+    claude_calls: list[dict] = []
+
+    class ClaudeMockProvider:
+        model = 'claude-sonnet-5'
+        api_protocol = 'messages'
+        max_output_tokens = 16000
+        last_response_truncated = False
+        model_profile = resolve_profile('https://api.anthropic.com', 'claude-sonnet-5')
+
+        async def chat(self, messages, system_prompt=None, temperature=0.7, reasoning_effort=None):
+            claude_calls.append({'reasoning_effort': reasoning_effort, 'max_output_tokens': self.max_output_tokens})
+            return json.dumps({'summary': 'claude 摘要'}, ensure_ascii=False)
+
+    async def _make_claude(**kwargs):
+        return ClaudeMockProvider()
+
+    monkeypatch.setattr('app.ai.factory.AIProviderFactory.create_provider', _make_claude)
+    async with factory() as db:
+        out = await run_conversation_digest(db, user_id, conv_id, force=True)
+        assert out['status'] == 'digested'
+    assert claude_calls == [{'reasoning_effort': None, 'max_output_tokens': 16000}]
+
+

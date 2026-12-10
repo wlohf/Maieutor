@@ -48,6 +48,21 @@ class RequestParameterRulesTests(unittest.TestCase):
                 self.assertEqual(params[field], expected if protocol == CHAT_COMPLETIONS else {"effort": expected})
             self.assertNotIn(field, request_parameters(protocol, "gpt-5", .7, 32000))
 
+    def test_deepseek_flash_and_v4_classified_as_thinking_models(self):
+        for model in ("deepseek-flash", "deepseek-v4.1-flash", "deepseek-v4-pro", "deepseek-reasoner"):
+            self.assertTrue(is_thinking_model(model), model)
+            self.assertEqual(default_output_tokens(model, None), 16000, model)
+        self.assertFalse(is_thinking_model("deepseek-chat"))
+        self.assertEqual(default_output_tokens("deepseek-chat", None), 4096)
+        self.assertEqual(
+            request_parameters(CHAT_COMPLETIONS, "deepseek-flash", 0.0, 16000, reasoning_effort="low")["reasoning_effort"],
+            "low",
+        )
+        self.assertEqual(
+            request_parameters(RESPONSES, "deepseek-v4.1-flash", 0.0, 16000, reasoning_effort="low")["reasoning"],
+            {"effort": "low"},
+        )
+
     def test_reasoning_effort_ignores_ordinary_models_and_validates(self):
         for protocol, model in [
             (CHAT_COMPLETIONS, "gpt-4o"), (RESPONSES, "gpt-4.1"),

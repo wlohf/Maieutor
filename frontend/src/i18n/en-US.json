@@ -5927,5 +5927,13 @@
   "读取当前页截图失败": "Could not read current page capture",
   "当前页截图发送失败，请稍后重试": "Could not send current page capture. Please try again later.",
   "当前页截图准备失败，请稍后重试": "Could not prepare current page capture. Please try again later.",
-  "帮我精讲《{0}》第 {1} 页的核心内容": "Walk me through the core points of page {1} in \"{0}\""
+  "帮我精讲《{0}》第 {1} 页的核心内容": "Walk me through the core points of page {1} in \"{0}\"",
+  "命中模型": "Target model",
+  "命中连接": "Target connection",
+  "场景路由": "Scenario route",
+  "模型本次生成的摘要格式不完整": "The model returned an incomplete summary format",
+  "系统将自动重试。若多次失败，可在模型设置中切换更稳定的模型。": "The system will retry automatically. If it keeps failing, switch to a more reliable model in model settings.",
+  "模型本次生成的摘要格式不完整，系统将自动重试。": "The model returned an incomplete summary format. The system will retry automatically.",
+  "请等待系统自动重试。若多次失败，可在 AI 设置中切换更稳定的模型。": "Wait for the automatic retry. If it keeps failing, switch to a more reliable model in AI settings.",
+  "请等待系统自动重试，或在 AI 设置中选择其他可用模型并测试连接。": "Wait for the automatic retry, or choose another available model in AI settings and test the connection."
 }

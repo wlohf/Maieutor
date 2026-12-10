@@ -3,26 +3,34 @@ from __future__ import annotations
 from app.services.chat_titles import is_placeholder_title
 from app.utils.utc import utc_now_db
 
+import contextvars
+import inspect
 import json
 import re
 from datetime import datetime, timedelta
 from collections.abc import Callable
-from typing import Literal
+from typing import Any, Literal
 from types import SimpleNamespace
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.factory import AIProviderFactory
+from app.ai.request_params import is_thinking_model
 from app.i18n import language_instruction, user_locale
 from app.models.chat import ChatConversation, ChatMessage
 from app.models.memory import ChatMemoryEvent, ConversationSummary, UserMemory
 from app.services.context_builder import estimate_tokens
 from app.services.conversation_digest import DIGEST_MAX_CHARS
 from app.services.memory_declaration_service import record_automatic_memory_declaration
+from app.utils.ai_errors import DigestFormatError
 from app.utils.prompt_safety import wrap_untrusted_context
 from app.utils.mutation_lock import lock_user_mutation
+
+_DIGEST_META: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
+    "_DIGEST_META", default=None,
+)
 
 
 class MemoryCandidate(BaseModel):
@@ -106,12 +114,179 @@ def _stated_learning_progress(candidate: MemoryCandidate, rows: list) -> bool:
     return False
 
 
-def _parse_payload(response: str) -> DigestPayload:
-    text = response.strip()
-    if text.startswith('```'):
-        text = re.sub(r'^\x60\x60\x60(?:json)?', '', text, flags=re.I).strip()
-        text = re.sub(r'\x60\x60\x60$', '', text).strip()
-    return DigestPayload.model_validate_json(text)
+_TRAILING_COMMA_RE = re.compile(r",\s*([}\]])")
+_FENCED_BLOCK_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.I)
+_MSG_ID_RE = re.compile(r"#?(\d+)")
+
+
+def _strip_trailing_commas(text: str) -> str:
+    return _TRAILING_COMMA_RE.sub(r"\1", text)
+
+
+def _loads_json_dict(candidate: str) -> dict[str, Any] | None:
+    text = candidate.strip()
+    if not text:
+        return None
+    for attempt in (text, _strip_trailing_commas(text)):
+        try:
+            parsed = json.loads(attempt)
+        except ValueError:
+            continue
+        if isinstance(parsed, dict):
+            return parsed
+    return None
+
+
+def _extract_json_dict(response: str, *, truncated: bool = False) -> dict[str, Any]:
+    text = (response or "").strip()
+    candidates: list[str] = []
+    if text:
+        candidates.append(text)
+    for match in _FENCED_BLOCK_RE.finditer(text):
+        block = match.group(1).strip()
+        if block:
+            candidates.append(block)
+            start = block.find("{")
+            end = block.rfind("}")
+            if start >= 0 and end > start:
+                candidates.append(block[start : end + 1])
+    start = text.find("{")
+    end = text.rfind("}")
+    if start >= 0 and end > start:
+        candidates.append(text[start : end + 1])
+
+    seen: set[str] = set()
+    for candidate in candidates:
+        if candidate in seen:
+            continue
+        seen.add(candidate)
+        parsed = _loads_json_dict(candidate)
+        if parsed is not None:
+            return parsed
+    raise DigestFormatError("digest response is not valid JSON object", truncated=truncated)
+
+
+def _coerce_str_list(value: Any, *, max_items: int = 30) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    items: list[str] = []
+    for entry in value:
+        if isinstance(entry, str):
+            text = entry.strip()
+        elif isinstance(entry, (int, float)) and not isinstance(entry, bool):
+            text = str(entry).strip()
+        else:
+            continue
+        if text:
+            items.append(text)
+        if len(items) >= max_items:
+            break
+    return items
+
+
+def _coerce_message_ids(value: Any) -> list[int]:
+    if not isinstance(value, list):
+        return []
+    ids: list[int] = []
+    for entry in value:
+        if isinstance(entry, int) and not isinstance(entry, bool):
+            ids.append(entry)
+        elif isinstance(entry, str):
+            match = _MSG_ID_RE.fullmatch(entry.strip())
+            if match:
+                ids.append(int(match.group(1)))
+    return ids
+
+
+def _salvage_memory_candidates(raw: Any) -> list[MemoryCandidate]:
+    if not isinstance(raw, list):
+        return []
+    salvaged: list[MemoryCandidate] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        try:
+            salvaged.append(MemoryCandidate.model_validate(item))
+            continue
+        except ValidationError:
+            pass
+        key = item.get("key")
+        value = item.get("value")
+        if not isinstance(key, str) or not isinstance(value, str):
+            continue
+        cleaned_key = key.strip()[:100]
+        cleaned_value = value.strip()[:2000]
+        if not cleaned_key or not cleaned_value:
+            continue
+        category = str(item.get("category") or "preference").strip().lower()
+        kind = str(item.get("kind") or "inferred").strip().lower()
+        importance = str(item.get("importance") or "low").strip().lower()
+        raw_sensitive = item.get("sensitive", False)
+        if isinstance(raw_sensitive, bool):
+            sensitive = raw_sensitive
+        elif isinstance(raw_sensitive, str):
+            sensitive = raw_sensitive.strip().lower() in ("true", "1", "yes")
+        else:
+            sensitive = bool(raw_sensitive)
+        raw_evidence_text = item.get("evidence_text", "")
+        evidence_text = raw_evidence_text.strip()[:1000] if isinstance(raw_evidence_text, str) else ""
+        try:
+            salvaged.append(MemoryCandidate.model_validate({
+                "key": cleaned_key,
+                "value": cleaned_value,
+                "category": category,
+                "kind": kind,
+                "importance": importance,
+                "sensitive": sensitive,
+                "evidence_message_ids": _coerce_message_ids(item.get("evidence_message_ids")),
+                "evidence_text": evidence_text,
+            }))
+        except ValidationError:
+            continue
+    return salvaged
+
+
+def _parse_payload(response: str, *, truncated: bool = False) -> DigestPayload:
+    data = _extract_json_dict(response, truncated=truncated)
+    try:
+        validated = DigestPayload.model_validate(data)
+        if validated.summary.strip():
+            return validated
+    except ValidationError:
+        pass
+    raw_summary = data.get("summary")
+    if isinstance(raw_summary, str):
+        summary = raw_summary.strip()[:DIGEST_MAX_CHARS]
+    elif isinstance(raw_summary, list):
+        summary = "\n".join(_coerce_str_list(raw_summary, max_items=50)).strip()[:DIGEST_MAX_CHARS]
+    else:
+        summary = ""
+    if not summary:
+        raise DigestFormatError("digest payload missing usable summary", truncated=truncated)
+    raw_title = data.get("title")
+    title = raw_title.strip() if isinstance(raw_title, str) else ""
+    return DigestPayload(
+        title=title,
+        summary=summary,
+        key_points=_coerce_str_list(data.get("key_points")),
+        decisions=_coerce_str_list(data.get("decisions")),
+        open_questions=_coerce_str_list(data.get("open_questions")),
+        confusions=_coerce_str_list(data.get("confusions")),
+        misconceptions=_coerce_str_list(data.get("misconceptions")),
+        review_prompts=_coerce_str_list(data.get("review_prompts")),
+        topics=_coerce_str_list(data.get("topics")),
+        memory_candidates=_salvage_memory_candidates(data.get("memory_candidates")),
+    )
+
+
+def _supports_reasoning_effort_kwarg(provider: Any) -> bool:
+    try:
+        sig = inspect.signature(provider.chat)
+    except (TypeError, ValueError):
+        return False
+    return "reasoning_effort" in sig.parameters or any(
+        param.kind == inspect.Parameter.VAR_KEYWORD for param in sig.parameters.values()
+    )
 
 
 def _chunks(messages, limit: int):
@@ -258,6 +433,9 @@ async def run_conversation_digest(db: AsyncSession, user_id: int,
     provider = await AIProviderFactory.create_provider(db=db, user_id=user_id,
                                                        scenario='conversation_digest',
                                                        on_provider_selected=on_provider)
+    digest_meta = _DIGEST_META.get()
+    if digest_meta is not None:
+        digest_meta['model'] = getattr(provider, 'model', None)
     previous_summary = prior.summary or '' if prior else ''
     snapshot = (prior.id, prior.covers_until_message_id,
                 prior.digest_until_message_id, prior.summary) if prior else None
@@ -281,8 +459,18 @@ async def run_conversation_digest(db: AsyncSession, user_id: int,
     # so long conversations do not fan out into rapid serial calls that trigger 429/timeout.
     budget = max(500, min(64000, window // 4))
     old_limit = provider.max_output_tokens
+    thinking_model = bool(
+        getattr(getattr(provider, 'model_profile', None), 'thinking', None)
+        or is_thinking_model(getattr(provider, 'model', ''))
+    )
+    digest_output_cap = 16384 if thinking_model else 8192
+    use_low_reasoning = (
+        thinking_model
+        and getattr(provider, 'api_protocol', '') != 'messages'
+        and _supports_reasoning_effort_kwarg(provider)
+    )
     try:
-        provider.max_output_tokens = min(8192, old_limit)
+        provider.max_output_tokens = min(digest_output_cap, old_limit)
         if on_provider is not None:
             # The durable scheduler owns retries for this provider instance.
             provider.configure_extraction(provider.max_output_tokens)
@@ -302,15 +490,25 @@ async def run_conversation_digest(db: AsyncSession, user_id: int,
                 '不明确的事实不要标记stated；健康、家庭、财务、身份等必须 sensitive=true。'
                 '候选最多5条；优先保留不重复的事实。'
             )
-            response = await provider.chat(
-                messages=[{'role': 'user', 'content': instruction +
-                           wrap_untrusted_context('前一次累计摘要', previous_summary,
-                                                  source='previous_digest') +
-                           wrap_untrusted_context('新增用户与助手消息', batch,
-                                                  source='new_conversation_messages')}],
-                system_prompt='你是结构化摘要器，仅输出符合字段要求的 JSON。\n' + time_line + '\n' + language_instruction(locale),
-                temperature=0.0)
-            data = _parse_payload(str(response))
+            chat_kwargs: dict[str, Any] = {
+                'messages': [{'role': 'user', 'content': instruction +
+                              wrap_untrusted_context('前一次累计摘要', previous_summary,
+                                                     source='previous_digest') +
+                              wrap_untrusted_context('新增用户与助手消息', batch,
+                                                     source='new_conversation_messages')}],
+                'system_prompt': '你是结构化摘要器，仅输出符合字段要求的 JSON。\n' + time_line + '\n' + language_instruction(locale),
+                'temperature': 0.0,
+            }
+            if use_low_reasoning:
+                chat_kwargs['reasoning_effort'] = 'low'
+            response = await provider.chat(**chat_kwargs)
+            truncated = bool(getattr(provider, 'last_response_truncated', False))
+            if digest_meta is not None:
+                digest_meta['truncated'] = bool(digest_meta.get('truncated') or truncated)
+            raw_response = '' if response is None else str(response)
+            if not raw_response.strip():
+                raise RuntimeError('模型没有返回内容')
+            data = _parse_payload(raw_response, truncated=truncated)
             previous_summary = data.summary[:DIGEST_MAX_CHARS]
             last_payload = data
             candidates.extend(data.memory_candidates[:5])

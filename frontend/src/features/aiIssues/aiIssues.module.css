@@ -76,6 +76,39 @@
   color: var(--mx-text-3);
 }
 
+.target {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.375rem;
+  font-size: var(--mx-type-ui);
+  color: var(--mx-text-2);
+}
+
+.targetLabel {
+  color: var(--mx-text-3);
+}
+
+.targetProvider {
+  color: var(--mx-text);
+  font-weight: 500;
+}
+
+.targetModel {
+  font-family: var(--mx-font-mono);
+  font-size: var(--mx-type-caption);
+  padding: 0.0625rem 0.375rem;
+  border-radius: var(--mx-r-xs);
+  border: 1px solid var(--mx-border);
+  background: var(--mx-sunken);
+  color: var(--mx-text);
+}
+
+.targetSource {
+  font-size: var(--mx-type-caption);
+  color: var(--mx-text-3);
+}
+
 .panel [role='alert'] {
   color: var(--mx-danger);
 }

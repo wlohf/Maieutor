@@ -27,7 +27,13 @@ def retry_limit(value: int | None = None) -> int:
     return max(1, min(10, settings.COACH_IDLE_DIGEST_MAX_ATTEMPTS if value is None else value))
 
 
-def _serialize(issue: AIIssue, *, model_name: str | None = None) -> dict:
+def _serialize(
+    issue: AIIssue,
+    *,
+    provider_display_name: str | None = None,
+    model_name: str | None = None,
+    model_source: str | None = None,
+) -> dict:
     return {
         "id": issue.id, "operation": issue.operation, "title": TITLE, "code": issue.code,
         "message": issue.message, "action": issue.action,
@@ -36,9 +42,38 @@ def _serialize(issue: AIIssue, *, model_name: str | None = None) -> dict:
         "retryable": issue.retryable,
         "next_retry_at": to_utc_iso(issue.next_retry_at) if issue.next_retry_at else None,
         "upstream_status": issue.upstream_status, "provider_name": issue.provider_name,
+        "provider_display_name": provider_display_name,
         "model_name": model_name,
+        "model_source": model_source,
         "created_at": to_utc_iso(issue.created_at), "updated_at": to_utc_iso(issue.updated_at),
     }
+
+
+def _resolve_issue_target(
+    issue: AIIssue,
+    routes: dict[str, AIRoutingSetting],
+    providers: dict[str, AIProviderSetting],
+    active_provider: AIProviderSetting | None,
+) -> tuple[str | None, str | None, str | None]:
+    if issue.code == "internal_storage_error":
+        return None, None, None
+    route = routes.get(issue.operation)
+    issue_provider = (issue.provider_name or "").strip().lower() or None
+    route_provider = (route.provider_name or "").strip().lower() if route and route.provider_name else None
+    route_model = (route.model or "").strip() if route and route.model else None
+    provider_key = issue_provider or route_provider
+    provider = providers.get(provider_key) if provider_key else active_provider
+    if provider is None and issue_provider is None:
+        provider = active_provider
+    provider_display_name: str | None = None
+    if provider is not None:
+        provider_display_name = (provider.display_name or "").strip() or (provider.provider_name or "").strip() or None
+    elif issue.provider_name:
+        provider_display_name = issue.provider_name.strip() or None
+    if route_model and (not issue_provider or not route_provider or route_provider == issue_provider):
+        return provider_display_name, route_model, "scenario_route"
+    model = (provider.model or "").strip() if provider and provider.model else None
+    return provider_display_name, (model or None), ("provider_default" if model else None)
 
 
 def _resolve_issue_model(
@@ -47,20 +82,8 @@ def _resolve_issue_model(
     providers: dict[str, AIProviderSetting],
     active_provider: AIProviderSetting | None,
 ) -> str | None:
-    if issue.code == "internal_storage_error":
-        return None
-    route = routes.get(issue.operation)
-    issue_provider = (issue.provider_name or "").strip().lower() or None
-    route_provider = (route.provider_name or "").strip().lower() if route and route.provider_name else None
-    route_model = (route.model or "").strip() if route and route.model else None
-    if route_model and (not issue_provider or not route_provider or route_provider == issue_provider):
-        return route_model
-    provider_key = issue_provider or route_provider
-    provider = providers.get(provider_key) if provider_key else active_provider
-    if provider is None and issue_provider is None:
-        provider = active_provider
-    model = (provider.model or "").strip() if provider and provider.model else None
-    return model or None
+    _, model_name, _ = _resolve_issue_target(issue, routes, providers, active_provider)
+    return model_name
 
 
 def _dedupe_visible_issues(rows: list[AIIssue]) -> list[AIIssue]:
@@ -102,11 +125,19 @@ async def list_ai_issues(db, user_id: int) -> dict:
     routes = {r.scenario: r for r in route_rows}
     providers = {p.provider_name.lower(): p for p in provider_rows if p.provider_name}
     active_provider = next((p for p in provider_rows if p.is_active), None)
+    items = []
+    for row in rows:
+        provider_display_name, model_name, model_source = _resolve_issue_target(
+            row, routes, providers, active_provider,
+        )
+        items.append(_serialize(
+            row,
+            provider_display_name=provider_display_name,
+            model_name=model_name,
+            model_source=model_source,
+        ))
     return {
-        "items": [
-            _serialize(row, model_name=_resolve_issue_model(row, routes, providers, active_provider))
-            for row in rows
-        ],
+        "items": items,
         "retry_limit": retry_limit(),
     }
 
@@ -221,11 +252,14 @@ async def change_issue_notice(db, user_id: int, issue_id: int, *, retry: bool) -
 
 
 def _reset_recovered_issue(issue: AIIssue, now: datetime) -> None:
-    if issue.status in ("paused", "retrying"):
+    if issue.status in ("paused", "retrying", "running"):
         issue.status = "retrying"
         issue.attempts = 0
         issue.max_attempts = retry_limit()
         issue.next_retry_at = now
+        # Invalidate any active worker lease fence so stale in-flight attempts
+        # cannot write old timeout/provider errors back over the recovered state.
+        issue.lease_expires_at = None
     issue.blocks_owner = False
     issue.code = None
     issue.message = None
@@ -247,8 +281,20 @@ async def recover_issue_after_check(db, user_id: int, issue_id: int) -> bool:
     ).with_for_update())
     if issue is None:
         return False
-    _reset_recovered_issue(issue, utc_now_db())
+    now = utc_now_db()
+    _reset_recovered_issue(issue, now)
     await _read_notice(db, issue)
+    if issue.operation == DIGEST_OPERATION:
+        siblings = (await db.scalars(select(AIIssue).where(
+            AIIssue.user_id == user_id,
+            AIIssue.operation == DIGEST_OPERATION,
+            AIIssue.id != issue.id,
+            AIIssue.status.in_(("paused", "retrying", "running")),
+            AIIssue.code.is_not(None),
+        ))).all()
+        for sibling in siblings:
+            _reset_recovered_issue(sibling, now)
+            await _read_notice(db, sibling)
     return True
 
 
@@ -262,7 +308,7 @@ async def recover_user_issues(
     """Clear stale visible issue alerts for a user when their provider/routing is updated."""
     query = select(AIIssue).where(
         AIIssue.user_id == user_id,
-        AIIssue.status.in_(("paused", "retrying")),
+        AIIssue.status.in_(("paused", "retrying", "running")),
         AIIssue.code.is_not(None),
     )
     if operation is not None:

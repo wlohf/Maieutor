@@ -227,3 +227,47 @@ it('renders internal storage errors without blaming the AI model connection', as
   expect(host.textContent).not.toContain('模型请求未完成')
 })
 
+it('shows target connection, model name, and route source in the issue panel', async () => {
+  const digestIssue: AIIssue = {
+    ...paused,
+    id: 41,
+    code: 'digest_output_invalid',
+    status: 'retrying',
+    retryable: true,
+    message: '模型本次生成的摘要格式不完整，系统将自动重试。',
+    action: '请等待系统自动重试。若多次失败，可在 AI 设置中切换更稳定的模型。',
+    upstream_status: null,
+    provider_name: 'openai-grok',
+    provider_display_name: 'OpenAI Grok',
+    model_name: 'deepseek-v4.1-flash',
+    model_source: 'provider_default',
+  }
+  vi.stubGlobal('fetch', vi.fn(async () => response([digestIssue])))
+  await render()
+  expect(host.textContent).toContain('命中模型')
+  expect(host.textContent).toContain('OpenAI Grok')
+  expect(host.textContent).toContain('deepseek-v4.1-flash')
+  expect(host.textContent).toContain('默认模型')
+  expect(host.textContent).toContain('模型本次生成的摘要格式不完整')
+  expect(host.textContent).not.toContain('无法验证模型连接设置')
+})
+
+it('shows scenario route source and strips unsafe identifiers', async () => {
+  const routedIssue: AIIssue = {
+    ...paused,
+    id: 42,
+    provider_name: 'deepseek',
+    provider_display_name: 'https://secret.example/token=sk-secret12345678',
+    model_name: 'deepseek-flash',
+    model_source: 'scenario_route',
+  }
+  vi.stubGlobal('fetch', vi.fn(async () => response([routedIssue])))
+  await render()
+  expect(host.textContent).toContain('deepseek')
+  expect(host.textContent).toContain('deepseek-flash')
+  expect(host.textContent).toContain('场景路由')
+  expect(host.textContent).not.toContain('secret.example')
+  expect(host.textContent).not.toContain('sk-secret12345678')
+})
+
+

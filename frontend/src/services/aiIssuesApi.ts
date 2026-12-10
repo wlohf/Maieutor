@@ -15,7 +15,9 @@ export interface AIIssue {
   next_retry_at: string | null
   upstream_status: number | null
   provider_name: string | null
+  provider_display_name?: string | null
   model_name?: string | null
+  model_source?: 'scenario_route' | 'provider_default' | null
   created_at: string
   updated_at: string
 }

@@ -208,17 +208,25 @@ async def test_truncated_vault_uses_regular_interval_and_retains_warning(monkeyp
 @pytest.mark.asyncio
 async def test_mcp_checkpoint_cursor_and_idle_billing_boundary(migrated_database):
     from app.mcp.schemas import Checkpoint, CompleteTurn
+    from app.models.ai_settings import AIProviderSetting
     from app.models.chat import ChatMessage
     from app.models.memory import ConversationSummary
     from app.services.coach_idle_digest_worker import _eligible_jobs
     from app.services.external_chat_checkpoint_service import apply_checkpoint
     from app.services.external_chat_service import sync_external_conversation
     from app.services.external_chat_settings_service import set_memory_source
+    from app.utils.secret_crypto import encrypt_secret
     from app.utils.utc import utc_now_db
     async with migrated_database.begin() as connection:
         await _add_user(connection, 1)
     sessions = async_sessionmaker(migrated_database, expire_on_commit=False)
     async with sessions.begin() as db:
+        db.add(AIProviderSetting(
+            user_id=1, provider_name="openai", display_name="OpenAI",
+            api_protocol="chat_completions", api_key=encrypt_secret("sk-mcp-test"),
+            credential_source="user", base_url="https://api.openai.com/v1",
+            model="gpt-4o", enabled=True, is_active=True,
+        ))
         await set_memory_source(db, 1, "mcp")
         result = await sync_external_conversation(db, user_id=1, external_session_id="p1-session",
             turns=[CompleteTurn(user="What is a savepoint?", assistant="A nested rollback boundary.")])
