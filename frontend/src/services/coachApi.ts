@@ -51,6 +51,13 @@ export interface LearningFocusHook {
   expected_minutes?: number
   commitment_id?: string | null
   nudge_id?: string | null
+  note_id?: number | null
+  note_title?: string | null
+  note_excerpt?: string | null
+  material_id?: number | null
+  material_title?: string | null
+  material_evidence?: string | null
+  diagnosis_probe_id?: number | null
 }
 
 export interface LearningFocusView {

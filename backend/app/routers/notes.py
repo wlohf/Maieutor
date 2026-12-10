@@ -480,6 +480,65 @@ async def list_notes(
     return out
 
 
+@router.get("/diagnosis-probes")
+async def get_note_diagnosis_probes(
+    limit: int = Query(3, ge=1, le=10),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    from app.services.note_diagnosis_service import list_active_note_probes, serialize_diagnosis_probe
+
+    rows = await list_active_note_probes(db, int(current_user.id), limit=limit)
+    return {"items": [serialize_diagnosis_probe(r) for r in rows]}
+
+
+@router.post("/diagnose-recent")
+async def trigger_recent_note_diagnosis(
+    lookback_hours: int = Query(48, ge=1, le=336),
+    limit: int = Query(5, ge=1, le=20),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    from app.services.note_diagnosis_service import diagnose_recent_notes_for_user
+
+    result = await diagnose_recent_notes_for_user(
+        db,
+        int(current_user.id),
+        lookback_hours=lookback_hours,
+        limit=limit,
+        allow_llm=True,
+    )
+    return result
+
+
+@router.post("/diagnosis-probes/{probe_id}/dismiss")
+async def dismiss_note_diagnosis_probe(
+    probe_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    from app.services.note_diagnosis_service import serialize_diagnosis_probe, update_note_probe_status
+
+    updated = await update_note_probe_status(db, int(current_user.id), probe_id, "dismissed")
+    if updated is None:
+        raise HTTPException(status_code=404, detail="诊断引导记录不存在")
+    return {"ok": True, "item": serialize_diagnosis_probe(updated)}
+
+
+@router.post("/diagnosis-probes/{probe_id}/resolve")
+async def resolve_note_diagnosis_probe(
+    probe_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    from app.services.note_diagnosis_service import serialize_diagnosis_probe, update_note_probe_status
+
+    updated = await update_note_probe_status(db, int(current_user.id), probe_id, "resolved")
+    if updated is None:
+        raise HTTPException(status_code=404, detail="诊断引导记录不存在")
+    return {"ok": True, "item": serialize_diagnosis_probe(updated)}
+
+
 @router.post("/folders/rename")
 async def rename_note_folder(
     body: NoteFolderRenameRequest,

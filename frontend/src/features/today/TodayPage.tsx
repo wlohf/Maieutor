@@ -46,6 +46,7 @@ import { CoachSuggestion, todayCoachInsight, todayCoachSuggestion } from './Coac
 import { LearningHandoff } from './LearningHandoff'
 import { StudyHeatmap } from './StudyHeatmap'
 import { TodayPrimaryActionCard } from './TodayPrimaryActionCard'
+import { NoteMorningProbeCard } from './NoteMorningProbeCard'
 import { tr, trf } from '../../i18n'
 import {
   prioritizeDailyTasks,
@@ -194,6 +195,7 @@ export function TodayPage() {
       <TodayDataNotices data={data} />
 
       <TodayPrimaryActionCard data={primaryAction.data} loading={primaryAction.isLoading} />
+      <NoteMorningProbeCard />
 
       <details className={s.secondaryDetails}>
         <summary className={s.secondarySummary}>

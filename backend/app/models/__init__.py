@@ -26,6 +26,7 @@ from app.models.adaptive_schedule import LearningAvailability, LearningDayOverri
 from app.models.session import StudySession, Conversation  # noqa: F401
 from app.models.question import Question, QuizRecord, WrongQuestion, ReviewSchedule  # noqa: F401
 from app.models.note import Note, NoteLink  # noqa: F401
+from app.models.note_diagnosis import NoteDiagnosisRecord  # noqa: F401
 from app.models.pomodoro import Pomodoro  # noqa: F401
 from app.models.daily_plan import DailyPlan  # noqa: F401
 from app.models.ai_settings import AIProviderSetting  # noqa: F401

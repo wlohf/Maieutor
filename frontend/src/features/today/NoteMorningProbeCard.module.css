@@ -1,0 +1,123 @@
+/* Apple macOS Sequoia Vibrancy card for next-day Socratic note probe */
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  margin-top: 1rem;
+  padding: 1.125rem 1.25rem;
+  border: 0.5px solid var(--mx-hairline);
+  border-radius: var(--mx-r-card);
+  background: var(--mx-surface);
+  box-shadow:
+    inset 0 1px 0 var(--mx-sheen),
+    0 0 0 1px var(--mx-hairline),
+    var(--mx-shadow-sm);
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.16rem 0.55rem;
+  border: 0.5px solid var(--mx-hairline);
+  border-radius: var(--mx-r-full);
+  background: var(--mx-ink-soft);
+  box-shadow: inset 0 1px 0 var(--mx-sheen);
+  color: var(--mx-ink-text);
+  font-size: var(--mx-type-caption);
+  font-weight: 560;
+  white-space: nowrap;
+}
+
+.badge svg {
+  width: 0.75rem;
+  height: 0.75rem;
+  stroke-width: 1.6;
+}
+
+.meta {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-caption);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.question {
+  margin: 0;
+  color: var(--mx-text);
+  font-family: var(--mx-font-serif);
+  font-size: var(--mx-type-body);
+  font-weight: 560;
+  line-height: 1.72;
+  text-wrap: pretty;
+}
+
+.evidence {
+  border-top: 1px solid var(--mx-hairline);
+  padding-top: 0.5rem;
+}
+
+.evidenceSummary {
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-caption);
+  cursor: pointer;
+  user-select: none;
+}
+
+.evidenceSummary:hover {
+  color: var(--mx-text-2);
+}
+
+.evidenceBody {
+  display: grid;
+  gap: 0.5rem;
+  margin-top: 0.625rem;
+}
+
+.evidenceItem {
+  padding: 0.55rem 0.75rem;
+  border: 0.5px solid var(--mx-hairline);
+  border-radius: var(--mx-r-sm);
+  background: var(--mx-raised);
+}
+
+.evidenceLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-xs);
+  font-weight: 580;
+  margin-bottom: 0.25rem;
+}
+
+.evidenceLabel svg {
+  width: 0.75rem;
+  height: 0.75rem;
+  stroke-width: 1.5;
+}
+
+.evidenceItem p {
+  margin: 0;
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-meta);
+  line-height: 1.6;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  padding-top: 0.125rem;
+}

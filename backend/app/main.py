@@ -228,6 +228,7 @@ async def lifespan(app: FastAPI):
     outbox_worker = None
     external_connector_worker = None
     vault_scheduler_task = None
+    note_diagnosis_task = None
     agent_runtime_worker = None
     agent_job_recovery_worker = None
     knowledge_extraction_worker = None
@@ -425,6 +426,11 @@ async def lifespan(app: FastAPI):
             from app.services.obsidian_schedule_service import run_scheduler
 
             vault_scheduler_task = asyncio.create_task(run_scheduler(async_session_maker))
+        if settings.ENVIRONMENT.lower() not in {"test", "testing"}:
+            from app.services.note_diagnosis_service import run_note_diagnosis_scheduler
+
+            note_diagnosis_task = asyncio.create_task(run_note_diagnosis_scheduler(async_session_maker))
+            logger.info("nightly note diagnosis scheduler started")
         if _agent_runtime_worker_allowed():
             from app.services.agent_runtime_worker import AgentRuntimeWorker
 
@@ -465,6 +471,9 @@ async def lifespan(app: FastAPI):
         if vault_scheduler_task is not None:
             vault_scheduler_task.cancel()
             await asyncio.gather(vault_scheduler_task, return_exceptions=True)
+        if note_diagnosis_task is not None:
+            note_diagnosis_task.cancel()
+            await asyncio.gather(note_diagnosis_task, return_exceptions=True)
         deletion_retry_task.cancel()
         export_cleanup_task.cancel()
         await asyncio.gather(deletion_retry_task, export_cleanup_task, return_exceptions=True)

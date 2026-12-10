@@ -108,6 +108,63 @@ export async function renameNoteFolder(oldPath: string, newPath: string): Promis
   }
 }
 
+export interface NoteDiagnosisProbe {
+  id: number
+  note_id: number
+  note_title: string
+  issue_type?: 'deviation' | 'missing_boundary' | 'confusion' | 'none' | string | null
+  status: 'probe_ready' | 'surfaced' | 'resolved' | 'dismissed' | 'no_issue' | string
+  note_excerpt?: string | null
+  material_id?: number | null
+  material_title?: string | null
+  material_evidence?: string | null
+  socratic_probe?: string | null
+  created_at?: string | null
+  surfaced_at?: string | null
+  resolved_at?: string | null
+}
+
+export async function listNoteDiagnosisProbes(limit = 3): Promise<NoteDiagnosisProbe[]> {
+  try {
+    const res = await apiFetch<{ items: NoteDiagnosisProbe[] }>(`/api/notes/diagnosis-probes?limit=${limit}`)
+    return res.items ?? []
+  } catch {
+    return []
+  }
+}
+
+export async function triggerRecentNoteDiagnosis(
+  lookbackHours = 48,
+  limit = 5,
+): Promise<{ scanned: number; probes_created: number; probes: NoteDiagnosisProbe[] } | null> {
+  try {
+    return await apiFetch<{ scanned: number; probes_created: number; probes: NoteDiagnosisProbe[] }>(
+      `/api/notes/diagnose-recent?lookback_hours=${lookbackHours}&limit=${limit}`,
+      { method: 'POST' },
+    )
+  } catch {
+    return null
+  }
+}
+
+export async function dismissNoteDiagnosisProbe(probeId: number): Promise<boolean> {
+  try {
+    await apiFetch(`/api/notes/diagnosis-probes/${probeId}/dismiss`, { method: 'POST' })
+    return true
+  } catch {
+    return false
+  }
+}
+
+export async function resolveNoteDiagnosisProbe(probeId: number): Promise<boolean> {
+  try {
+    await apiFetch(`/api/notes/diagnosis-probes/${probeId}/resolve`, { method: 'POST' })
+    return true
+  } catch {
+    return false
+  }
+}
+
 export async function suggestNoteMetadata(content: string, context?: string): Promise<{ title: string; tags: string[] } | null> {
   try {
     return await apiFetch<{ title: string; tags: string[] }>('/api/notes/suggest-metadata', {

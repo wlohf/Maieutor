@@ -2486,6 +2486,29 @@ button.srcChip:hover {
   color: var(--mx-text-3);
   font-size: 12px;
 }
+.probeEvidenceDetails {
+  border-top: 1px solid var(--mx-hairline);
+  padding-top: 6px;
+  font-size: 12px;
+  color: var(--mx-text-3);
+}
+.probeEvidenceDetails summary {
+  cursor: pointer;
+  user-select: none;
+}
+.probeEvidenceBox {
+  margin-top: 6px;
+  display: grid;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: var(--mx-r-sm);
+  background: var(--mx-raised);
+  color: var(--mx-text-2);
+  line-height: 1.55;
+}
+.probeEvidenceBox p {
+  margin: 0;
+}
 
 /* Phase 3: Provenance jump-to-message highlight */
 .turnUser[data-highlighted='true'],

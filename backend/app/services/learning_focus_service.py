@@ -91,7 +91,32 @@ async def _hooks(db, uid, moment, primary, retest, *, prefer_check=False):
         ChapterQuizAttempt.submitted_at <= moment).order_by(ChapterQuizAttempt.submitted_at.desc())))
     check = selected.get("check")
     explore = selected.get("explore")
-    if retest and primary["kind"] in P1_KINDS:
+    # Nightly personal-note Socratic misconception probes surface first as gentle counterexample check-ins
+    if not check:
+        from app.services.note_diagnosis_service import list_active_note_probes
+
+        note_probes = await list_active_note_probes(db, uid, limit=2)
+        for np in note_probes:
+            evidence_lbl = f"对比《{(np.material_title or '')[:18]}》" if np.material_title else "昨日笔记复盘"
+            hook = candidate_hook(
+                "check",
+                f"note_diag:{np.id}",
+                f"关于笔记《{(np.note_title or '近期笔记')[:22]}》的小思考",
+                np.socratic_probe or "",
+                evidence_lbl,
+            )
+            if hook:
+                hook["badge"] = "来自昨日笔记的思考"
+                hook["note_id"] = int(np.note_id)
+                hook["note_title"] = np.note_title
+                hook["note_excerpt"] = np.note_excerpt
+                hook["material_id"] = np.material_id
+                hook["material_title"] = np.material_title
+                hook["material_evidence"] = np.material_evidence
+                hook["diagnosis_probe_id"] = int(np.id)
+                check = hook
+                break
+    if not check and retest and primary["kind"] in P1_KINDS:
         evaluation = await db.scalar(select(OutputEvaluation).where(
             OutputEvaluation.user_id == uid, OutputEvaluation.id == retest.evaluation_id))
         gap = _gap(evaluation.gaps) if evaluation else ""

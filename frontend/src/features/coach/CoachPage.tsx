@@ -11,7 +11,7 @@ import { parseConversationRouteId, getConversationPath } from '../../services/co
 import { listConversations, listProjects, type ChatProject } from '../../services/conversationApi'
 import { saveChapterMindmap } from '../../services/materialApi'
 import { getLearningFocus, type LearningFocusHook } from '../../services/coachApi'
-import { createNote, suggestNoteMetadata } from '../../services/noteApi'
+import { createNote, dismissNoteDiagnosisProbe, resolveNoteDiagnosisProbe, suggestNoteMetadata } from '../../services/noteApi'
 import { mergeQuoteMetadata, type QuoteDraft } from './quoteMetadata'
 import { formatMonthDay, localDay } from '../../lib/dates'
 import { tr, trf } from '../../i18n'
@@ -49,6 +49,11 @@ interface EphemeralOpeningProbe {
   conceptName?: string | null
   commitmentId?: string | null
   nudgeId?: string | null
+  noteId?: number | null
+  noteTitle?: string | null
+  noteExcerpt?: string | null
+  materialEvidence?: string | null
+  diagnosisProbeId?: number | null
 }
 
 function selectBalancedHooks(hooks: LearningFocusHook[] | undefined): LearningFocusHook[] {
@@ -684,8 +689,14 @@ export function CoachPage() {
       conceptName: hook.concept_name,
       commitmentId: hook.commitment_id ?? null,
       nudgeId: hook.nudge_id ?? null,
+      noteId: hook.note_id ?? null,
+      noteTitle: hook.note_title ?? null,
+      noteExcerpt: hook.note_excerpt ?? null,
+      materialEvidence: hook.material_evidence ?? null,
+      diagnosisProbeId: hook.diagnosis_probe_id ?? null,
     })
     if (hook.concept_name) setContext(hook.concept_name)
+    else if (hook.note_title) setContext(`笔记《${hook.note_title}》`)
     composerRef.current?.focus()
   }
 
@@ -845,6 +856,9 @@ export function CoachPage() {
       })
       if (ok) {
         if (replyQuotes.length > 0) setReplyQuotes([])
+        if (activeProbe?.diagnosisProbeId) {
+          void resolveNoteDiagnosisProbe(activeProbe.diagnosisProbeId)
+        }
         if (activeProbe) setActiveProbe(null)
       }
       return ok
@@ -891,6 +905,9 @@ export function CoachPage() {
                     type="button"
                     className={s.probeDismiss}
                     onClick={() => {
+                      if (activeProbe.diagnosisProbeId) {
+                        void dismissNoteDiagnosisProbe(activeProbe.diagnosisProbeId)
+                      }
                       setActiveProbe(null)
                       setContext(null)
                     }}
@@ -900,6 +917,15 @@ export function CoachPage() {
                   </button>
                 </header>
                 <p className={s.probeQuestion}>{activeProbe.question}</p>
+                {(activeProbe.noteExcerpt || activeProbe.materialEvidence) && (
+                  <details className={s.probeEvidenceDetails}>
+                    <summary>{tr('查看对应的笔记与资料线索')}</summary>
+                    <div className={s.probeEvidenceBox}>
+                      {activeProbe.noteExcerpt && <p><strong>笔记：</strong>{activeProbe.noteExcerpt}</p>}
+                      {activeProbe.materialEvidence && <p><strong>资料：</strong>{activeProbe.materialEvidence}</p>}
+                    </div>
+                  </details>
+                )}
                 <p className={s.probeHint}>{tr('在下方直接写下你的想法或猜测，提交后才会开始对话。')}</p>
               </article>
             </div>
