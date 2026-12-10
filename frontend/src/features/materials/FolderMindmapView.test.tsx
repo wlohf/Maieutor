@@ -233,6 +233,12 @@ describe('FolderMindmapView', () => {
       editBtn!.click()
     })
 
+    const codeTab = findButton('源码编辑')
+    expect(codeTab).toBeTruthy()
+    await act(async () => {
+      codeTab!.click()
+    })
+
     const textarea = host.querySelector<HTMLTextAreaElement>(
       'textarea[aria-label="编辑文件夹思维导图源码"]',
     )

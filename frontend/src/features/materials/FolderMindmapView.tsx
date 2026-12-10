@@ -52,6 +52,7 @@ export function FolderMindmapView({
   const qc = useQueryClient()
   const [scopeOpen, setScopeOpen] = useState(false)
   const [editing, setEditing] = useState(false)
+  const [editSubMode, setEditSubMode] = useState<'visual' | 'code'>('visual')
   const [draftSource, setDraftSource] = useState('')
   const [busy, setBusy] = useState<'scope' | 'refresh' | 'ai' | 'save' | 'export' | null>(null)
   const [roleUpdatingId, setRoleUpdatingId] = useState<number | null>(null)
@@ -173,6 +174,7 @@ export function FolderMindmapView({
       setDraftSource(data.mindmap_source)
     } else {
       setDraftSource(data.mindmap_source)
+      setEditSubMode('visual')
       setEditing(true)
     }
   }
@@ -451,9 +453,53 @@ export function FolderMindmapView({
               {editing && (
                 <div className={s.folderMindmapEditor}>
                   <div className={s.folderMindmapEditorHead}>
-                    <span className={s.folderMindmapEditorLabel}>
-                      {tr('Mermaid 思维导图源码')}
-                    </span>
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                      <div role="tablist" aria-label={tr('文件夹导图编辑模式')} style={{ display: 'inline-flex', gap: 2, padding: 2, borderRadius: 8, background: 'var(--mx-sunken)', border: '0.5px solid var(--mx-hairline)' }}>
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={editSubMode === 'visual'}
+                          onClick={() => setEditSubMode('visual')}
+                          style={{
+                            border: 'none',
+                            borderRadius: 6,
+                            padding: '3px 10px',
+                            fontSize: 12,
+                            fontWeight: 500,
+                            cursor: 'pointer',
+                            background: editSubMode === 'visual' ? 'var(--mx-surface)' : 'transparent',
+                            color: editSubMode === 'visual' ? 'var(--mx-text)' : 'var(--mx-text-2)',
+                            boxShadow: editSubMode === 'visual' ? '0 1px 2px rgba(0,0,0,0.1)' : 'none',
+                          }}
+                        >
+                          {tr('图形编辑')}
+                        </button>
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={editSubMode === 'code'}
+                          onClick={() => setEditSubMode('code')}
+                          style={{
+                            border: 'none',
+                            borderRadius: 6,
+                            padding: '3px 10px',
+                            fontSize: 12,
+                            fontWeight: 500,
+                            cursor: 'pointer',
+                            background: editSubMode === 'code' ? 'var(--mx-surface)' : 'transparent',
+                            color: editSubMode === 'code' ? 'var(--mx-text)' : 'var(--mx-text-2)',
+                            boxShadow: editSubMode === 'code' ? '0 1px 2px rgba(0,0,0,0.1)' : 'none',
+                          }}
+                        >
+                          {tr('源码编辑')}
+                        </button>
+                      </div>
+                      <span className={s.folderMindmapEditorLabel}>
+                        {editSubMode === 'visual'
+                          ? tr('点击下方思维导图节点即可增、删、改，双击直接修改文字')
+                          : tr('Mermaid 思维导图源码')}
+                      </span>
+                    </div>
                     <div className={s.folderMindmapEditorActions}>
                       <Button
                         size="sm"
@@ -475,14 +521,16 @@ export function FolderMindmapView({
                       </Button>
                     </div>
                   </div>
-                  <textarea
-                    className={s.folderMindmapTextarea}
-                    aria-label={tr('编辑文件夹思维导图源码')}
-                    value={draftSource}
-                    onChange={e => setDraftSource(e.target.value)}
-                    rows={10}
-                    spellCheck={false}
-                  />
+                  {editSubMode === 'code' && (
+                    <textarea
+                      className={s.folderMindmapTextarea}
+                      aria-label={tr('编辑文件夹思维导图源码')}
+                      value={draftSource}
+                      onChange={e => setDraftSource(e.target.value)}
+                      rows={10}
+                      spellCheck={false}
+                    />
+                  )}
                 </div>
               )}
 
@@ -492,6 +540,8 @@ export function FolderMindmapView({
                   kind="mermaid"
                   autoPreview
                   code={activeSource}
+                  externalEditing={editing && editSubMode === 'visual'}
+                  onDraftCodeChange={next => setDraftSource(next)}
                 >
                   <pre>{activeSource}</pre>
                 </RichVisualBlock>

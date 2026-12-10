@@ -9,6 +9,7 @@ import {
   Maximize2,
   Minimize2,
   NotebookPen,
+  Pencil,
   RotateCcw,
   Save,
   ZoomIn,
@@ -22,8 +23,15 @@ import {
   type MindmapNode,
   type MindmapRelation,
 } from '../../ui/MindmapCanvas'
+import {
+  computeMindmapMaxDepth,
+  countMindmapNodes,
+  normalizeMindmapTree,
+  serializeMindmapToMermaid,
+} from '../../ui/mindmapTree'
 import { toast } from '../../ui/toast'
 import { createNote } from '../../services/noteApi'
+import { updateMindmapUiBlock } from '../../services/chatApi'
 import { tr } from '../../i18n'
 import s from '../../ui/richVisual.module.css'
 
@@ -40,47 +48,48 @@ export interface MindmapBlockPayload {
   node_count?: number
 }
 
-const isRecord = (v: unknown): v is Record<string, unknown> =>
-  typeof v === 'object' && v !== null && !Array.isArray(v)
+interface GraphSnapshot {
+  root: MindmapNode
+  relations: MindmapRelation[]
+  mermaidSource: string
+}
 
 function isMindmapNode(v: unknown): v is MindmapNode {
+  if (!v || typeof v !== 'object') return false
+  const rec = v as Record<string, unknown>
   return (
-    isRecord(v)
-    && typeof v.id === 'string'
-    && typeof v.label === 'string'
-    && typeof v.depth === 'number'
-    && typeof v.branchIndex === 'number'
-    && Array.isArray(v.children)
+    typeof rec.id === 'string'
+    && typeof rec.label === 'string'
+    && typeof rec.depth === 'number'
+    && Array.isArray(rec.children)
   )
 }
 
 function isMindmapBlock(v: unknown): v is MindmapBlockPayload {
+  if (!v || typeof v !== 'object') return false
+  const rec = v as Record<string, unknown>
   return (
-    isRecord(v)
-    && v.kind === 'mindmap'
-    && typeof v.block_id === 'string'
-    && typeof v.title === 'string'
-    && typeof v.mermaid_source === 'string'
-    && isMindmapNode(v.root)
+    rec.kind === 'mindmap'
+    && typeof rec.block_id === 'string'
+    && typeof rec.title === 'string'
+    && typeof rec.mermaid_source === 'string'
+    && isMindmapNode(rec.root)
   )
 }
 
 export function readMindmapBlocks(raw: unknown): MindmapBlockPayload[] {
   if (!Array.isArray(raw)) return []
-  return raw
-    .slice(0, 4)
-    .filter(isMindmapBlock)
-    .map(item => ({
-      ...item,
-      relations: Array.isArray(item.relations) ? item.relations : [],
-    }))
+  return raw.filter(isMindmapBlock)
 }
 
 function isDarkMode(): boolean {
   if (typeof document === 'undefined') return false
-  return document.documentElement.dataset.mxTheme === 'dark'
-    || document.documentElement.dataset.theme === 'dark'
-    || document.documentElement.classList.contains('dark')
+  const root = document.documentElement
+  return (
+    root.getAttribute('data-mx-theme') === 'dark'
+    || root.getAttribute('data-theme') === 'dark'
+    || root.classList.contains('dark')
+  )
 }
 
 export function MindmapBlockCard({
@@ -98,6 +107,16 @@ export function MindmapBlockCard({
   const [layoutMode, setLayoutMode] = useState<MindmapLayoutMode>('balanced')
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set())
   const [expanded, setExpanded] = useState(false)
+  const [editing, setEditing] = useState(false)
+  const [current, setCurrent] = useState<GraphSnapshot>(() => ({
+    root: normalizeMindmapTree(block.root),
+    relations: block.relations || [],
+    mermaidSource: block.mermaid_source,
+  }))
+  const [past, setPast] = useState<GraphSnapshot[]>([])
+  const [future, setFuture] = useState<GraphSnapshot[]>([])
+  const [savedBaseline, setSavedBaseline] = useState(block.mermaid_source)
+  const [savingBlock, setSavingBlock] = useState(false)
   const [copied, setCopied] = useState(false)
   const [savingChapter, setSavingChapter] = useState(false)
   const [savedChapter, setSavedChapter] = useState(false)
@@ -106,6 +125,19 @@ export function MindmapBlockCard({
   const [dark, setDark] = useState(isDarkMode)
   const canvasRef = useRef<MindmapCanvasHandle | null>(null)
   const copyTimer = useRef<number | null>(null)
+
+  useEffect(() => {
+    setCurrent({
+      root: normalizeMindmapTree(block.root),
+      relations: block.relations || [],
+      mermaidSource: block.mermaid_source,
+    })
+    setSavedBaseline(block.mermaid_source)
+    setPast([])
+    setFuture([])
+    setSavedChapter(false)
+    setSavedNote(false)
+  }, [block.block_id, block.mermaid_source, block.relations, block.root])
 
   useEffect(() => {
     if (typeof MutationObserver === 'undefined' || typeof document === 'undefined') return
@@ -117,15 +149,65 @@ export function MindmapBlockCard({
   useEffect(() => {
     if (!expanded) return
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setExpanded(false)
+      if (e.key === 'Escape' && !editing) setExpanded(false)
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [expanded])
+  }, [expanded, editing])
 
   useEffect(() => () => {
     if (copyTimer.current) window.clearTimeout(copyTimer.current)
   }, [])
+
+  const isDirty = current.mermaidSource !== savedBaseline
+
+  const handleGraphChange = (nextRoot: MindmapNode, nextRelations: MindmapRelation[]) => {
+    const normalized = normalizeMindmapTree(nextRoot)
+    const nextSource = serializeMindmapToMermaid(normalized, nextRelations)
+    setPast(prev => [...prev.slice(-39), current])
+    setFuture([])
+    setCurrent({ root: normalized, relations: nextRelations, mermaidSource: nextSource })
+    setSavedChapter(false)
+    setSavedNote(false)
+  }
+
+  const handleUndo = () => {
+    if (past.length === 0) return
+    const prevSnap = past[past.length - 1]
+    setPast(p => p.slice(0, -1))
+    setFuture(f => [current, ...f.slice(0, 39)])
+    setCurrent(prevSnap)
+  }
+
+  const handleRedo = () => {
+    if (future.length === 0) return
+    const [nextSnap, ...rest] = future
+    setFuture(rest)
+    setPast(p => [...p.slice(-39), current])
+    setCurrent(nextSnap)
+  }
+
+  const saveBlockChanges = async () => {
+    if (savingBlock || !isDirty) return
+    setSavingBlock(true)
+    try {
+      await updateMindmapUiBlock(block.block_id, {
+        title: current.root.label || block.title,
+        root: current.root,
+        relations: current.relations,
+        mermaid_source: current.mermaidSource,
+        node_count: countMindmapNodes(current.root),
+        max_depth: computeMindmapMaxDepth(current.root),
+      })
+      setSavedBaseline(current.mermaidSource)
+      setEditing(false)
+      toast.success(tr('思维导图修改已保存'))
+    } catch {
+      toast.error(tr('保存思维导图失败，请稍后重试'))
+    } finally {
+      setSavingBlock(false)
+    }
+  }
 
   const toggleCollapse = (id: string) => {
     setCollapsedIds(prev => {
@@ -141,20 +223,23 @@ export function MindmapBlockCard({
     if (collapsedIds.size > 0) {
       setCollapsedIds(new Set())
     } else {
-      setCollapsedIds(new Set(block.root.children.filter(c => c.children.length > 0).map(c => c.id)))
+      setCollapsedIds(new Set(current.root.children.filter(c => c.children.length > 0).map(c => c.id)))
     }
   }
 
-  const copySource = () => {
-    void navigator.clipboard?.writeText(block.mermaid_source).then(() => {
+  const copySource = async () => {
+    try {
+      await navigator.clipboard.writeText(current.mermaidSource)
       setCopied(true)
       if (copyTimer.current) window.clearTimeout(copyTimer.current)
-      copyTimer.current = window.setTimeout(() => setCopied(false), 1400)
-    })
+      copyTimer.current = window.setTimeout(() => setCopied(false), 1800)
+    } catch {
+      toast.error(tr('复制失败，请手动选中复制'))
+    }
   }
 
   const downloadSvg = () => {
-    const svg = buildMindmapSvgString(block.root, collapsedIds, dark, layoutMode, block.relations)
+    const svg = buildMindmapSvgString(current.root, collapsedIds, dark, layoutMode, current.relations)
     const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }))
     const a = document.createElement('a')
     a.href = url
@@ -167,7 +252,7 @@ export function MindmapBlockCard({
     if (!onSaveMindmap || savingChapter) return
     setSavingChapter(true)
     try {
-      await onSaveMindmap(block.mermaid_source)
+      await onSaveMindmap(current.mermaidSource)
       setSavedChapter(true)
       toast.success('已保存到本章导图')
     } catch {
@@ -181,9 +266,10 @@ export function MindmapBlockCard({
     if (savingNote) return
     setSavingNote(true)
     try {
+      const title = current.root.label || block.title
       const created = await createNote({
-        title: `思维导图：${block.title}`.slice(0, 80),
-        content: `\`\`\`mermaid\n${block.mermaid_source.trim()}\n\`\`\`\n`,
+        title: `思维导图：${title}`.slice(0, 80),
+        content: `\`\`\`mermaid\n${current.mermaidSource.trim()}\n\`\`\`\n`,
         note_type: 'summary',
         tags: ['思维导图'],
       })
@@ -203,14 +289,36 @@ export function MindmapBlockCard({
       <div className={s.toolbar}>
         <div className={s.badgeGroup}>
           <span className={s.badge}>{tr('思维导图')}</span>
-          <span className={s.lang}>{block.title}</span>
-          {block.relations.length > 0 && (
-            <span className={s.lang}>· {block.relations.length} 条关联</span>
+          <span className={s.lang}>{current.root.label || block.title}</span>
+          {current.relations.length > 0 && (
+            <span className={s.lang}>· {current.relations.length} 条关联</span>
           )}
         </div>
         <div className={s.actions}>
           {mode === 'preview' && (
             <>
+              <button
+                type="button"
+                className={s.btn}
+                data-active={editing || undefined}
+                onClick={() => setEditing(v => !v)}
+                title={editing ? '退出图形编辑' : '在画布上直接增、删、改节点'}
+              >
+                <Pencil size={12} />
+                <span>{editing ? '退出编辑' : '编辑导图'}</span>
+              </button>
+              {isDirty && (
+                <button
+                  type="button"
+                  className={s.mindmapSaveBtn}
+                  onClick={() => void saveBlockChanges()}
+                  disabled={savingBlock}
+                  title="保存本次图形化修改"
+                >
+                  {savingBlock ? <Loader2 size={12} className={s.spinner} /> : <Save size={12} />}
+                  <span>保存修改</span>
+                </button>
+              )}
               <button
                 type="button"
                 className={s.btn}
@@ -233,38 +341,51 @@ export function MindmapBlockCard({
               <button type="button" className={s.btn} onClick={() => canvasRef.current?.zoomBy(1.18)} aria-label="放大">
                 <ZoomIn size={13} />
               </button>
-              <button type="button" className={s.btn} onClick={() => canvasRef.current?.fitView()} aria-label="适应画布" title="适应画布">
-                <RotateCcw size={13} />
+              <button type="button" className={s.btn} onClick={() => canvasRef.current?.fitView()} aria-label="重置视图" title="重置视图">
+                <RotateCcw size={12} />
               </button>
             </>
           )}
-          <button
-            type="button"
-            className={s.btn}
-            onClick={() => setMode(m => (m === 'preview' ? 'code' : 'preview'))}
-            title={mode === 'preview' ? '查看 Mermaid 源码' : '返回导图预览'}
-          >
-            {mode === 'preview' ? <Code2 size={13} /> : <Eye size={13} />}
-            <span>{mode === 'preview' ? '源码' : '导图'}</span>
-          </button>
+          <div className={s.tabs} role="tablist" aria-label="思维导图视图">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'preview'}
+              className={mode === 'preview' ? `${s.tab} ${s.tabActive}` : s.tab}
+              onClick={() => setMode('preview')}
+            >
+              <Eye size={12} />
+              <span>图形</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'code'}
+              className={mode === 'code' ? `${s.tab} ${s.tabActive}` : s.tab}
+              onClick={() => setMode('code')}
+            >
+              <Code2 size={12} />
+              <span>源码</span>
+            </button>
+          </div>
           {onSaveMindmap && (
             <button
               type="button"
               className={s.btn}
-              onClick={() => void saveToChapter()}
+              onClick={saveToChapter}
               disabled={savingChapter}
-              title="保存到当前章节思维导图"
+              title="保存为当前章节思维导图"
             >
               {savingChapter ? <Loader2 size={13} className={s.spinner} /> : savedChapter ? <Check size={13} /> : <Save size={13} />}
-              <span>{savedChapter ? '已存本章' : '存为本章导图'}</span>
+              <span>{savedChapter ? '已存本章' : '设为本章导图'}</span>
             </button>
           )}
           <button
             type="button"
             className={s.btn}
-            onClick={() => void saveToNote()}
+            onClick={saveToNote}
             disabled={savingNote}
-            title="保存到笔记"
+            title="保存到我的笔记"
           >
             {savingNote ? <Loader2 size={13} className={s.spinner} /> : savedNote ? <Check size={13} /> : <NotebookPen size={13} />}
             <span>{savedNote ? '已存笔记' : '存为笔记'}</span>
@@ -290,8 +411,8 @@ export function MindmapBlockCard({
       {mode === 'preview' ? (
         <MindmapCanvas
           ref={canvasRef}
-          root={block.root}
-          relations={block.relations}
+          root={current.root}
+          relations={current.relations}
           dark={dark}
           mode={layoutMode}
           expanded={expanded}
@@ -299,10 +420,16 @@ export function MindmapBlockCard({
           onToggleCollapse={toggleCollapse}
           resolveImageSrc={resolveImageSrc}
           onOpenMaterial={onOpenMaterial}
+          editable={editing}
+          onChangeGraph={handleGraphChange}
+          canUndo={past.length > 0}
+          canRedo={future.length > 0}
+          onUndo={handleUndo}
+          onRedo={handleRedo}
         />
       ) : (
         <pre className={s.codePre}>
-          <code>{block.mermaid_source}</code>
+          <code>{current.mermaidSource}</code>
         </pre>
       )}
     </div>

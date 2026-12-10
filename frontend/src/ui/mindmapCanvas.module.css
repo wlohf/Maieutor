@@ -39,8 +39,13 @@
   cursor: pointer;
 }
 
-.nodeGroup[data-collapsible='true']:hover .nodeBox {
+.nodeGroup[data-collapsible='true']:hover .nodeBox,
+.nodeGroup[data-editable='true']:hover .nodeBox {
   filter: brightness(0.97);
+}
+
+.nodeGroup[data-editable='true'] {
+  cursor: pointer;
 }
 
 .metaBadge {
@@ -229,4 +234,253 @@
   font-size: 11px;
   pointer-events: none;
   font-variant-numeric: tabular-nums;
+}
+
+/* macOS Vibrancy floating graphical node-editing dock (z-index: 6) */
+.editDock {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 6;
+  max-width: calc(100% - 20px);
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 5px 8px;
+  border-radius: 12px;
+  border: 0.5px solid rgba(0, 0, 0, 0.08);
+  background: rgba(255, 255, 255, 0.84);
+  backdrop-filter: blur(22px) saturate(165%);
+  -webkit-backdrop-filter: blur(22px) saturate(165%);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.55),
+    0 0 0 0.5px rgba(0, 0, 0, 0.04),
+    0 12px 28px -8px rgba(0, 0, 0, 0.16);
+  color: var(--mx-text);
+  cursor: default;
+  user-select: none;
+}
+
+:global([data-mx-theme='dark']) .editDock,
+:global([data-theme='dark']) .editDock,
+:global(.dark) .editDock {
+  border-color: rgba(255, 255, 255, 0.12);
+  background: rgba(38, 38, 40, 0.84);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.14),
+    0 0 0 0.5px rgba(255, 255, 255, 0.06),
+    0 14px 32px -8px rgba(0, 0, 0, 0.48);
+}
+
+.editDockGuide {
+  font-size: 11.5px;
+  color: var(--mx-text-2);
+  padding: 0 4px;
+  letter-spacing: 0.01em;
+}
+
+.editDockNodeTag {
+  max-width: 148px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 2px 8px;
+  border-radius: 7px;
+  background: rgba(0, 122, 255, 0.1);
+  color: #0066d6;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+:global([data-mx-theme='dark']) .editDockNodeTag,
+:global([data-theme='dark']) .editDockNodeTag,
+:global(.dark) .editDockNodeTag {
+  background: rgba(56, 152, 255, 0.18);
+  color: #6cb4ff;
+}
+
+.editDockSep {
+  width: 1px;
+  height: 15px;
+  background: rgba(0, 0, 0, 0.08);
+  margin: 0 1px;
+}
+
+:global([data-mx-theme='dark']) .editDockSep,
+:global([data-theme='dark']) .editDockSep,
+:global(.dark) .editDockSep {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.editDockBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 0.5px solid transparent;
+  background: transparent;
+  color: var(--mx-text);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease, transform 100ms ease, border-color 140ms ease;
+}
+
+.editDockBtn:hover:not(:disabled) {
+  background: rgba(0, 0, 0, 0.06);
+}
+
+:global([data-mx-theme='dark']) .editDockBtn:hover:not(:disabled),
+:global([data-theme='dark']) .editDockBtn:hover:not(:disabled),
+:global(.dark) .editDockBtn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.editDockBtn:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.editDockBtn:disabled {
+  opacity: 0.36;
+  cursor: not-allowed;
+}
+
+.editDockBtnPrimary {
+  background: linear-gradient(180deg, #0a84ff 0%, #006ee6 100%);
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.22);
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.35), 0 1px 2px rgba(0, 0, 0, 0.16);
+}
+
+.editDockBtnPrimary:hover:not(:disabled) {
+  background: linear-gradient(180deg, #1b8eff 0%, #0074f0 100%);
+  color: #ffffff;
+}
+
+.editDockBtnDanger {
+  color: #c9342c;
+}
+
+.editDockBtnDanger:hover:not(:disabled) {
+  background: rgba(220, 53, 45, 0.1);
+  color: #b5241c;
+}
+
+:global([data-mx-theme='dark']) .editDockBtnDanger,
+:global([data-theme='dark']) .editDockBtnDanger,
+:global(.dark) .editDockBtnDanger {
+  color: #ff6961;
+}
+
+:global([data-mx-theme='dark']) .editDockBtnDanger:hover:not(:disabled),
+:global([data-theme='dark']) .editDockBtnDanger:hover:not(:disabled),
+:global(.dark) .editDockBtnDanger:hover:not(:disabled) {
+  background: rgba(255, 105, 97, 0.16);
+  color: #ff857e;
+}
+
+/* Inline node editor sheet/popover (z-index: 7) */
+.nodeEditorPopover {
+  position: absolute;
+  top: 52px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 7;
+  width: min(340px, calc(100% - 24px));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 0.5px solid rgba(0, 0, 0, 0.1);
+  background: rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(24px) saturate(165%);
+  -webkit-backdrop-filter: blur(24px) saturate(165%);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.6),
+    0 18px 40px -10px rgba(0, 0, 0, 0.22);
+  color: var(--mx-text);
+  user-select: text;
+  cursor: default;
+}
+
+:global([data-mx-theme='dark']) .nodeEditorPopover,
+:global([data-theme='dark']) .nodeEditorPopover,
+:global(.dark) .nodeEditorPopover {
+  border-color: rgba(255, 255, 255, 0.14);
+  background: rgba(44, 44, 46, 0.92);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.14),
+    0 20px 44px -10px rgba(0, 0, 0, 0.56);
+}
+
+.nodeEditorLabel {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--mx-text-2);
+  letter-spacing: 0.015em;
+}
+
+.nodeEditorInput,
+.nodeEditorTextarea {
+  width: 100%;
+  box-sizing: border-box;
+  border-radius: 7px;
+  border: 0.5px solid rgba(0, 0, 0, 0.14);
+  background: rgba(255, 255, 255, 0.95);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.05);
+  color: var(--mx-text);
+  font-family: inherit;
+  font-size: 12.5px;
+  line-height: 1.45;
+  padding: 6px 9px;
+  outline: none;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+:global([data-mx-theme='dark']) .nodeEditorInput,
+:global([data-theme='dark']) .nodeEditorInput,
+:global(.dark) .nodeEditorInput,
+:global([data-mx-theme='dark']) .nodeEditorTextarea,
+:global([data-theme='dark']) .nodeEditorTextarea,
+:global(.dark) .nodeEditorTextarea {
+  border-color: rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.25);
+}
+
+.nodeEditorInput:focus,
+.nodeEditorTextarea:focus {
+  border-color: #007aff;
+  box-shadow: 0 0 0 3.5px rgba(0, 122, 255, 0.2);
+}
+
+.nodeEditorTextarea {
+  resize: vertical;
+  min-height: 46px;
+}
+
+.nodeEditorFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.nodeEditorKeyHint {
+  font-size: 10.5px;
+  color: var(--mx-text-3);
+}
+
+.nodeEditorActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }

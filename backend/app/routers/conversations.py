@@ -382,6 +382,74 @@ async def update_coach_conversation_privacy(
             'max_tool_rounds': row.max_tool_rounds}
 
 
+class UpdateMindmapUiBlockRequest(BaseModel):
+    title: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    root: dict[str, Any]
+    relations: list[dict[str, Any]] = Field(default_factory=list, max_length=40)
+    mermaid_source: str = Field(min_length=1, max_length=60000)
+    node_count: Optional[int] = Field(default=None, ge=1, le=500)
+    max_depth: Optional[int] = Field(default=None, ge=0, le=10)
+
+
+@router.patch("/ui-blocks/{block_id}")
+async def update_mindmap_ui_block(
+    block_id: str,
+    body: UpdateMindmapUiBlockRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """图形化编辑后保存对话内的交互式思维导图卡片，并同步沉淀新增概念边。"""
+    block = await db.scalar(
+        select(ChatUIBlock).where(
+            ChatUIBlock.block_id == str(block_id),
+            ChatUIBlock.user_id == current_user.id,
+        )
+    )
+    if block is None:
+        raise HTTPException(status_code=404, detail="思维导图卡片不存在")
+    existing_payload = dict(block.payload or {})
+    if existing_payload.get("kind") != "mindmap":
+        raise HTTPException(status_code=400, detail="当前卡片不支持思维导图编辑")
+
+    next_title = str(body.title or body.root.get("label") or existing_payload.get("title") or "思维导图").strip()[:120]
+    next_payload = {
+        **existing_payload,
+        "title": next_title,
+        "root": body.root,
+        "relations": body.relations,
+        "mermaid_source": body.mermaid_source,
+    }
+    if body.node_count is not None:
+        next_payload["node_count"] = int(body.node_count)
+    if body.max_depth is not None:
+        next_payload["max_depth"] = int(body.max_depth)
+
+    block.payload = next_payload
+    block.version = int(block.version or 1) + 1
+
+    conv = await db.get(ChatConversation, block.conversation_id)
+    if conv is not None and int(conv.user_id) == int(current_user.id):
+        conv.updated_at = utc_now_db()
+
+    try:
+        from app.services.mindmap_graph_service import harvest_mindmap_to_concept_graph
+
+        async with db.begin_nested():
+            await harvest_mindmap_to_concept_graph(
+                db,
+                user_id=int(current_user.id),
+                root=body.root,
+                relations=body.relations,
+                material_id=next_payload.get("material_id"),
+                chapter_id=next_payload.get("chapter_id"),
+            )
+    except Exception:
+        pass
+
+    await db.commit()
+    return {"ok": True, "block_id": block.block_id, "version": block.version, "payload": next_payload}
+
+
 @router.get("/{conversation_id}")
 async def get_conversation(
     conversation_id: int,

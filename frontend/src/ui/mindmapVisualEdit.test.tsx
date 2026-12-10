@@ -1,0 +1,207 @@
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { parseMermaidMindmapWithMeta } from './MindmapCanvas'
+import {
+  addChildMindmapNode,
+  addSiblingMindmapNode,
+  deleteMindmapNode,
+  serializeMindmapToMermaid,
+  updateMindmapNode,
+} from './mindmapTree'
+import { RichVisualBlock } from './RichVisualBlock'
+import { MindmapBlockCard, type MindmapBlockPayload } from '../features/coach/MindmapBlockCard'
+
+const updateMindmapUiBlockMock = vi.fn(async (_blockId: string, _payload: unknown) => ({
+  ok: true,
+  block_id: 'blk-1',
+  version: 2,
+  payload: {},
+}))
+
+vi.mock('../services/chatApi', () => ({
+  updateMindmapUiBlock: (blockId: string, payload: unknown) =>
+    updateMindmapUiBlockMock(blockId, payload),
+}))
+
+vi.mock('../services/noteApi', () => ({
+  createNote: vi.fn(async () => ({ id: 1, title: 'saved' })),
+}))
+
+let host: HTMLDivElement
+let root: Root
+
+beforeEach(() => {
+  ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+  host = document.createElement('div')
+  document.body.appendChild(host)
+  root = createRoot(host)
+  updateMindmapUiBlockMock.mockClear()
+})
+
+afterEach(() => {
+  act(() => root.unmount())
+  host.remove()
+})
+
+describe('mindmapTree pure operations and Mermaid round-trip', () => {
+  it('supports add child, add sibling, update label/detail, delete node, and preserves meta annotations', () => {
+    const src = [
+      'mindmap',
+      '  root((KV Cache))',
+      '    Prefill',
+      '      因果掩码',
+      '    Decode',
+      '  %% img: 因果掩码 | /api/materials/9/assets/mask.png | 掩码图',
+      '  %% note: 因果掩码 | 屏蔽未来 token',
+      '  %% link: Prefill -> Decode | 共享缓存',
+    ].join('\n')
+    const parsed = parseMermaidMindmapWithMeta(src)!
+    expect(parsed).not.toBeNull()
+
+    const prefill = parsed.root.children[0]
+    const addedChild = addChildMindmapNode(parsed.root, prefill.id, '位置编码', parsed.relations)
+    const addedSibling = addSiblingMindmapNode(addedChild.root, prefill.id, '前缀复用', addedChild.relations)
+    const renamed = updateMindmapNode(addedSibling.root, addedChild.newNodeId, {
+      label: 'RoPE 位置编码',
+      detail: '旋转位置编码注入相对位置',
+    })
+
+    const serialized = serializeMindmapToMermaid(renamed, addedSibling.relations)
+    expect(serialized).toContain('RoPE 位置编码')
+    expect(serialized).toContain('前缀复用')
+    expect(serialized).toContain('%% img: 因果掩码 | /api/materials/9/assets/mask.png | 掩码图')
+    expect(serialized).toContain('%% note: RoPE 位置编码 | 旋转位置编码注入相对位置')
+    expect(serialized).toContain('%% link: Prefill -> Decode | 共享缓存')
+
+    // Deleting Decode also prunes the dangling relation pointing to Decode
+    const decode = renamed.children.find(c => c.label === 'Decode')!
+    const deleted = deleteMindmapNode(renamed, addedSibling.relations, decode.id)
+    expect(deleted.root.children.some(c => c.label === 'Decode')).toBe(false)
+    expect(deleted.relations).toHaveLength(0)
+  })
+})
+
+describe('Graphical mindmap editing inside RichVisualBlock & MindmapBlockCard', () => {
+  it('adds, renames, deletes, undoes, and saves nodes visually in RichVisualBlock', async () => {
+    const onSaveMindmap = vi.fn(async (_nextSource: string) => undefined)
+    await act(async () => {
+      root.render(
+        <RichVisualBlock
+          lang="mindmap"
+          kind="mermaid"
+          autoPreview
+          code={'mindmap\n  root((反向传播))\n    局部梯度\n    链式法则'}
+          onSaveMindmap={onSaveMindmap}
+        >
+          <pre>mindmap</pre>
+        </RichVisualBlock>,
+      )
+    })
+
+    const findBtn = (text: string) =>
+      [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes(text))
+
+    // Enter visual edit mode (default tab is 图形编辑, no raw textarea visible)
+    await act(async () => {
+      findBtn('编辑导图')!.click()
+    })
+    expect(host.querySelector('textarea[aria-label="思维导图源码编辑"]')).toBeNull()
+
+    // Select node "局部梯度" directly on SVG canvas
+    const nodeGroup = host.querySelector<SVGGElement>('g[data-node-id="n1"]')!
+    expect(nodeGroup).not.toBeNull()
+    await act(async () => {
+      nodeGroup.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+
+    // Add child node via floating dock
+    await act(async () => {
+      findBtn('子节点')!.click()
+    })
+    const input = host.querySelector<HTMLInputElement>('input[aria-label="编辑节点文字"]')!
+    expect(input).not.toBeNull()
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    await act(async () => {
+      setter.call(input, '雅可比矩阵')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => {
+      findBtn('确定')!.click()
+    })
+    expect(host.textContent).toContain('雅可比矩阵')
+
+    // Delete the newly added node, then Undo it back
+    await act(async () => {
+      findBtn('删除')!.click()
+    })
+    expect(host.textContent).not.toContain('雅可比矩阵')
+
+    const undoBtn = host.querySelector<HTMLButtonElement>('button[aria-label="撤销"]')!
+    await act(async () => {
+      undoBtn.click()
+    })
+    expect(host.textContent).toContain('雅可比矩阵')
+
+    // Save back via onSaveMindmap
+    await act(async () => {
+      findBtn('保存回本章导图')!.click()
+    })
+    expect(onSaveMindmap).toHaveBeenCalledTimes(1)
+    expect(onSaveMindmap.mock.calls[0][0]).toContain('雅可比矩阵')
+  })
+
+  it('edits and persists structured Coach MindmapBlockCard via PATCH API', async () => {
+    const block: MindmapBlockPayload = {
+      kind: 'mindmap',
+      block_id: 'blk-1',
+      title: '上下文工程',
+      mermaid_source: 'mindmap\n  root((上下文工程))\n    KV Cache',
+      relations: [],
+      root: {
+        id: 'n0',
+        label: '上下文工程',
+        depth: 0,
+        branchIndex: -1,
+        children: [{ id: 'n1', label: 'KV Cache', depth: 1, branchIndex: 0, children: [] }],
+      },
+    }
+
+    await act(async () => {
+      root.render(<MindmapBlockCard block={block} />)
+    })
+
+    const findBtn = (text: string) =>
+      [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes(text))
+
+    await act(async () => {
+      findBtn('编辑导图')!.click()
+    })
+    const node = host.querySelector<SVGGElement>('g[data-node-id="n1"]')!
+    await act(async () => {
+      node.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    await act(async () => {
+      findBtn('同级')!.click()
+    })
+    const input = host.querySelector<HTMLInputElement>('input[aria-label="编辑节点文字"]')!
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    await act(async () => {
+      setter.call(input, '上下文裁剪')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => {
+      findBtn('确定')!.click()
+    })
+
+    await act(async () => {
+      findBtn('保存修改')!.click()
+    })
+    expect(updateMindmapUiBlockMock).toHaveBeenCalledWith(
+      'blk-1',
+      expect.objectContaining({
+        mermaid_source: expect.stringContaining('上下文裁剪'),
+      }),
+    )
+  })
+})

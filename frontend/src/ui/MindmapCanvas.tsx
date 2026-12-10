@@ -8,12 +8,33 @@ import {
   useMemo,
   useRef,
   useState,
+  type KeyboardEvent,
   type MouseEvent,
   type PointerEvent,
 } from 'react'
-import { ExternalLink, GitCompareArrows, Image as ImageIcon, Maximize2, X } from 'lucide-react'
+import {
+  Check,
+  ExternalLink,
+  GitBranchPlus,
+  GitCompareArrows,
+  Image as ImageIcon,
+  Maximize2,
+  Pencil,
+  Plus,
+  Redo2,
+  Trash2,
+  Undo2,
+  X,
+} from 'lucide-react'
 import { extractMaterialIdFromImageUrl } from './FigureExplainBlock'
 import { ImageLightbox } from './ImageLightbox'
+import {
+  addChildMindmapNode,
+  addSiblingMindmapNode,
+  deleteMindmapNode,
+  findMindmapNode,
+  updateMindmapNode,
+} from './mindmapTree'
 import s from './mindmapCanvas.module.css'
 
 export type MindmapLayoutMode = 'balanced' | 'right'
@@ -233,7 +254,7 @@ export function parseMermaidMindmapWithMeta(code: string): ParsedMindmapGraph | 
     entries.push({ indent, label })
   }
 
-  if (entries.length < 2) return null
+  if (entries.length < 1) return null
 
   const root: MindmapNode = {
     id: 'n0',
@@ -264,8 +285,6 @@ export function parseMermaidMindmapWithMeta(code: string): ParsedMindmapGraph | 
     parent.children.push(node)
     stack.push({ indent, node })
   }
-
-  if (root.children.length === 0) return null
 
   for (const img of rawImgs) {
     const node = findNodeByRef(root, img.target)
@@ -1055,6 +1074,12 @@ export const MindmapCanvas = forwardRef<
     onToggleCollapse: (id: string) => void
     resolveImageSrc?: (src: string) => string
     onOpenMaterial?: (materialId: number) => void
+    editable?: boolean
+    onChangeGraph?: (nextRoot: MindmapNode, nextRelations: MindmapRelation[]) => void
+    canUndo?: boolean
+    canRedo?: boolean
+    onUndo?: () => void
+    onRedo?: () => void
   }
 >(function MindmapCanvas(
   {
@@ -1067,6 +1092,12 @@ export const MindmapCanvas = forwardRef<
     onToggleCollapse,
     resolveImageSrc,
     onOpenMaterial,
+    editable = false,
+    onChangeGraph,
+    canUndo = false,
+    canRedo = false,
+    onUndo,
+    onRedo,
   },
   ref,
 ) {
@@ -1074,8 +1105,22 @@ export const MindmapCanvas = forwardRef<
   const [showRelations, setShowRelations] = useState(true)
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null)
   const [hoveredRelId, setHoveredRelId] = useState<string | null>(null)
-  const [selectedNode, setSelectedNode] = useState<MindmapNode | null>(null)
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null)
+  const [editingNodeId, setEditingNodeId] = useState<string | null>(null)
+  const [draftLabel, setDraftLabel] = useState('')
+  const [draftDetail, setDraftDetail] = useState('')
+  const [selectAllOnFocus, setSelectAllOnFocus] = useState(false)
   const [lightboxOpen, setLightboxOpen] = useState(false)
+  const labelInputRef = useRef<HTMLInputElement | null>(null)
+
+  const selectedNode = useMemo(
+    () => (selectedNodeId ? findMindmapNode(root, selectedNodeId) : null),
+    [root, selectedNodeId],
+  )
+  const editingNode = useMemo(
+    () => (editable && editingNodeId ? findMindmapNode(root, editingNodeId) : null),
+    [editable, editingNodeId, root],
+  )
 
   const activeRelations = showRelations ? relations : []
   const layout = useMemo(
@@ -1091,9 +1136,140 @@ export const MindmapCanvas = forwardRef<
   const lastSizeRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 })
 
   useEffect(() => {
-    setSelectedNode(null)
+    if (!editable) {
+      setEditingNodeId(null)
+      setSelectedNodeId(null)
+    }
     setLightboxOpen(false)
-  }, [root])
+  }, [editable])
+
+  useEffect(() => {
+    if (!editable) {
+      setSelectedNodeId(null)
+      setLightboxOpen(false)
+    }
+  }, [root, editable])
+
+  useEffect(() => {
+    if (!editingNodeId) return
+    const input = labelInputRef.current
+    if (!input) return
+    input.focus()
+    if (selectAllOnFocus) {
+      input.select()
+      setSelectAllOnFocus(false)
+    }
+  }, [editingNodeId, selectAllOnFocus])
+
+  const openInlineEditor = useCallback((node: MindmapNode, selectAll = false) => {
+    setSelectedNodeId(node.id)
+    setEditingNodeId(node.id)
+    setDraftLabel(node.label)
+    setDraftDetail(node.detail || '')
+    setSelectAllOnFocus(selectAll)
+  }, [])
+
+  const commitInlineEdit = useCallback(() => {
+    if (!editable || !editingNodeId || !onChangeGraph) {
+      setEditingNodeId(null)
+      return
+    }
+    const nextRoot = updateMindmapNode(root, editingNodeId, {
+      label: draftLabel,
+      detail: draftDetail,
+    })
+    onChangeGraph(nextRoot, relations)
+    setEditingNodeId(null)
+  }, [draftDetail, draftLabel, editable, editingNodeId, onChangeGraph, relations, root])
+
+  const handleAddChild = useCallback(
+    (parentId: string) => {
+      if (!editable || !onChangeGraph) return
+      if (collapsedIds.has(parentId)) {
+        onToggleCollapse(parentId)
+      }
+      const { root: nextRoot, relations: nextRelations, newNodeId } = addChildMindmapNode(
+        root,
+        parentId,
+        '新知识点',
+        relations,
+      )
+      onChangeGraph(nextRoot, nextRelations)
+      const created = findMindmapNode(nextRoot, newNodeId)
+      if (created) openInlineEditor(created, true)
+    },
+    [collapsedIds, editable, onChangeGraph, onToggleCollapse, openInlineEditor, relations, root],
+  )
+
+  const handleAddSibling = useCallback(
+    (siblingId: string) => {
+      if (!editable || !onChangeGraph) return
+      const { root: nextRoot, relations: nextRelations, newNodeId } = addSiblingMindmapNode(
+        root,
+        siblingId,
+        '新分支',
+        relations,
+      )
+      onChangeGraph(nextRoot, nextRelations)
+      const created = findMindmapNode(nextRoot, newNodeId)
+      if (created) openInlineEditor(created, true)
+    },
+    [editable, onChangeGraph, openInlineEditor, relations, root],
+  )
+
+  const handleDeleteNode = useCallback(
+    (nodeId: string) => {
+      if (!editable || !onChangeGraph || nodeId === root.id) return
+      const { root: nextRoot, relations: nextRelations, fallbackSelectedId } = deleteMindmapNode(
+        root,
+        relations,
+        nodeId,
+      )
+      onChangeGraph(nextRoot, nextRelations)
+      setEditingNodeId(null)
+      setSelectedNodeId(fallbackSelectedId)
+    },
+    [editable, onChangeGraph, relations, root],
+  )
+
+  const onViewportKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (!editable) return
+    const target = e.target as HTMLElement | null
+    const typingInField = Boolean(target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA'))
+    if (typingInField) return
+
+    const mod = e.metaKey || e.ctrlKey
+    if (mod && e.key.toLowerCase() === 'z') {
+      e.preventDefault()
+      if (e.shiftKey) onRedo?.()
+      else onUndo?.()
+      return
+    }
+    if (mod && e.key.toLowerCase() === 'y') {
+      e.preventDefault()
+      onRedo?.()
+      return
+    }
+    if (e.key === 'Escape') {
+      setEditingNodeId(null)
+      setSelectedNodeId(null)
+      return
+    }
+    if (!selectedNode) return
+    if (e.key === 'Tab') {
+      e.preventDefault()
+      handleAddChild(selectedNode.id)
+    } else if (e.key === 'Enter' && selectedNode.depth > 0) {
+      e.preventDefault()
+      handleAddSibling(selectedNode.id)
+    } else if (e.key === 'F2') {
+      e.preventDefault()
+      openInlineEditor(selectedNode, true)
+    } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedNode.depth > 0) {
+      e.preventDefault()
+      handleDeleteNode(selectedNode.id)
+    }
+  }
 
   const applyTransform = useCallback((next: { x: number; y: number; scale: number }) => {
     const cur = transformRef.current
@@ -1252,8 +1428,11 @@ export const MindmapCanvas = forwardRef<
     <div
       ref={viewportRef}
       className={s.viewport}
+      tabIndex={editable ? 0 : undefined}
       data-expanded={expanded || undefined}
       data-dragging={dragging || undefined}
+      data-editable={editable || undefined}
+      onKeyDown={onViewportKeyDown}
       onMouseDown={onMouseDown}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
@@ -1264,6 +1443,10 @@ export const MindmapCanvas = forwardRef<
         className={s.svg}
         role="img"
         aria-label={`思维导图：${root.label}`}
+        onClick={() => {
+          if (!editable || suppressNodeClick.current) return
+          setEditingNodeId(null)
+        }}
       >
         <defs>
           <marker
@@ -1381,19 +1564,48 @@ export const MindmapCanvas = forwardRef<
                 <g
                   key={node.id}
                   className={s.nodeGroup}
+                  data-node-id={node.id}
                   data-collapsible={hasChildren || hasInspector || undefined}
+                  data-editable={editable || undefined}
                   data-selected={isSelected || undefined}
                   onMouseEnter={() => setHoveredNodeId(node.id)}
                   onMouseLeave={() => setHoveredNodeId(prev => (prev === node.id ? null : prev))}
-                  onClick={() => {
+                  onClick={ev => {
                     if (suppressNodeClick.current) return
+                    if (editable) {
+                      ev.stopPropagation()
+                      setSelectedNodeId(node.id)
+                      if (editingNodeId && editingNodeId !== node.id) {
+                        setEditingNodeId(null)
+                      }
+                      return
+                    }
                     if (hasChildren) {
                       onToggleCollapse(node.id)
                     } else if (hasInspector) {
-                      setSelectedNode(prev => (prev?.id === node.id ? null : node))
+                      setSelectedNodeId(prev => (prev === node.id ? null : node.id))
                     }
                   }}
+                  onDoubleClick={ev => {
+                    if (!editable) return
+                    ev.stopPropagation()
+                    openInlineEditor(node, false)
+                  }}
                 >
+                  {isSelected && editable && (
+                    <rect
+                      x={x - 3}
+                      y={y - 3}
+                      width={w + 6}
+                      height={h + 6}
+                      rx={node.depth === 0 ? 15 : 10}
+                      fill="none"
+                      stroke={dark ? '#3898FF' : '#007AFF'}
+                      strokeWidth={2}
+                      strokeOpacity={0.88}
+                      pointerEvents="none"
+                    />
+                  )}
                   {node.depth === 0 ? (
                     <>
                       <rect className={s.nodeBox} x={x} y={y} width={w} height={h} rx={12} fill={rootBg} />
@@ -1468,6 +1680,19 @@ export const MindmapCanvas = forwardRef<
                     </>
                   ) : (
                     <>
+                      <rect
+                        className={s.nodeBox}
+                        x={x}
+                        y={y}
+                        width={w}
+                        height={h}
+                        rx={6}
+                        fill={
+                          isSelected && editable
+                            ? (dark ? 'rgba(56, 152, 255, 0.14)' : 'rgba(0, 122, 255, 0.07)')
+                            : 'transparent'
+                        }
+                      />
                       <line
                         x1={x}
                         y1={y + h - 2}
@@ -1498,7 +1723,7 @@ export const MindmapCanvas = forwardRef<
                       onClick={ev => {
                         ev.stopPropagation()
                         if (suppressNodeClick.current) return
-                        setSelectedNode(prev => (prev?.id === node.id ? null : node))
+                        setSelectedNodeId(prev => (prev === node.id ? null : node.id))
                       }}
                     >
                       <rect
@@ -1525,7 +1750,14 @@ export const MindmapCanvas = forwardRef<
                   )}
 
                   {hasChildren && (
-                    <g transform={`translate(${toggleX}, ${toggleY})`}>
+                    <g
+                      transform={`translate(${toggleX}, ${toggleY})`}
+                      onClick={ev => {
+                        if (!editable) return
+                        ev.stopPropagation()
+                        if (!suppressNodeClick.current) onToggleCollapse(node.id)
+                      }}
+                    >
                       <circle
                         className={s.toggleCircle}
                         r={8}
@@ -1566,7 +1798,169 @@ export const MindmapCanvas = forwardRef<
         </button>
       )}
 
-      {selectedNode && (
+      {editable && (
+        <div
+          className={s.editDock}
+          data-mm-interactive="true"
+          role="toolbar"
+          aria-label="思维导图节点编辑栏"
+        >
+          {selectedNode ? (
+            <>
+              <span className={s.editDockNodeTag} title={selectedNode.label}>
+                {selectedNode.label}
+              </span>
+              <span className={s.editDockSep} aria-hidden />
+              <button
+                type="button"
+                className={`${s.editDockBtn} ${s.editDockBtnPrimary}`}
+                onClick={() => openInlineEditor(selectedNode, false)}
+                title="编辑节点文字和说明 (F2 / 双击)"
+              >
+                <Pencil size={12} strokeWidth={1.7} aria-hidden />
+                <span>编辑文字</span>
+              </button>
+              <button
+                type="button"
+                className={s.editDockBtn}
+                onClick={() => handleAddChild(selectedNode.id)}
+                title="在该节点下新增子节点 (Tab)"
+              >
+                <Plus size={13} strokeWidth={1.7} aria-hidden />
+                <span>子节点</span>
+              </button>
+              {selectedNode.depth > 0 && (
+                <button
+                  type="button"
+                  className={s.editDockBtn}
+                  onClick={() => handleAddSibling(selectedNode.id)}
+                  title="在同级新增相邻分支 (Enter)"
+                >
+                  <GitBranchPlus size={12} strokeWidth={1.6} aria-hidden />
+                  <span>同级</span>
+                </button>
+              )}
+              {selectedNode.depth > 0 && (
+                <button
+                  type="button"
+                  className={`${s.editDockBtn} ${s.editDockBtnDanger}`}
+                  onClick={() => handleDeleteNode(selectedNode.id)}
+                  title="删除当前节点及其子节点 (Delete)"
+                >
+                  <Trash2 size={12} strokeWidth={1.6} aria-hidden />
+                  <span>删除</span>
+                </button>
+              )}
+            </>
+          ) : (
+            <span className={s.editDockGuide}>
+              点击任意节点即可增、删、改 · 双击直接编辑文字
+            </span>
+          )}
+          {(onUndo || onRedo) && (
+            <>
+              <span className={s.editDockSep} aria-hidden />
+              {onUndo && (
+                <button
+                  type="button"
+                  className={s.editDockBtn}
+                  disabled={!canUndo}
+                  onClick={onUndo}
+                  title="撤销 (Ctrl+Z)"
+                  aria-label="撤销"
+                >
+                  <Undo2 size={12} strokeWidth={1.6} aria-hidden />
+                </button>
+              )}
+              {onRedo && (
+                <button
+                  type="button"
+                  className={s.editDockBtn}
+                  disabled={!canRedo}
+                  onClick={onRedo}
+                  title="重做 (Ctrl+Shift+Z)"
+                  aria-label="重做"
+                >
+                  <Redo2 size={12} strokeWidth={1.6} aria-hidden />
+                </button>
+              )}
+            </>
+          )}
+        </div>
+      )}
+
+      {editingNode && (
+        <div
+          className={s.nodeEditorPopover}
+          data-mm-interactive="true"
+          role="dialog"
+          aria-label={`编辑节点：${editingNode.label}`}
+        >
+          <label className={s.nodeEditorLabel}>
+            <span>节点文字</span>
+            <input
+              ref={labelInputRef}
+              type="text"
+              className={s.nodeEditorInput}
+              aria-label="编辑节点文字"
+              value={draftLabel}
+              onChange={e => setDraftLabel(e.target.value)}
+              onKeyDown={e => {
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                  e.preventDefault()
+                  commitInlineEdit()
+                } else if (e.key === 'Escape') {
+                  e.preventDefault()
+                  setEditingNodeId(null)
+                }
+              }}
+              placeholder="输入知识点名称"
+            />
+          </label>
+          <label className={s.nodeEditorLabel}>
+            <span>补充说明（可选）</span>
+            <textarea
+              className={s.nodeEditorTextarea}
+              aria-label="编辑节点说明"
+              rows={2}
+              value={draftDetail}
+              onChange={e => setDraftDetail(e.target.value)}
+              onKeyDown={e => {
+                if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                  e.preventDefault()
+                  commitInlineEdit()
+                } else if (e.key === 'Escape') {
+                  e.preventDefault()
+                  setEditingNodeId(null)
+                }
+              }}
+              placeholder="可补充核心机制、公式或注意事项"
+            />
+          </label>
+          <div className={s.nodeEditorFooter}>
+            <span className={s.nodeEditorKeyHint}>Enter 保存 · Esc 取消</span>
+            <div className={s.nodeEditorActions}>
+              <button
+                type="button"
+                className={s.editDockBtn}
+                onClick={() => setEditingNodeId(null)}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className={`${s.editDockBtn} ${s.editDockBtnPrimary}`}
+                onClick={commitInlineEdit}
+              >
+                <Check size={12} strokeWidth={1.8} aria-hidden />
+                <span>确定</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {selectedNode && !editingNode && (!editable || Boolean(resolvedSelectedImg || selectedNode.detail)) && (
         <div
           className={s.inspectorCard}
           data-mm-interactive="true"
@@ -1582,7 +1976,7 @@ export const MindmapCanvas = forwardRef<
               type="button"
               className={s.inspectorClose}
               aria-label="关闭节点详情"
-              onClick={() => setSelectedNode(null)}
+              onClick={() => setSelectedNodeId(null)}
             >
               <X size={13} />
             </button>

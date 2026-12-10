@@ -569,3 +569,20 @@ export async function sendMessageStream({
     onError(modelFailureMessage(e instanceof TypeError ? 'network_error' : undefined, e?.message))
   }
 }
+
+export async function updateMindmapUiBlock(
+  blockId: string,
+  payload: {
+    title?: string
+    root: unknown
+    relations: unknown[]
+    mermaid_source: string
+    node_count?: number
+    max_depth?: number
+  },
+): Promise<{ ok: boolean; block_id: string; version: number; payload: Record<string, unknown> }> {
+  return apiFetch(`/api/conversations/ui-blocks/${encodeURIComponent(blockId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  })
+}

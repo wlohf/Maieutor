@@ -275,3 +275,77 @@ class RouteAGraphAndEvolutionTests(unittest.IsolatedAsyncioTestCase):
             status = await rag.get_status(uid)
             self.assertEqual(status["backend"], "postgresql_sql")
             self.assertTrue(status["initialized"])
+
+    async def test_patch_mindmap_ui_block_persists_and_harvests_edges(self) -> None:
+        from app.models.chat import ChatMessage
+        from app.models.chat_ui_block import ChatUIBlock
+        from app.routers.conversations import (
+            UpdateMindmapUiBlockRequest,
+            update_mindmap_ui_block,
+        )
+
+        async with self.session_factory() as db:
+            uid = self.uid
+            user = await db.get(User, uid)
+            assert user is not None
+            conv = ChatConversation(user_id=uid, title="导图图形编辑测试")
+            db.add(conv)
+            await db.flush()
+            msg = ChatMessage(
+                conversation_id=conv.id,
+                role="assistant",
+                content="思维导图",
+                status="completed",
+            )
+            db.add(msg)
+            await db.flush()
+            block = ChatUIBlock(
+                conversation_id=conv.id,
+                block_id="mm-edit-block-1",
+                user_id=uid,
+                source_message_id=msg.id,
+                version=1,
+                payload={
+                    "kind": "mindmap",
+                    "block_id": "mm-edit-block-1",
+                    "title": "旧标题",
+                    "root": {"id": "n0", "label": "旧标题", "depth": 0, "branchIndex": -1, "children": []},
+                    "relations": [],
+                    "mermaid_source": "mindmap\n  root((旧标题))",
+                },
+            )
+            db.add(block)
+            await db.commit()
+
+            body = UpdateMindmapUiBlockRequest(
+                title="Transformer 核心",
+                root={
+                    "id": "n0",
+                    "label": "Transformer 核心",
+                    "depth": 0,
+                    "branchIndex": -1,
+                    "children": [
+                        {
+                            "id": "n1",
+                            "label": "自注意力机制",
+                            "depth": 1,
+                            "branchIndex": 0,
+                            "children": [
+                                {"id": "n2", "label": "缩放点积", "depth": 2, "branchIndex": 0, "children": []},
+                            ],
+                        }
+                    ],
+                },
+                relations=[],
+                mermaid_source="mindmap\n  root((Transformer 核心))\n    自注意力机制\n      缩放点积",
+                node_count=3,
+                max_depth=2,
+            )
+            res = await update_mindmap_ui_block("mm-edit-block-1", body, db=db, current_user=user)
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["version"], 2)
+            self.assertEqual(res["payload"]["title"], "Transformer 核心")
+            self.assertIn("缩放点积", res["payload"]["mermaid_source"])
+
+            edges = list((await db.scalars(select(ConceptEdge).where(ConceptEdge.user_id == uid))).all())
+            self.assertGreaterEqual(len(edges), 1)

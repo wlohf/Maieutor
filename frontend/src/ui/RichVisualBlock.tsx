@@ -13,7 +13,10 @@ import {
   normalizeAsciiTreeToMindmap,
   parseMermaidMindmapWithMeta,
   type MindmapLayoutMode,
+  type MindmapNode,
+  type MindmapRelation,
 } from './MindmapCanvas'
+import { serializeMindmapToMermaid } from './mindmapTree'
 import s from './richVisual.module.css'
 
 export type VisualKind = 'mermaid' | 'html'
@@ -165,6 +168,8 @@ export function RichVisualBlock({
   onOpenMaterial,
   onSaveMindmap,
   saveMindmapLabel,
+  externalEditing,
+  onDraftCodeChange,
   children,
 }: {
   lang: string
@@ -176,6 +181,8 @@ export function RichVisualBlock({
   onOpenMaterial?: (materialId: number) => void
   onSaveMindmap?: (nextSource: string) => Promise<void>
   saveMindmapLabel?: string
+  externalEditing?: boolean
+  onDraftCodeChange?: (nextCode: string) => void
   children: ReactNode
 }) {
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '')
@@ -187,7 +194,10 @@ export function RichVisualBlock({
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set())
   const [mindmapMode, setMindmapMode] = useState<MindmapLayoutMode>('balanced')
   const [editingMindmap, setEditingMindmap] = useState(false)
+  const [editTab, setEditTab] = useState<'visual' | 'code'>('visual')
   const [editedCode, setEditedCode] = useState(code)
+  const [editPast, setEditPast] = useState<string[]>([])
+  const [editFuture, setEditFuture] = useState<string[]>([])
   const [savingChapterMindmap, setSavingChapterMindmap] = useState(false)
   const [savedChapterMindmap, setSavedChapterMindmap] = useState(false)
   const [savingNote, setSavingNote] = useState(false)
@@ -198,15 +208,50 @@ export function RichVisualBlock({
   const copyTimer = useRef<number | null>(null)
   useEffect(() => {
     setEditedCode(code)
+    setEditPast([])
+    setEditFuture([])
     setSavedChapterMindmap(false)
   }, [code])
-  const effectiveCode = editingMindmap || editedCode !== code ? editedCode : code
+  const effectiveCode = editingMindmap || externalEditing || editedCode !== code ? editedCode : code
   const parsedMindmapGraph = useMemo(
     () => (kind === 'mermaid' && !streaming && isMindmapSource(lang, effectiveCode) ? parseMermaidMindmapWithMeta(effectiveCode) : null),
     [kind, lang, effectiveCode, streaming],
   )
   const parsedMindmap = parsedMindmapGraph?.root ?? null
   const parsedMindmapRelations = parsedMindmapGraph?.relations ?? []
+  const isVisualCanvasEditable = Boolean(
+    parsedMindmap && (externalEditing || (editingMindmap && editTab === 'visual')),
+  )
+
+  const handleVisualGraphChange = (nextRoot: MindmapNode, nextRelations: MindmapRelation[]) => {
+    const nextCode = serializeMindmapToMermaid(nextRoot, nextRelations)
+    setEditPast(prev => [...prev.slice(-39), effectiveCode])
+    setEditFuture([])
+    setEditedCode(nextCode)
+    setSavedChapterMindmap(false)
+    setSavedNote(false)
+    onDraftCodeChange?.(nextCode)
+  }
+
+  const handleVisualUndo = () => {
+    if (editPast.length === 0) return
+    const prevCode = editPast[editPast.length - 1]
+    setEditPast(p => p.slice(0, -1))
+    setEditFuture(f => [effectiveCode, ...f.slice(0, 39)])
+    setEditedCode(prevCode)
+    setSavedChapterMindmap(false)
+    onDraftCodeChange?.(prevCode)
+  }
+
+  const handleVisualRedo = () => {
+    if (editFuture.length === 0) return
+    const [nextCode, ...rest] = editFuture
+    setEditFuture(rest)
+    setEditPast(p => [...p.slice(-39), effectiveCode])
+    setEditedCode(nextCode)
+    setSavedChapterMindmap(false)
+    onDraftCodeChange?.(nextCode)
+  }
   const toggleCollapse = (id: string) => {
     setCollapsedIds(prev => {
       const next = new Set(prev)
@@ -478,16 +523,18 @@ export function RichVisualBlock({
                   >
                     {hasCollapsed ? tr('展开全部') : tr('仅看主干')}
                   </button>
-                  <button
-                    type="button"
-                    className={s.tab}
-                    style={{ border: '1px solid var(--mx-border)', background: editingMindmap ? 'var(--mx-hover)' : 'var(--mx-raised)' }}
-                    onClick={() => setEditingMindmap(v => !v)}
-                    title={tr('在线编辑思维导图节点与层级')}
-                  >
-                    <Pencil size={12} aria-hidden />
-                    <span>{editingMindmap ? tr('收起编辑') : tr('编辑导图')}</span>
-                  </button>
+                  {!externalEditing && (
+                    <button
+                      type="button"
+                      className={s.tab}
+                      style={{ border: '1px solid var(--mx-border)', background: editingMindmap ? 'var(--mx-hover)' : 'var(--mx-raised)' }}
+                      onClick={() => setEditingMindmap(v => !v)}
+                      title={tr('图形化编辑思维导图节点与分支')}
+                    >
+                      <Pencil size={12} aria-hidden />
+                      <span>{editingMindmap ? tr('收起编辑') : tr('编辑导图')}</span>
+                    </button>
+                  )}
                   {onSaveMindmap && (
                     <button
                       type="button"
@@ -555,10 +602,38 @@ export function RichVisualBlock({
         </div>
       </div>
 
-      {editingMindmap && kind === 'mermaid' && !streaming && (
+      {editingMindmap && !externalEditing && kind === 'mermaid' && !streaming && (
         <div className={s.mindmapEditor}>
           <div className={s.mindmapEditorHead}>
-            <span>{tr('使用 2 空格缩进调整节点层级，下方思维导图实时预览')}</span>
+            <div className={s.mindmapEditorLeft}>
+              <div className={s.editSegment} role="tablist" aria-label={tr('思维导图编辑模式')}>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={editTab === 'visual'}
+                  data-active={editTab === 'visual' || undefined}
+                  className={s.editSegmentBtn}
+                  onClick={() => setEditTab('visual')}
+                >
+                  {tr('图形编辑')}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={editTab === 'code'}
+                  data-active={editTab === 'code' || undefined}
+                  className={s.editSegmentBtn}
+                  onClick={() => setEditTab('code')}
+                >
+                  {tr('源码编辑')}
+                </button>
+              </div>
+              <span>
+                {editTab === 'visual'
+                  ? tr('点击下方节点即可增、删、改，双击直接修改文字')
+                  : tr('使用 2 空格缩进调整节点层级，下方思维导图实时预览')}
+              </span>
+            </div>
             <div className={s.mindmapEditorActions}>
               {editedCode !== code && (
                 <button
@@ -567,6 +642,8 @@ export function RichVisualBlock({
                   style={{ border: '1px solid var(--mx-border)', background: 'var(--mx-raised)' }}
                   onClick={() => {
                     setEditedCode(code)
+                    setEditPast([])
+                    setEditFuture([])
                     setSavedChapterMindmap(false)
                   }}
                 >
@@ -582,22 +659,25 @@ export function RichVisualBlock({
                   onClick={() => void saveMindmapBack()}
                 >
                   <Save size={12} aria-hidden />
-                  <span>{tr('保存回本章导图')}</span>
+                  <span>{saveMindmapLabel || tr('保存回本章导图')}</span>
                 </button>
               )}
             </div>
           </div>
-          <textarea
-            className={s.mindmapTextarea}
-            aria-label={tr('思维导图源码编辑')}
-            value={editedCode}
-            onChange={e => {
-              setEditedCode(e.target.value)
-              setSavedChapterMindmap(false)
-              setSavedNote(false)
-            }}
-            spellCheck={false}
-          />
+          {editTab === 'code' && (
+            <textarea
+              className={s.mindmapTextarea}
+              aria-label={tr('思维导图源码编辑')}
+              value={editedCode}
+              onChange={e => {
+                setEditedCode(e.target.value)
+                setSavedChapterMindmap(false)
+                setSavedNote(false)
+                onDraftCodeChange?.(e.target.value)
+              }}
+              spellCheck={false}
+            />
+          )}
         </div>
       )}
 
@@ -614,6 +694,12 @@ export function RichVisualBlock({
               onToggleCollapse={toggleCollapse}
               resolveImageSrc={resolveImageSrc}
               onOpenMaterial={onOpenMaterial}
+              editable={isVisualCanvasEditable}
+              onChangeGraph={handleVisualGraphChange}
+              canUndo={editPast.length > 0}
+              canRedo={editFuture.length > 0}
+              onUndo={handleVisualUndo}
+              onRedo={handleVisualRedo}
             />
           ) : (
             <div className={s.canvas}>

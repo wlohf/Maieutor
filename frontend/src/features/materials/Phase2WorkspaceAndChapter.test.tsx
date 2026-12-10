@@ -232,6 +232,11 @@ it('supports online editing of a mindmap in RichVisualBlock and saves back via o
   )!
   await act(async () => { editBtn.click() })
 
+  const codeTab = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b =>
+    b.textContent?.includes('源码编辑'),
+  )!
+  await act(async () => { codeTab.click() })
+
   const area = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="思维导图源码编辑"]')!
   expect(area).not.toBeNull()
   const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set
