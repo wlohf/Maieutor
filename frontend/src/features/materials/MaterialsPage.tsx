@@ -221,6 +221,7 @@ export function MaterialsPage() {
     () => sortMaterials(filterMaterials(items, { query: mode === 'title' ? query : '', kind: 'all', projectId: project }), 'recent'),
     [items, query, mode, project],
   )
+  const isNoteSearch = mode === 'title' && query.trim().length > 0
   const filteredNotes = useMemo(() => {
     const q = mode === 'title' ? query.trim().toLowerCase() : ''
     if (!q) return offlineNotes.notes
@@ -232,15 +233,38 @@ export function MaterialsPage() {
     )
   }, [offlineNotes.notes, query, mode])
   const noteTreeMeta = useMemo(
-    () => buildNoteTree(filteredNotes, customNoteFolders),
-    [filteredNotes, customNoteFolders],
+    () => buildNoteTree(offlineNotes.notes, customNoteFolders),
+    [offlineNotes.notes, customNoteFolders],
   )
+  const filteredNoteTreeMeta = useMemo(
+    () => (isNoteSearch ? buildNoteTree(filteredNotes, []) : noteTreeMeta),
+    [isNoteSearch, filteredNotes, noteTreeMeta],
+  )
+  const [filterCollapsedNoteFolders, setFilterCollapsedNoteFolders] = useState<Set<string>>(() => new Set())
+  useEffect(() => {
+    setFilterCollapsedNoteFolders(new Set())
+  }, [query, mode])
+  const effectiveExpandedNoteFolders = useMemo(() => {
+    if (!isNoteSearch) return expandedNoteFolders
+    const next = new Set(filteredNoteTreeMeta.allFolders)
+    for (const p of filterCollapsedNoteFolders) next.delete(p)
+    return next
+  }, [isNoteSearch, expandedNoteFolders, filteredNoteTreeMeta.allFolders, filterCollapsedNoteFolders])
   const selectedNote = useMemo(
     () => offlineNotes.notes.find(n => n._localId === selectedNoteId) ?? null,
     [offlineNotes.notes, selectedNoteId],
   )
 
   const toggleNoteFolder = (path: string) => {
+    if (isNoteSearch) {
+      setFilterCollapsedNoteFolders(prev => {
+        const next = new Set(prev)
+        if (next.has(path)) next.delete(path)
+        else next.add(path)
+        return next
+      })
+      return
+    }
     setExpandedNoteFolders(prev => {
       const next = new Set(prev)
       if (next.has(path)) next.delete(path)
@@ -1138,15 +1162,17 @@ export function MaterialsPage() {
                       </IconButton>
                     </span>
                   </div>
-                  {filteredNotes.length === 0 && customNoteFolders.length === 0 ? (
+                  {filteredNotes.length === 0 && (isNoteSearch || customNoteFolders.length === 0) ? (
                     <p className={s.notesTreeEmpty}>
-                      还没有个人笔记，点击右上角新建，支持与资料库一致的嵌套文件夹管理。
+                      {isNoteSearch
+                        ? '没有找到匹配的笔记。'
+                        : '还没有个人笔记，点击右上角新建，支持与资料库一致的嵌套文件夹管理。'}
                     </p>
                   ) : (
                     <NoteTreeSection
                       notes={filteredNotes}
-                      customFolders={customNoteFolders}
-                      expandedFolders={expandedNoteFolders}
+                      customFolders={isNoteSearch ? [] : customNoteFolders}
+                      expandedFolders={effectiveExpandedNoteFolders}
                       selectedLocalId={selectedNoteId}
                       onToggleFolder={toggleNoteFolder}
                       onSelectNote={selectNote}

@@ -957,9 +957,11 @@
   gap: 0.3125rem;
   height: 1.75rem;
   padding: 0 0.625rem;
+  border: 0;
   border-radius: var(--mx-r-full);
   background: var(--mx-surface);
   color: var(--mx-text-3);
+  font-family: inherit;
   font-size: var(--mx-type-caption);
   font-weight: 520;
   line-height: 1;
@@ -972,6 +974,19 @@
   height: 0.3125rem;
   border-radius: 50%;
   background: var(--mx-success);
+}
+.savedPill[data-state='saving']::before {
+  background: var(--mx-evidence);
+}
+.savedPill[data-state='error'] {
+  color: var(--mx-danger);
+  cursor: pointer;
+}
+.savedPill[data-state='error']::before {
+  background: var(--mx-danger);
+}
+.savedPill[data-state='error']:hover {
+  background: var(--mx-hover);
 }
 .readerScroll {
   flex: 1;

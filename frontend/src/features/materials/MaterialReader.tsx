@@ -31,10 +31,8 @@ import {
   NotebookPen,
   Pencil,
   RefreshCw,
-  Save,
   Sparkles,
   Trash2,
-  Undo2,
 } from 'lucide-react'
 import {
   ActionStrip,
@@ -316,9 +314,46 @@ export const MaterialReader = memo(function MaterialReader({
   const [draftTitle, setDraftTitle] = useState(leafTitle)
   const [draftContent, setDraftContent] = useState(raw)
   const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState<string | null>(null)
+  const [, setSyncRev] = useState(0)
   const lastSyncedRawRef = useRef(raw)
   const lastSyncedTitleRef = useRef(leafTitle)
-  const dirty = isEditableDoc && (draftTitle.trim() !== leafTitle || draftContent !== raw)
+  const mountedRef = useRef(true)
+  const onSaveRef = useRef(onSave)
+  onSaveRef.current = onSave
+  const activeMaterialIdRef = useRef(material.id)
+  activeMaterialIdRef.current = material.id
+  const saveTimerRef = useRef<number | null>(null)
+  const saveFlightRef = useRef<Promise<boolean> | null>(null)
+  const failedSaveSigRef = useRef<string | null>(null)
+  const latestEditRef = useRef({
+    material,
+    parsedFolder: parsedPath.folder,
+    parsedName: parsedPath.name,
+    raw,
+    draftTitle,
+    draftContent,
+    editing,
+    isEditableDoc,
+  })
+  // Only refresh latestEditRef while rendering the SAME material so material.id switch
+  // cleanup always sees the previous material's exact snapshot and never cross-overwrites.
+  if (latestEditRef.current.material.id === material.id) {
+    latestEditRef.current = {
+      material,
+      parsedFolder: parsedPath.folder,
+      parsedName: parsedPath.name,
+      raw,
+      draftTitle,
+      draftContent,
+      editing,
+      isEditableDoc,
+    }
+  }
+  const dirty =
+    isEditableDoc
+    && latestEditRef.current.material.id === material.id
+    && (draftTitle.trim() !== lastSyncedTitleRef.current || draftContent !== lastSyncedRawRef.current)
   // The page title already names the material; skip a first heading that repeats it.
   const isMarkdown = kind === 'md' || kind === 'html' || kind === 'docx' || kind === 'pptx' || kind === 'epub'
   const content = useMemo(() => (isMarkdown ? stripLeadingTitle(raw, material.title) : raw), [isMarkdown, raw, material.title])
@@ -422,6 +457,141 @@ export const MaterialReader = memo(function MaterialReader({
   const projectById = useMemo(() => new Map(projects.map(p => [p.id, p])), [projects])
   const myProjects = (material.project_ids ?? []).map(id => projectById.get(id)).filter((p): p is ChatProject => Boolean(p))
 
+  const flushDocSave = useCallback(
+    async (opts?: {
+      explicit?: boolean
+      snapshot?: {
+        material: MaterialItem
+        parsedFolder: string
+        parsedName: string
+        raw: string
+        draftTitle: string
+        draftContent: string
+        syncedTitle: string
+        syncedRaw: string
+      }
+    }): Promise<boolean> => {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current)
+        saveTimerRef.current = null
+      }
+      if (!onSaveRef.current) return true
+      const explicit = Boolean(opts?.explicit)
+      if (explicit) failedSaveSigRef.current = null
+
+      if (saveFlightRef.current && !opts?.snapshot) {
+        return saveFlightRef.current
+      }
+
+      const run = async (): Promise<boolean> => {
+        let pendingSnap = opts?.snapshot ?? null
+        const targetMaterialId = pendingSnap ? pendingSnap.material.id : latestEditRef.current.material.id
+        try {
+          while (true) {
+            const cur = pendingSnap ?? {
+              material: latestEditRef.current.material,
+              parsedFolder: latestEditRef.current.parsedFolder,
+              parsedName: latestEditRef.current.parsedName,
+              raw: latestEditRef.current.raw,
+              draftTitle: latestEditRef.current.draftTitle,
+              draftContent: latestEditRef.current.draftContent,
+              syncedTitle: lastSyncedTitleRef.current,
+              syncedRaw: lastSyncedRawRef.current,
+            }
+            pendingSnap = null
+
+            if (cur.material.id !== targetMaterialId) break
+            const trimmed = cur.draftTitle.trim()
+            if (!trimmed) {
+              if (explicit) toast.error('标题不能为空')
+              return !explicit
+            }
+            const nextLeaf =
+              cur.parsedName.toLowerCase().endsWith('.md') && !trimmed.toLowerCase().endsWith('.md')
+                ? `${trimmed}.md`
+                : trimmed
+            const fullTitle = buildMaterialTitle(cur.parsedFolder, nextLeaf)
+
+            const payload: { title?: string; content?: string } = {}
+            if (trimmed !== cur.syncedTitle) payload.title = fullTitle
+            if (cur.draftContent !== cur.syncedRaw) payload.content = cur.draftContent
+            if (payload.title === undefined && payload.content === undefined) {
+              if (mountedRef.current && activeMaterialIdRef.current === targetMaterialId) {
+                setSaveError(null)
+              }
+              break
+            }
+
+            if (mountedRef.current && activeMaterialIdRef.current === targetMaterialId) {
+              setSaving(true)
+              setSaveError(null)
+            }
+
+            const saved = await onSaveRef.current!(cur.material, payload)
+            const savedRaw = payload.content !== undefined ? (saved?.content ?? cur.draftContent) : cur.syncedRaw
+            const savedLeaf =
+              payload.title !== undefined
+                ? displayTitle(parseMaterialPath(saved?.title ?? fullTitle).name)
+                : cur.syncedTitle
+            if (activeMaterialIdRef.current === targetMaterialId) {
+              lastSyncedRawRef.current = savedRaw
+              lastSyncedTitleRef.current = savedLeaf
+              failedSaveSigRef.current = null
+              if (mountedRef.current) setSyncRev(n => n + 1)
+            }
+
+            // If user typed newer edits for the same material while onSave was awaiting, persist immediately.
+            if (
+              !opts?.snapshot
+              && mountedRef.current
+              && activeMaterialIdRef.current === targetMaterialId
+              && latestEditRef.current.material.id === targetMaterialId
+              && (latestEditRef.current.draftContent !== cur.draftContent
+                || latestEditRef.current.draftTitle !== cur.draftTitle)
+            ) {
+              continue
+            }
+
+            if (mountedRef.current && activeMaterialIdRef.current === targetMaterialId) {
+              setSaveError(null)
+            }
+            break
+          }
+          return true
+        } catch (error) {
+          const msg = getApiErrorMessage(error, '自动保存失败，请稍后重试')
+          if (mountedRef.current && activeMaterialIdRef.current === targetMaterialId) {
+            const sig = JSON.stringify([targetMaterialId, latestEditRef.current.draftTitle, latestEditRef.current.draftContent])
+            if (explicit || failedSaveSigRef.current !== sig) {
+              failedSaveSigRef.current = sig
+              toast.error(msg)
+            }
+            setSaveError(msg)
+          } else {
+            toast.error(msg)
+          }
+          return false
+        } finally {
+          if (mountedRef.current && activeMaterialIdRef.current === targetMaterialId) {
+            setSaving(false)
+          }
+        }
+      }
+
+      const promise = run()
+      if (!opts?.snapshot) {
+        saveFlightRef.current = promise
+        try {
+          return await promise
+        } finally {
+          if (saveFlightRef.current === promise) saveFlightRef.current = null
+        }
+      }
+      return promise
+    },
+    [],
+  )
+
   useEffect(() => {
     setLimit(RENDER_CHUNK)
     setPendingJump(null)
@@ -429,13 +599,54 @@ export const MaterialReader = memo(function MaterialReader({
     setQuizChapterId(null)
     setPdfChoice(null)
     setCurrentPdfPage(1)
-    setEditing(Boolean(initialEditing && isEditableDoc))
+    const nextEditing = Boolean(initialEditing && isEditableDoc)
+    setEditing(nextEditing)
     if (initialEditing && isEditableDoc) onConsumedInitialEdit?.()
     setDraftTitle(leafTitle)
     setDraftContent(raw)
+    setSaveError(null)
+    setSaving(false)
+    failedSaveSigRef.current = null
     lastSyncedRawRef.current = raw
     lastSyncedTitleRef.current = leafTitle
+    latestEditRef.current = {
+      material,
+      parsedFolder: parsedPath.folder,
+      parsedName: parsedPath.name,
+      raw,
+      draftTitle: leafTitle,
+      draftContent: raw,
+      editing: nextEditing,
+      isEditableDoc,
+    }
     scrollRef.current?.scrollTo?.({ top: 0 })
+    // Flush previous material's unsaved edit snapshot when switching materials.
+    return () => {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current)
+        saveTimerRef.current = null
+      }
+      const prev = latestEditRef.current
+      if (
+        prev.isEditableDoc
+        && prev.editing
+        && (prev.draftTitle.trim() !== lastSyncedTitleRef.current || prev.draftContent !== lastSyncedRawRef.current)
+      ) {
+        void flushDocSave({
+          explicit: false,
+          snapshot: {
+            material: prev.material,
+            parsedFolder: prev.parsedFolder,
+            parsedName: prev.parsedName,
+            raw: prev.raw,
+            draftTitle: prev.draftTitle,
+            draftContent: prev.draftContent,
+            syncedTitle: lastSyncedTitleRef.current,
+            syncedRaw: lastSyncedRawRef.current,
+          },
+        })
+      }
+    }
     // Reset local reader/editor state only when switching materials.
   }, [material.id])
 
@@ -465,36 +676,67 @@ export const MaterialReader = memo(function MaterialReader({
     return r ? { url: r.url, alt: file.name } : null
   }, [])
 
-  const saveDoc = useCallback(async (): Promise<boolean> => {
-    if (!onSave || saving) return false
-    const trimmed = draftTitle.trim()
-    if (!trimmed) {
-      toast.error('标题不能为空')
-      return false
+  // Silent debounced background autosave while editing Markdown/TXT documents.
+  useEffect(() => {
+    if (!editing || !isEditableDoc) {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current)
+        saveTimerRef.current = null
+      }
+      return
     }
-    const nextLeaf =
-      parsedPath.name.toLowerCase().endsWith('.md') && !trimmed.toLowerCase().endsWith('.md')
-        ? `${trimmed}.md`
-        : trimmed
-    const fullTitle = buildMaterialTitle(parsedPath.folder, nextLeaf)
-    const payload: { title?: string; content?: string } = {}
-    if (fullTitle !== material.title) payload.title = fullTitle
-    if (draftContent !== raw) payload.content = draftContent
-    if (payload.title === undefined && payload.content === undefined) return true
-    setSaving(true)
-    try {
-      const saved = await onSave(material, payload)
-      lastSyncedRawRef.current = saved?.content ?? draftContent
-      lastSyncedTitleRef.current = displayTitle(parseMaterialPath(saved?.title ?? fullTitle).name)
-      toast.success('已保存')
-      return true
-    } catch (error) {
-      toast.error(getApiErrorMessage(error, '保存失败，请稍后重试'))
-      return false
-    } finally {
-      setSaving(false)
+    if (!dirty) {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current)
+        saveTimerRef.current = null
+      }
+      failedSaveSigRef.current = null
+      setSaveError(null)
+      return
     }
-  }, [draftContent, draftTitle, material, onSave, parsedPath.folder, parsedPath.name, raw, saving])
+    if (!draftTitle.trim()) return
+    const sig = JSON.stringify([material.id, draftTitle, draftContent])
+    if (failedSaveSigRef.current === sig) return
+    failedSaveSigRef.current = null
+    if (saveFlightRef.current) return
+
+    if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current)
+    saveTimerRef.current = window.setTimeout(() => {
+      saveTimerRef.current = null
+      void flushDocSave({ explicit: false })
+    }, 700)
+    return () => {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current)
+        saveTimerRef.current = null
+      }
+    }
+  }, [editing, isEditableDoc, dirty, draftTitle, draftContent, material.id, flushDocSave])
+
+  // Flush on visibilitychange (hidden), beforeunload, and unmount.
+  useEffect(() => {
+    mountedRef.current = true
+    const onHiddenOrUnload = () => {
+      const cur = latestEditRef.current
+      if (
+        cur.isEditableDoc
+        && cur.editing
+        && (cur.draftTitle.trim() !== lastSyncedTitleRef.current || cur.draftContent !== lastSyncedRawRef.current)
+      ) {
+        void flushDocSave({ explicit: false })
+      }
+    }
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') onHiddenOrUnload()
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    window.addEventListener('beforeunload', onHiddenOrUnload)
+    return () => {
+      mountedRef.current = false
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      window.removeEventListener('beforeunload', onHiddenOrUnload)
+    }
+  }, [flushDocSave])
 
   const handleInlineTitleCommit = useCallback(
     async (next: string) => {
@@ -515,7 +757,6 @@ export const MaterialReader = memo(function MaterialReader({
         const savedLeaf = displayTitle(parseMaterialPath(saved?.title ?? fullTitle).name)
         lastSyncedTitleRef.current = savedLeaf
         setDraftTitle(savedLeaf)
-        toast.success('已保存')
       } catch (error) {
         toast.error(getApiErrorMessage(error, '保存失败，请稍后重试'))
       }
@@ -528,12 +769,12 @@ export const MaterialReader = memo(function MaterialReader({
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
         e.preventDefault()
-        void saveDoc()
+        void flushDocSave({ explicit: true })
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [editing, saveDoc])
+  }, [editing, flushDocSave])
 
   const switchEditMode = async (next: 'read' | 'write') => {
     if (next === 'write') {
@@ -541,21 +782,15 @@ export const MaterialReader = memo(function MaterialReader({
       setDraftContent(raw)
       lastSyncedRawRef.current = raw
       lastSyncedTitleRef.current = leafTitle
+      setSaveError(null)
       setEditing(true)
       return
     }
-    if (dirty) {
-      const ok = await saveDoc()
+    if (dirty || saveFlightRef.current) {
+      const ok = await flushDocSave({ explicit: true })
       if (!ok) return
     }
     setEditing(false)
-  }
-
-  const discardDraft = () => {
-    setDraftTitle(leafTitle)
-    setDraftContent(raw)
-    lastSyncedRawRef.current = raw
-    lastSyncedTitleRef.current = leafTitle
   }
 
   const handleOutlineJump = (entry: OutlineEntry) => {
@@ -818,17 +1053,18 @@ export const MaterialReader = memo(function MaterialReader({
             />
           )}
           {isEditableDoc && editing && (
-            dirty || saving ? (
-              <>
-                {dirty && !saving && (
-                  <IconButton label="放弃未保存的修改" size="sm" onClick={discardDraft}>
-                    <Undo2 />
-                  </IconButton>
-                )}
-                <Button size="sm" variant="primary" icon={<Save />} loading={saving} onClick={() => void saveDoc()}>
-                  保存
-                </Button>
-              </>
+            saveError ? (
+              <button
+                type="button"
+                className={s.savedPill}
+                data-state="error"
+                title={saveError}
+                onClick={() => void flushDocSave({ explicit: true })}
+              >
+                保存失败，重试
+              </button>
+            ) : saving || dirty ? (
+              <span className={s.savedPill} data-state="saving">正在保存…</span>
             ) : (
               <span className={s.savedPill}>已保存</span>
             )

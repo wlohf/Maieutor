@@ -35,11 +35,15 @@ const AI_ACTIONS: Array<{ value: NoteAIAssistAction; label: string; desc: string
 export function NoteContextPanel({
   note,
   dirty,
+  saveError,
+  onEnsureSaved,
   editorRef,
   onApply,
 }: {
   note: OfflineNoteItem | null
   dirty: boolean
+  saveError?: string | null
+  onEnsureSaved?: () => Promise<boolean>
   editorRef: RefObject<MarkdownLiveEditorHandle | null>
   onApply: (mode: 'append' | 'replace', text: string) => void
 }) {
@@ -53,12 +57,32 @@ export function NoteContextPanel({
   const [result, setResult] = useState<NoteActionDraftResult | AskAgentFromNoteResult | null>(null)
 
   const serverId = note?._serverId ?? null
-  const ready = Boolean(note && serverId && note._syncStatus === 'synced' && !dirty)
+  const ready = Boolean(note && serverId && !saveError && (note._syncStatus === 'synced' || dirty))
   const selection = () => (editorRef.current?.getSelectedText() || '').trim().slice(0, 3000)
+
+  const ensureSyncedBeforeAction = async (): Promise<boolean> => {
+    if (!note) return false
+    if (dirty && onEnsureSaved) {
+      const ok = await onEnsureSaved()
+      if (!ok) {
+        toast.error('最新修改尚未保存成功，请先重试保存')
+        return false
+      }
+      await syncEngine.syncAll()
+    } else if (note._syncStatus !== 'synced') {
+      await syncEngine.syncAll()
+    }
+    return true
+  }
 
   const runAI = async () => {
     if (!serverId) return
     setBusy('ai')
+    const synced = await ensureSyncedBeforeAction()
+    if (!synced) {
+      setBusy(null)
+      return
+    }
     const r = await assistNoteWithAI(serverId, { action: aiAction, instruction: instruction.trim() || undefined, selected_text: selection() || undefined })
     setBusy(null)
     if (!r || !r.ok) {
@@ -76,6 +100,11 @@ export function NoteContextPanel({
       return
     }
     setBusy(kind)
+    const synced = await ensureSyncedBeforeAction()
+    if (!synced) {
+      setBusy(null)
+      return
+    }
     const r =
       kind === 'review'
         ? await draftNoteReviewPrompt(serverId)
@@ -102,9 +131,22 @@ export function NoteContextPanel({
       <div className={s.panelBody}>
         {!note ? (
           <p className={s.panelHint}>选择一篇笔记后，可以让 AI 帮你续写、查漏，或者把一段内容变成任务。</p>
+        ) : saveError ? (
+          <Notice
+            tone="danger"
+            actions={
+              onEnsureSaved ? (
+                <Button size="sm" variant="secondary" onClick={() => void onEnsureSaved()}>
+                  重试保存
+                </Button>
+              ) : undefined
+            }
+          >
+            {saveError}
+          </Notice>
         ) : !ready ? (
           <Notice tone="evidence">
-            {dirty ? '有未保存的修改。先保存，AI 才能基于最新内容工作。' : '这篇笔记还在同步。同步完成后就能使用 AI 与教练动作。'}
+            这篇笔记还在同步。同步完成后就能使用 AI 与教练动作。
           </Notice>
         ) : null}
 
@@ -139,7 +181,7 @@ export function NoteContextPanel({
                   <Copy />
                 </IconButton>
               </div>
-              <p className={s.panelHint}>应用后不会自动保存，确认无误再保存。</p>
+              <p className={s.panelHint}>应用后将自动保存。</p>
             </>
           )}
         </section>

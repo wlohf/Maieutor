@@ -122,8 +122,11 @@ it('keeps the full long title available while the heading is visually clamped', 
   expect(host.querySelector('h1')?.getAttribute('title')).toBe(item.title)
 })
 
-it('switches markdown documents into edit mode and invokes onSave with updated title and content', async () => {
-  const onSave = vi.fn().mockResolvedValue(undefined)
+it('switches markdown documents into edit mode and silently autosaves updated title and content without a manual Save button', async () => {
+  const onSave = vi.fn().mockImplementation(async (m: MaterialItem, patch: { title?: string; content?: string }) => ({
+    ...m,
+    ...patch,
+  }))
   const item = { ...material(10, 'md', '# 原标题\n\n初始正文'), title: '学习笔记' }
   await show(item, '/materials', { onSave })
 
@@ -135,11 +138,16 @@ it('switches markdown documents into edit mode and invokes onSave with updated t
     await new Promise(r => setTimeout(r, 0))
   })
 
+  // No manual Save or Discard button in silent autosave mode.
+  expect([...host.querySelectorAll('button')].some(b => b.textContent?.trim() === '保存')).toBe(false)
+  expect(host.querySelector('button[aria-label="放弃未保存的修改"]')).toBeNull()
+
   const titleInput = host.querySelector('input[aria-label="文档标题"]') as HTMLInputElement
   const editor = host.querySelector('[data-testid="md-editor"]') as HTMLTextAreaElement
   expect(titleInput).toBeTruthy()
   expect(editor).toBeTruthy()
 
+  vi.useFakeTimers()
   await act(async () => {
     const setInputValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
     setInputValue.call(titleInput, '更新后的笔记')
@@ -149,13 +157,55 @@ it('switches markdown documents into edit mode and invokes onSave with updated t
     editor.dispatchEvent(new Event('input', { bubbles: true }))
   })
 
-  await act(async () => click('保存'))
+  expect(host.textContent).toContain('正在保存…')
+  expect([...host.querySelectorAll('button')].some(b => b.textContent?.trim() === '保存')).toBe(false)
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(750)
+  })
+  vi.useRealTimers()
 
   expect(onSave).toHaveBeenCalledTimes(1)
   expect(onSave).toHaveBeenCalledWith(item, {
     title: '更新后的笔记',
     content: '# 更新后的笔记\n\n新的正文内容',
   })
+  expect(host.textContent).toContain('已保存')
+
+  // Subsequent edit flushes immediately via Ctrl+S without waiting 700ms.
+  vi.useFakeTimers()
+  await act(async () => {
+    const setTextareaValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
+    setTextareaValue.call(editor, '# 更新后的笔记\n\n快捷键立刻保存')
+    editor.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await act(async () => {
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true }))
+  })
+  vi.useRealTimers()
+
+  expect(onSave).toHaveBeenCalledTimes(2)
+  expect(onSave).toHaveBeenLastCalledWith(item, {
+    content: '# 更新后的笔记\n\n快捷键立刻保存',
+  })
+
+  // Switching to another material flushes trailing edit to the previous material and never overwrites the new material.
+  vi.useFakeTimers()
+  await act(async () => {
+    const setTextareaValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
+    setTextareaValue.call(editor, '# 更新后的笔记\n\n切文档前未满700ms的编辑')
+    editor.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  const nextItem = { ...material(20, 'md', '# 第二篇文档\n\n原文二'), title: '第二篇文档' }
+  await show(nextItem, '/materials', { onSave })
+  vi.useRealTimers()
+
+  expect(onSave).toHaveBeenCalledTimes(3)
+  expect(onSave).toHaveBeenLastCalledWith(item, {
+    content: '# 更新后的笔记\n\n切文档前未满700ms的编辑',
+  })
+  expect(host.textContent).toContain('第二篇文档')
+  expect(host.textContent).not.toContain('切文档前未满700ms的编辑')
 })
 
 it('shows an empty-document prompt with start editing action for blank markdown docs', async () => {
