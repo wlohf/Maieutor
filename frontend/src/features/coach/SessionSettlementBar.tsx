@@ -15,26 +15,40 @@ import { getApiErrorMessage } from '../../services/apiClient'
 import { syncEngine } from '../../sync/SyncEngine'
 import s from './settlement.module.css'
 
-export function SessionSettlementBar({
+export interface ConversationSettlementController {
+  cards: ConversationSettlement['cards']
+  wrongQuestions: ConversationSettlement['wrong_questions']
+  unsettled: number
+  settling: boolean
+  lastResult: SessionSettleResult | null
+  busyKey: string | null
+  retractedCount: number
+  hasItems: boolean
+  handleSettle: () => Promise<void>
+  handleRetractCard: (cardId: number) => Promise<void>
+  handleRetractWrongQuestion: (wqId: number) => Promise<void>
+}
+
+export function useConversationSettlement({
   conversationId,
   messageCount,
   disabled,
-  onJumpToMessage,
 }: {
-  conversationId: number
+  conversationId: number | null
   messageCount: number
   disabled?: boolean
-  onJumpToMessage: (messageId: number) => void
-}) {
+}): ConversationSettlementController {
   const qc = useQueryClient()
   const [settling, setSettling] = useState(false)
   const [lastResult, setLastResult] = useState<SessionSettleResult | null>(null)
   const [busyKey, setBusyKey] = useState<string | null>(null)
 
+  const activeConversationId = conversationId && conversationId > 0 ? conversationId : 0
+
   const settlementQuery = useQuery<ConversationSettlement>({
-    queryKey: ['conversation', 'settlement', conversationId, messageCount],
-    queryFn: () => getConversationSettlement(conversationId),
-    enabled: conversationId > 0 && messageCount >= 2,
+    queryKey: ['conversation', 'settlement', activeConversationId, messageCount],
+    queryFn: () => getConversationSettlement(activeConversationId),
+    enabled: activeConversationId > 0 && messageCount >= 2,
     staleTime: 15_000,
   })
 
@@ -44,13 +58,13 @@ export function SessionSettlementBar({
   const unsettled = data?.unsettled_message_count ?? 0
 
   const handleSettle = async () => {
-    if (settling || disabled) return
+    if (!activeConversationId || settling || disabled) return
     setSettling(true)
     try {
-      const res = await settleConversation(conversationId)
+      const res = await settleConversation(activeConversationId)
       setLastResult(res)
-      await qc.invalidateQueries({ queryKey: ['conversation', 'settlement', conversationId] })
-      await qc.invalidateQueries({ queryKey: ['conversation', 'chapter-handoff', conversationId] })
+      await qc.invalidateQueries({ queryKey: ['conversation', 'settlement', activeConversationId] })
+      await qc.invalidateQueries({ queryKey: ['conversation', 'chapter-handoff', activeConversationId] })
       void syncEngine.syncAll()
 
       const createdTotal = (res.created_cards?.length ?? 0) + (res.created_wrong_questions?.length ?? 0)
@@ -73,11 +87,11 @@ export function SessionSettlementBar({
 
   const handleRetractCard = async (cardId: number) => {
     const key = `card:${cardId}`
-    if (busyKey) return
+    if (busyKey || !activeConversationId) return
     setBusyKey(key)
     try {
       await retractAnkiCard(cardId, '会话沉淀条一键标记误判')
-      await qc.invalidateQueries({ queryKey: ['conversation', 'settlement', conversationId] })
+      await qc.invalidateQueries({ queryKey: ['conversation', 'settlement', activeConversationId] })
       void syncEngine.syncAll()
       toast.success(tr('已标记为误判并移出复习队列，后续不再重复沉淀'))
     } catch (error) {
@@ -89,11 +103,11 @@ export function SessionSettlementBar({
 
   const handleRetractWrongQuestion = async (wqId: number) => {
     const key = `wq:${wqId}`
-    if (busyKey) return
+    if (busyKey || !activeConversationId) return
     setBusyKey(key)
     try {
       await retractWrongQuestion(wqId, '会话沉淀条一键标记误判')
-      await qc.invalidateQueries({ queryKey: ['conversation', 'settlement', conversationId] })
+      await qc.invalidateQueries({ queryKey: ['conversation', 'settlement', activeConversationId] })
       void syncEngine.syncAll()
       toast.success(tr('已标记为误判并移出错题队列，后续不再重复沉淀'))
     } catch (error) {
@@ -106,32 +120,90 @@ export function SessionSettlementBar({
   const retractedCount = (lastResult?.retracted_card_ids?.length ?? 0) + (lastResult?.retracted_wrong_question_ids?.length ?? 0)
   const hasItems = cards.length > 0 || wrongQuestions.length > 0
 
+  return {
+    cards,
+    wrongQuestions,
+    unsettled,
+    settling,
+    lastResult,
+    busyKey,
+    retractedCount,
+    hasItems,
+    handleSettle,
+    handleRetractCard,
+    handleRetractWrongQuestion,
+  }
+}
+
+export function SessionSettlementBar({
+  conversationId,
+  messageCount,
+  disabled,
+  onJumpToMessage,
+  settlement,
+  hideIdleBar = false,
+}: {
+  conversationId: number
+  messageCount: number
+  disabled?: boolean
+  onJumpToMessage: (messageId: number) => void
+  settlement?: ConversationSettlementController
+  hideIdleBar?: boolean
+}) {
+  const internal = useConversationSettlement({
+    conversationId: settlement ? null : conversationId,
+    messageCount: settlement ? 0 : messageCount,
+    disabled,
+  })
+  const ctrl = settlement ?? internal
+  const {
+    cards,
+    wrongQuestions,
+    unsettled,
+    settling,
+    lastResult,
+    busyKey,
+    retractedCount,
+    hasItems,
+    handleSettle,
+    handleRetractCard,
+    handleRetractWrongQuestion,
+  } = ctrl
+
+  if (hideIdleBar && !hasItems && retractedCount === 0) {
+    return null
+  }
+
   return (
     <section className={s.settlementWrap} aria-label={tr('本节沉淀条')}>
-      <div className={s.settlementBar}>
-        <div className={s.settlementLeft}>
-          <Sparkles size={15} aria-hidden />
-          <span className={s.settlementNote}>
-            {hasItems
-              ? trf('本节已沉淀 {0} 条错因/复习卡（默认已生效）', [cards.length + wrongQuestions.length])
-              : tr('学完这一小节后，可按完整终态整理真正需要复习的错因卡')}
-          </span>
-          {unsettled > 0 && (
-            <span className={s.settlementMeta}>
-              {trf('{0} 条待整理', [unsettled])}
+      {(!hideIdleBar || hasItems) && (
+        <div className={s.settlementBar}>
+          <div className={s.settlementLeft}>
+            <Sparkles size={15} aria-hidden />
+            <span className={s.settlementNote}>
+              {hasItems
+                ? trf('本节已沉淀 {0} 条错因/复习卡（默认已生效）', [cards.length + wrongQuestions.length])
+                : tr('学完这一小节后，可按完整终态整理真正需要复习的错因卡')}
             </span>
+            {unsettled > 0 && (
+              <span className={s.settlementMeta}>
+                {trf('{0} 条待整理', [unsettled])}
+              </span>
+            )}
+          </div>
+          {(!hideIdleBar || unsettled > 0) && (
+            <Button
+              size="sm"
+              variant="secondary"
+              loading={settling}
+              disabled={disabled}
+              onClick={() => void handleSettle()}
+            >
+              {hideIdleBar ? tr('更新本节小结') : tr('本节学完了 · 生成小结')}
+            </Button>
           )}
         </div>
-        <Button
-          size="sm"
-          variant="secondary"
-          loading={settling}
-          disabled={disabled}
-          onClick={() => void handleSettle()}
-        >
-          {tr('本节学完了 · 生成小结')}
-        </Button>
-      </div>
+      )}
 
       {retractedCount > 0 && (
         <div className={s.retractBanner} role="status">

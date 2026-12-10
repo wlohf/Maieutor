@@ -180,11 +180,12 @@ it('shows an empty-document prompt with start editing action for blank markdown 
   expect(host.querySelector('[data-testid="md-editor"]')).toBeTruthy()
 })
 
-it('streamlines visible material actions to core learning and close-read buttons', async () => {
+it('streamlines visible material actions to core learning, quiz, and close-read buttons', async () => {
   await show(material(12, 'md', '# 第一节\n\n内容'))
 
   const labels = [...host.querySelectorAll('button')].map(el => el.textContent?.trim() ?? '')
   expect(labels).toContain('开始学这份资料')
+  expect(labels).toContain('从资料出题')
   expect(labels).toContain('对话精读')
   expect(labels).not.toContain('问教练')
   expect(labels).not.toContain('排学习计划')
@@ -325,4 +326,40 @@ it('shows a quiet saved pill in edit mode until the draft becomes dirty and regi
   expect(useShell.getState().rightRailCount).toBe(0)
   expect(host.textContent).toContain('已保存')
   expect([...host.querySelectorAll('button')].some(b => b.textContent?.trim() === '保存')).toBe(false)
+})
+
+it('renders Mermaid mindmap natively in MD document read mode and shows live visual preview tray in edit mode', async () => {
+  const onSave = vi.fn().mockResolvedValue(undefined)
+  const md = [
+    '# 第 2 章 上下文工程',
+    '',
+    '## 知识框架',
+    '',
+    '```mermaid',
+    'mindmap',
+    '  root((上下文工程))',
+    '    KV Cache',
+    '    上下文压缩',
+    '```',
+    '',
+    '## 小结',
+    '',
+    '> [!TIP] 学习建议',
+    '> 先看导图再精读正文。',
+  ].join('\n')
+  await show(material(19, 'md', md), '/materials', { onSave })
+
+  expect(host.querySelector('[data-variant="document"]')).toBeTruthy()
+  expect(host.textContent).toContain('上下文工程')
+  expect(host.textContent).toContain('KV Cache')
+  expect(host.textContent).toContain('上下文压缩')
+  expect(host.querySelector('aside[data-callout="tip"]')).toBeTruthy()
+  expect(host.textContent).not.toContain('[!TIP]')
+
+  // Switch to edit mode -> live visual preview tray stays visible above the ToastUI editor
+  await act(async () => {
+    click('编辑')
+    await new Promise(r => setTimeout(r, 0))
+  })
+  expect(host.textContent).toContain('文档内图表与思维导图实时预览')
 })

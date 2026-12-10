@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode
 import { useShell } from '../../app/shell/shellStore'
 import { tr, trf } from '../../i18n'
 import { useNavigate } from 'react-router-dom'
-import { Brain, Check, Copy, FileInput, FileText, GitBranch, Globe, Library, Loader2, MessageCircleQuestion, MoreHorizontal, NotebookPen, Pencil, RefreshCw, X } from 'lucide-react'
+import { Brain, Check, Copy, FileInput, FileText, GitBranch, Globe, Library, Loader2, MessageCircleQuestion, MoreHorizontal, NotebookPen, Pencil, RefreshCw, Sparkles, X } from 'lucide-react'
 import { ActionStrip, BrandMark, Button, IconButton, Menu, Textarea, toast, type MenuEntry } from '../../ui'
 import { Prose } from '../../ui/Prose'
 import { materialAssetUrl } from '../../services/materialApi'
@@ -296,6 +296,9 @@ export const CoachTurn = memo(function CoachTurn({
   onConnectAI,
   onResumed,
   onSaveMindmap,
+  onSettleSession,
+  settlingSession,
+  unsettledCount,
   questionSets,
 }: {
   content: string
@@ -326,6 +329,9 @@ export const CoachTurn = memo(function CoachTurn({
   onConnectAI?: () => void
   onResumed?: () => void | Promise<void>
   onSaveMindmap?: (nextSource: string) => Promise<void>
+  onSettleSession?: () => void
+  settlingSession?: boolean
+  unsettledCount?: number
   questionSets?: { userId: number; messageId: number; blocks: unknown; onAppend: (text: string, source: string) => boolean }
 }) {
   const [copied, setCopied] = useState(false)
@@ -340,6 +346,20 @@ export const CoachTurn = memo(function CoachTurn({
   )
   const overflowItems = useMemo<MenuEntry[]>(() => {
     const items: MenuEntry[] = []
+    if (onSettleSession) {
+      items.push({
+        key: 'settleSession',
+        label: settlingSession
+          ? tr('正在整理本节小结…')
+          : unsettledCount && unsettledCount > 0
+            ? trf('本节学完了 · 生成小结（{0} 条待整理）', [unsettledCount])
+            : tr('本节学完了 · 生成小结'),
+        icon: <Sparkles aria-hidden />,
+        disabled: Boolean(settlingSession),
+        onSelect: onSettleSession,
+      })
+      items.push({ key: 'settleSessionSep', type: 'separator' })
+    }
     if (onSideAsk) {
       items.push({
         key: 'sideAsk',
@@ -376,7 +396,7 @@ export const CoachTurn = memo(function CoachTurn({
       })
     }
     return items
-  }, [content, onBranch, onImportRoadmap, onSideAsk, showImportRoadmap])
+  }, [content, onBranch, onImportRoadmap, onSettleSession, onSideAsk, settlingSession, showImportRoadmap, unsettledCount])
   const timeline = context?.timeline?.length ? context.timeline : null
   const hasInterleavedTimeline = Boolean(timeline && timeline.some(item => item.type === 'tools' || item.type === 'thinking'))
   const blocks = !streaming && questionSets && conversationId ? readQuestionSets(questionSets.blocks) : []
@@ -641,6 +661,12 @@ export const CoachTurn = memo(function CoachTurn({
                   </IconButton>
                 }
               />
+            )}
+            {settlingSession && (
+              <span className={s.settlingInline} role="status">
+                <Loader2 size={12} className={s.spinIcon} aria-hidden />
+                {tr('正在生成小结…')}
+              </span>
             )}
           </div>
         )}

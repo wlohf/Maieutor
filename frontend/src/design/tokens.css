@@ -19,6 +19,21 @@
   --mx-surface-3: #E2DDD1;
   --mx-code-bg: #EFEBE3;
   --mx-code-k: #35597C;
+  --mx-bar-glass: rgba(244, 241, 234, 0.78);
+  --mx-code-bar-bg: rgba(251, 250, 246, 0.68);
+  --mx-table-head: rgba(238, 234, 226, 0.72);
+  --mx-table-stripe: rgba(23, 22, 20, 0.022);
+  --mx-diagram-dot: rgba(23, 22, 20, 0.075);
+
+  --mx-info: #2E5B88;
+  --mx-info-soft: rgba(46, 91, 136, 0.07);
+  --mx-info-line: rgba(46, 91, 136, 0.22);
+  --mx-accent-plum: #664686;
+  --mx-accent-plum-soft: rgba(102, 70, 134, 0.07);
+  --mx-accent-plum-line: rgba(102, 70, 134, 0.22);
+  --mx-success-line: rgba(61, 122, 74, 0.24);
+  --mx-warning-line: rgba(152, 97, 15, 0.24);
+  --mx-danger-line: rgba(174, 46, 59, 0.24);
 
   --mx-hover: rgba(23, 22, 20, 0.05);
   --mx-press: rgba(23, 22, 20, 0.09);
@@ -211,6 +226,21 @@
   --mx-surface-3: #2F2C28;
   --mx-code-bg: #0F0E0C;
   --mx-code-k: #93B4D6;
+  --mx-bar-glass: rgba(19, 18, 16, 0.78);
+  --mx-code-bar-bg: rgba(36, 33, 29, 0.74);
+  --mx-table-head: rgba(37, 35, 31, 0.8);
+  --mx-table-stripe: rgba(238, 234, 226, 0.026);
+  --mx-diagram-dot: rgba(238, 234, 226, 0.07);
+
+  --mx-info: #85B5E6;
+  --mx-info-soft: rgba(133, 181, 230, 0.1);
+  --mx-info-line: rgba(133, 181, 230, 0.26);
+  --mx-accent-plum: #C0A3DE;
+  --mx-accent-plum-soft: rgba(192, 163, 222, 0.1);
+  --mx-accent-plum-line: rgba(192, 163, 222, 0.26);
+  --mx-success-line: rgba(121, 184, 135, 0.26);
+  --mx-warning-line: rgba(217, 166, 80, 0.26);
+  --mx-danger-line: rgba(229, 112, 122, 0.26);
 
   --mx-hover: rgba(238, 234, 226, 0.055);
   --mx-press: rgba(238, 234, 226, 0.095);

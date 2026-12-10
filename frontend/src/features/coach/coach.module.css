@@ -390,6 +390,15 @@
   background: var(--mx-success-soft);
   color: var(--mx-success);
 }
+.settlingInline {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0 0.5rem 0 0.35rem;
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-caption);
+  white-space: nowrap;
+}
 .copyMorph {
   position: relative;
   display: inline-grid;

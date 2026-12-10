@@ -1,0 +1,255 @@
+/* ==========================================================================
+   Shared Markdown Reading Chrome — macOS Sequoia Vibrancy + Editorial Paper
+   ReadingPrefsPopover, DocumentOutline rail/popover, MarkdownVisualPreviewTray
+   ========================================================================== */
+
+/* ---------- Reading Comfort Popover (Aa) ---------- */
+.prefsTrigger {
+  font-family: var(--mx-font-serif);
+  font-size: 0.8125rem;
+  font-weight: 620;
+  letter-spacing: -0.02em;
+}
+
+.prefsPanel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.875rem;
+  padding: 0.875rem 0.9375rem;
+}
+
+.prefsHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 0.5rem;
+  border-bottom: 0.5px solid var(--mx-hairline);
+}
+
+.prefsTitle {
+  margin: 0;
+  color: var(--mx-text);
+  font-size: var(--mx-type-caption);
+  font-weight: 620;
+  letter-spacing: 0.01em;
+}
+
+.prefsReset {
+  padding: 0.125rem 0.375rem;
+  border: 0;
+  border-radius: var(--mx-r-xs);
+  background: transparent;
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-xs);
+  cursor: pointer;
+  transition: background-color var(--mx-t-fast) var(--mx-ease), color var(--mx-t-fast) var(--mx-ease);
+}
+
+.prefsReset:hover {
+  background: var(--mx-hover);
+  color: var(--mx-text);
+}
+
+.prefsRow {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+}
+
+.prefsLabel {
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-xs);
+  font-weight: 560;
+}
+
+/* ---------- Shared Glassmorphism Outline / TOC Rail ---------- */
+.outlineRail {
+  position: sticky;
+  top: 4rem;
+  z-index: calc(var(--mx-z-sticky) - 1);
+  align-self: start;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  max-height: calc(100dvh - 5.5rem);
+  width: 100%;
+  min-width: 0;
+}
+
+.outlineCard {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 0.75rem 0.5rem 0.75rem 0.6875rem;
+  border-radius: var(--mx-r-card);
+  background: color-mix(in srgb, var(--mx-surface) 66%, transparent);
+  -webkit-backdrop-filter: blur(18px) saturate(1.45);
+  backdrop-filter: blur(18px) saturate(1.45);
+  box-shadow:
+    inset 0 1px 0 var(--mx-bezel-top),
+    0 0 0 0.5px var(--mx-hairline),
+    var(--mx-shadow-xs);
+}
+
+.outlineHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0 0.375rem 0.5rem;
+  margin-bottom: 0.375rem;
+  border-bottom: 0.5px solid var(--mx-hairline);
+}
+
+.outlineTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin: 0;
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-xs);
+  font-weight: 620;
+  letter-spacing: 0.04em;
+}
+
+.outlineTitle svg {
+  width: 0.8125rem;
+  height: 0.8125rem;
+  opacity: 0.82;
+}
+
+.outlinePct {
+  color: var(--mx-text-4);
+  font-family: var(--mx-font-mono);
+  font-size: 0.6875rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.outlineList {
+  overflow-y: auto;
+  scrollbar-width: thin;
+  margin: 0;
+  padding: 0 0.25rem 0 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.outlineItem {
+  position: relative;
+  display: block;
+  width: 100%;
+  padding: 0.3125rem 0.5rem 0.3125rem calc(0.625rem + var(--indent, 0) * 0.75rem);
+  border: 0;
+  border-radius: var(--mx-r-sm);
+  background: transparent;
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-caption);
+  line-height: 1.45;
+  text-align: left;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  transition:
+    background-color var(--mx-t-fast) var(--mx-ease),
+    color var(--mx-t-fast) var(--mx-ease);
+}
+
+.outlineItem[data-depth='0'] {
+  color: var(--mx-text-2);
+  font-weight: 520;
+}
+
+.outlineItem:hover {
+  background: var(--mx-hover);
+  color: var(--mx-text);
+}
+
+.outlineItem[data-active='true'] {
+  background: var(--mx-selected);
+  color: var(--mx-text);
+  font-weight: 600;
+  box-shadow: inset 0 1px 0 var(--mx-sheen);
+}
+
+.outlineItem[data-active='true']::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0.375rem;
+  bottom: 0.375rem;
+  width: 2.5px;
+  border-radius: var(--mx-r-full);
+  background: var(--mx-evidence);
+}
+
+/* Compact Popover TOC inside Reading Bar */
+.compactOutlineBody {
+  display: flex;
+  flex-direction: column;
+  max-height: min(62vh, 28rem);
+  padding: 0.625rem 0.5rem 0.625rem 0.6875rem;
+}
+
+/* ---------- Live Mermaid / Mindmap Preview Tray (for Edit Mode) ---------- */
+.visualTray {
+  margin: 0 0 1.25rem;
+  border-radius: var(--mx-r-card);
+  background: color-mix(in srgb, var(--mx-surface) 88%, var(--mx-canvas));
+  box-shadow:
+    inset 0 1px 0 var(--mx-bezel-top),
+    0 0 0 0.5px var(--mx-hairline-outer),
+    var(--mx-shadow-xs);
+  overflow: hidden;
+}
+
+.visualTrayHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.625rem;
+  width: 100%;
+  padding: 0.5625rem 0.875rem;
+  border: 0;
+  background: var(--mx-code-bar-bg);
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-caption);
+  font-weight: 580;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--mx-t-fast) var(--mx-ease);
+}
+
+.visualTrayHead:hover {
+  background: var(--mx-hover);
+}
+
+.visualTrayHeadLeft {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-width: 0;
+}
+
+.visualTrayBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.0625rem 0.4375rem;
+  border-radius: var(--mx-r-full);
+  background: var(--mx-evidence-soft);
+  color: var(--mx-evidence);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.visualTrayBody {
+  padding: 0.375rem 0.875rem 0.875rem;
+  border-top: 0.5px solid var(--mx-hairline);
+}
+
+.visualTrayHint {
+  margin: 0.25rem 0 0.375rem;
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-xs);
+}

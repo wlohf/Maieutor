@@ -26,7 +26,6 @@ import { Composer, type ComposerHandle, type ComposerReplyQuote, type ComposerSu
 import { SelectionPopover } from './SelectionPopover'
 import { ProjectDialog } from './ProjectDialog'
 import { ProjectWorkspace } from './ProjectWorkspace'
-import { AddQuestionSet } from './QuestionSetCard'
 import { SourceReaderPanel, type ReaderSelectionAction } from './SourceReaderPanel'
 import { createSideThread, type SideThreadItem } from '../../services/sideThreadsApi'
 import { useCompanion } from '../companion/companionStore'
@@ -34,7 +33,7 @@ import { displayTitle } from '../materials/materialModel'
 import { WriteDraftDialog } from './WriteDraftDialog'
 import { ChapterFocusBanner, ChapterFocusHero } from './ChapterFocusHero'
 import { ChapterContinuationBanner } from './ChapterContinuationBanner'
-import { SessionSettlementBar } from './SessionSettlementBar'
+import { SessionSettlementBar, useConversationSettlement } from './SessionSettlementBar'
 import { useChatController } from './useChatController'
 import { getStoredChatModelSelection, readStoredChatWebSearch, readStoredReasoningEffort } from './chatModelOptions'
 import s from './coach.module.css'
@@ -737,6 +736,11 @@ export function CoachPage() {
   }
 
   const activeBinding = chat.conversationBinding
+  const sessionSettlement = useConversationSettlement({
+    conversationId: routeId,
+    messageCount: chat.messages.length,
+    disabled: chat.busy,
+  })
   const handleSaveChapterMindmap = useMemo(() => {
     const matId = activeBinding?.materialId
     const chId = activeBinding?.chapterId
@@ -1030,6 +1034,13 @@ export function CoachPage() {
                     onOpenRoadmapDraft={path => navigate(path)}
                     onConnectAI={() => setConnectAI(true)}
                     onSaveMindmap={handleSaveChapterMindmap}
+                    onSettleSession={
+                      i === lastAssistant && !chat.busy && routeId !== null && chat.messages.length >= 2
+                        ? () => void sessionSettlement.handleSettle()
+                        : undefined
+                    }
+                    settlingSession={i === lastAssistant ? sessionSettlement.settling : undefined}
+                    unsettledCount={i === lastAssistant ? sessionSettlement.unsettled : undefined}
                   />
                 ),
               )}
@@ -1042,6 +1053,8 @@ export function CoachPage() {
                   messageCount={chat.messages.length}
                   disabled={chat.busy}
                   onJumpToMessage={jumpToMessage}
+                  settlement={sessionSettlement}
+                  hideIdleBar
                 />
               )}
               <SelectionPopover
@@ -1087,9 +1100,6 @@ export function CoachPage() {
               </Button>
             </div>
           </div>
-        )}
-        {routeId && chat.questionSetsAvailable && !chat.busy && !chat.writeBusy && (
-          <AddQuestionSet key={'question-set-' + routeId} conversationId={routeId} refresh={chat.refreshConversation} />
         )}
         {!showProjectWorkspace && (
           <Composer

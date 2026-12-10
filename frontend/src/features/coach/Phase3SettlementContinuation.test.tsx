@@ -152,6 +152,27 @@ describe('Phase 3 SessionSettlementBar & ChapterContinuationBanner', () => {
     expect(mocks.retractAnkiCard).toHaveBeenCalledWith(7, expect.any(String))
   })
 
+  it('hides the idle bottom settlement banner when hideIdleBar is set and no cards exist yet', async () => {
+    mocks.getConversationSettlement.mockResolvedValue({
+      conversation_id: 99,
+      settled_until_message_id: null,
+      unsettled_message_count: 4,
+      cards: [],
+      wrong_questions: [],
+    })
+
+    await renderWrapped(
+      <SessionSettlementBar
+        conversationId={99}
+        messageCount={4}
+        hideIdleBar
+        onJumpToMessage={vi.fn()}
+      />,
+    )
+
+    expect(container!.textContent).toBe('')
+  })
+
   it('shows collapsible handoff progress and opens fresh chapter window on long conversation', async () => {
     mocks.getChapterHandoff.mockResolvedValue({
       conversation_id: 42,

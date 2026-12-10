@@ -21,7 +21,7 @@ import s from './richVisual.module.css'
 
 export type VisualKind = 'mermaid' | 'html'
 
-const MERMAID_LANGS = new Set(['mermaid', 'mindmap'])
+const MERMAID_LANGS = new Set(['mermaid', 'mindmap', 'mmd'])
 const ALWAYS_PREVIEW_HTML_LANGS = new Set(['visual-html', 'html-preview', 'svg'])
 const OPTIONAL_HTML_LANGS = new Set(['html', 'htm'])
 
@@ -66,7 +66,7 @@ export function classifyVisualBlock(lang: string, code: string): { kind: VisualK
 }
 
 function normalizeMermaidSource(lang: string, code: string): string {
-  const trimmed = code.trim()
+  const trimmed = code.replace(/^\uFEFF/, '').trim()
   if (looksLikeAsciiTree(trimmed) && !/^mindmap\b/i.test(trimmed)) {
     return normalizeAsciiTreeToMindmap(trimmed)
   }
@@ -74,6 +74,17 @@ function normalizeMermaidSource(lang: string, code: string): string {
     return `mindmap\n${trimmed}`
   }
   return trimmed
+}
+
+function detectMermaidBadge(lang: string, code: string, hasMindmap: boolean): string {
+  if (hasMindmap || isMindmapSource(lang, code)) return tr('思维导图')
+  const head = code.replace(/^\uFEFF/, '').trimStart()
+  if (/^(?:flowchart|graph)\b/i.test(head)) return tr('流程图')
+  if (/^sequenceDiagram\b/i.test(head)) return tr('时序图')
+  if (/^stateDiagram(?:-v2)?\b/i.test(head)) return tr('状态图')
+  if (/^erDiagram\b/i.test(head)) return tr('关系图')
+  if (/^classDiagram\b/i.test(head)) return tr('类图')
+  return tr('图表渲染')
 }
 
 function isDarkMode(): boolean {
@@ -364,7 +375,7 @@ export function RichVisualBlock({
               cScaleLabel4: '#512026',
               cScaleLabel5: '#32264A',
             },
-        fontFamily: 'Inter, PingFang SC, Microsoft YaHei, sans-serif',
+        fontFamily: 'Inter Variable, Inter, -apple-system, PingFang SC, Microsoft YaHei, sans-serif',
       })
       const renderId = `mx-mmd-${uid}-${Math.random().toString(36).slice(2, 7)}`
       const result = await mermaid.render(renderId, source)
@@ -427,7 +438,7 @@ export function RichVisualBlock({
       const normalized = normalizeMermaidSource(lang, effectiveCode)
       await onSaveMindmap(normalized)
       setSavedChapterMindmap(true)
-      toast.success(tr('已保存回本章导图，全书总导图已同步更新'))
+      toast.success(saveMindmapLabel ? tr('已保存思维导图修改') : tr('已保存回本章导图，全书总导图已同步更新'))
     } catch (err) {
       toast.error(err instanceof Error ? err.message : tr('保存导图失败，请稍后重试'))
     } finally {
@@ -471,13 +482,21 @@ export function RichVisualBlock({
   }
 
   const badgeLabel = kind === 'mermaid'
-    ? (parsedMindmap || isMindmapSource(lang, code) ? tr('思维导图') : tr('图表渲染'))
+    ? detectMermaidBadge(lang, effectiveCode, Boolean(parsedMindmap))
     : (lang === 'svg' ? tr('SVG 图形') : tr('HTML 图卡'))
 
   const showVisual = mode === 'preview' && !streaming && !renderError
 
   return (
-    <div className={expanded ? `${s.card} ${s.expanded}` : s.card} data-no-recall-hotkeys="">
+    <>
+      {expanded && (
+        <div
+          className={s.expandedScrim}
+          aria-hidden
+          onClick={() => setExpanded(false)}
+        />
+      )}
+      <div className={expanded ? `${s.card} ${s.expanded}` : s.card} data-no-recall-hotkeys="">
       <div className={s.toolbar}>
         <span className={s.badge}>{badgeLabel}</span>
         {streaming && (
@@ -517,8 +536,7 @@ export function RichVisualBlock({
                   {parsedMindmap.children.length >= 2 && (
                     <button
                       type="button"
-                      className={s.tab}
-                      style={{ border: '1px solid var(--mx-border)', background: 'var(--mx-raised)' }}
+                      className={s.toolBtn}
                       onClick={() => setMindmapMode(m => (m === 'balanced' ? 'right' : 'balanced'))}
                       title={tr('切换思维导图布局方向')}
                     >
@@ -527,8 +545,7 @@ export function RichVisualBlock({
                   )}
                   <button
                     type="button"
-                    className={s.tab}
-                    style={{ border: '1px solid var(--mx-border)', background: 'var(--mx-raised)' }}
+                    className={s.toolBtn}
                     onClick={toggleAllBranches}
                   >
                     {hasCollapsed ? tr('展开全部') : tr('仅看主干')}
@@ -536,8 +553,8 @@ export function RichVisualBlock({
                   {!externalEditing && (
                     <button
                       type="button"
-                      className={s.tab}
-                      style={{ border: '1px solid var(--mx-border)', background: editingMindmap ? 'var(--mx-hover)' : 'var(--mx-raised)' }}
+                      className={s.toolBtn}
+                      data-active={editingMindmap || undefined}
                       onClick={() => setEditingMindmap(v => !v)}
                       title={tr('图形化编辑思维导图节点与分支')}
                     >
@@ -551,16 +568,15 @@ export function RichVisualBlock({
                       className={s.mindmapSaveBtn}
                       disabled={savingChapterMindmap}
                       onClick={() => void saveMindmapBack()}
-                      title={tr('保存为本章定稿导图，自动合并进全书总导图')}
+                      title={saveMindmapLabel || tr('保存为本章定稿导图，自动合并进全书总导图')}
                     >
                       {savedChapterMindmap ? <Check size={12} aria-hidden /> : <Save size={12} aria-hidden />}
-                      <span>{savedChapterMindmap ? tr('已更新本章导图') : (saveMindmapLabel || tr('存为本章导图'))}</span>
+                      <span>{savedChapterMindmap ? tr('已保存') : (saveMindmapLabel || tr('存为本章导图'))}</span>
                     </button>
                   )}
                   <button
                     type="button"
-                    className={s.tab}
-                    style={{ border: '1px solid var(--mx-border)', background: 'var(--mx-raised)' }}
+                    className={s.toolBtn}
                     disabled={savingNote}
                     onClick={() => void saveToNote()}
                     title={tr('将这张思维导图保存到笔记')}
@@ -646,8 +662,7 @@ export function RichVisualBlock({
               {editedCode !== code && (
                 <button
                   type="button"
-                  className={s.tab}
-                  style={{ border: '1px solid var(--mx-border)', background: 'var(--mx-raised)' }}
+                  className={s.toolBtn}
                   onClick={() => {
                     setEditedCode(code)
                     setEditPast([])
@@ -722,7 +737,7 @@ export function RichVisualBlock({
               {svg ? (
                 <div
                   className={s.mermaidInner}
-                  style={{ transform: `scale(${zoom})`, transformOrigin: 'top center' }}
+                  style={{ width: zoom === 1 ? '100%' : `${Math.round(zoom * 100)}%` }}
                   dangerouslySetInnerHTML={{ __html: svg }}
                 />
               ) : (
@@ -753,5 +768,6 @@ export function RichVisualBlock({
         <pre className={s.codePre}>{children}</pre>
       )}
     </div>
+    </>
   )
 }

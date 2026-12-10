@@ -32,6 +32,7 @@ import {
   Pencil,
   RefreshCw,
   Save,
+  Sparkles,
   Trash2,
   Undo2,
 } from 'lucide-react'
@@ -55,6 +56,11 @@ import {
 } from '../../ui'
 import { ImageLightbox } from '../../ui/ImageLightbox'
 import { Prose } from '../../ui/Prose'
+import { useReadingPrefs } from '../../ui/useReadingPrefs'
+import { ReadingPrefsPopover } from '../../ui/ReadingPrefsPopover'
+import { CompactOutlinePopover, DocumentOutlineRail, useOutlineScrollSpy } from '../../ui/DocumentOutline'
+import { MarkdownVisualPreviewTray } from '../../ui/MarkdownVisualPreviewTray'
+import { replaceMindmapBlockInMarkdown, sliceMarkdownSafely } from '../../lib/markdownVisuals'
 import { PdfCanvasViewer } from './PdfCanvasViewer'
 import { materialAssetUrl, materialFileUrl, updateMaterialDocRole, type MaterialChapter, type MaterialDocRole, type MaterialItem } from '../../services/materialApi'
 import type { ChatProject } from '../../services/conversationApi'
@@ -345,7 +351,64 @@ export const MaterialReader = memo(function MaterialReader({
       bar.setAttribute('aria-label', '语义索引进度')
     }
   }, [ready.key, ready.progress?.percent])
-  const shown = content.length > limit ? content.slice(0, limit) : content
+  const shown = useMemo(
+    () => (isMarkdown ? sliceMarkdownSafely(content, limit) : content.length > limit ? content.slice(0, limit) : content),
+    [content, isMarkdown, limit],
+  )
+  const { prefs: readingPrefs, update: updateReadingPrefs, styleVars: readingStyleVars } = useReadingPrefs()
+  const [barScrolled, setBarScrolled] = useState(false)
+  const [barTitleVisible, setBarTitleVisible] = useState(false)
+  const progressBarRef = useRef<HTMLDivElement | null>(null)
+  const hasOutlineRail = !editing && readerView === 'read' && outline.length >= 2
+  const { active: activeOutlineIdx, setActive: setActiveOutlineIdx, progressPct } = useOutlineScrollSpy({
+    items: hasOutlineRail ? outline : [],
+    scrollRoot: scrollRef,
+    offsetPx: validLinkedTask ? 128 : 96,
+  })
+
+  useEffect(() => {
+    const root = scrollRef.current
+    if (!root) return
+    let raf = 0
+    const syncBar = () => {
+      raf = 0
+      const top = root.scrollTop
+      const maxScroll = Math.max(0, root.scrollHeight - root.clientHeight)
+      const ratio = maxScroll > 0 ? Math.min(1, Math.max(0, top / maxScroll)) : 0
+      progressBarRef.current?.style.setProperty('--read-progress', ratio.toFixed(4))
+      setBarScrolled(prev => {
+        const next = top > 12
+        return prev === next ? prev : next
+      })
+      setBarTitleVisible(prev => {
+        const next = top > 130
+        return prev === next ? prev : next
+      })
+    }
+    const onScroll = () => {
+      if (raf) return
+      raf = window.requestAnimationFrame(syncBar)
+    }
+    root.addEventListener('scroll', onScroll, { passive: true })
+    syncBar()
+    return () => {
+      root.removeEventListener('scroll', onScroll)
+      if (raf) window.cancelAnimationFrame(raf)
+    }
+  }, [material.id, readerView, editing])
+
+  const handleSaveMindmapToDoc = useMemo(() => {
+    if (!isEditableDoc || !onSave) return undefined
+    return async (nextSource: string, prevSource?: string) => {
+      const updated = replaceMindmapBlockInMarkdown(raw, nextSource, prevSource)
+      if (updated === null) {
+        throw new Error('未在文档中找到对应的思维导图代码块')
+      }
+      await onSave(material, { content: updated })
+      lastSyncedRawRef.current = updated
+      setDraftContent(updated)
+    }
+  }, [isEditableDoc, material, onSave, raw])
   // No extraction is not a failure to read the original (e.g. scanned PDFs).
   // Scope explicit choices to their source so a new material never inherits them.
   const pdfViewMode = pdfChoice?.materialId === material.id
@@ -356,6 +419,7 @@ export const MaterialReader = memo(function MaterialReader({
         ? 'text'
         : 'pdf'
   const setPdfViewMode = (mode: 'text' | 'pdf') => setPdfChoice({ materialId: material.id, mode })
+  const canAdjustReading = !editing && readerView === 'read' && kind !== 'image' && !(kind === 'pdf' && pdfViewMode === 'pdf')
   const projectById = useMemo(() => new Map(projects.map(p => [p.id, p])), [projects])
   const myProjects = (material.project_ids ?? []).map(id => projectById.get(id)).filter((p): p is ChatProject => Boolean(p))
 
@@ -711,73 +775,106 @@ export const MaterialReader = memo(function MaterialReader({
 
   return (
     <section className={s.reader} aria-label={`阅读：${title}`}>
-      <div className={s.readerBar}>
-        <span className="mx-show-compact">
-          <IconButton label="返回资料列表" onClick={onBack}>
-            <ArrowLeft />
-          </IconButton>
-        </span>
-        <span className={s.spacer} />
-        {isEditableDoc && (
-          <Segmented
-            size="sm"
-            ariaLabel="阅读或编辑"
-            value={editing ? 'write' : 'read'}
-            onChange={v => void switchEditMode(v)}
-            options={[
-              { value: 'read', label: '阅读', icon: <Eye /> },
-              { value: 'write', label: '编辑', icon: <Pencil /> },
-            ]}
-          />
-        )}
-        {isEditableDoc && editing && (
-          dirty || saving ? (
-            <>
-              {dirty && !saving && (
-                <IconButton label="放弃未保存的修改" size="sm" onClick={discardDraft}>
-                  <Undo2 />
-                </IconButton>
-              )}
-              <Button size="sm" variant="primary" icon={<Save />} loading={saving} onClick={() => void saveDoc()}>
-                保存
-              </Button>
-            </>
-          ) : (
-            <span className={s.savedPill}>已保存</span>
-          )
-        )}
-        {kind === 'pdf' && (
-          <Segmented
-            size="sm"
-            ariaLabel="PDF 阅读模式"
-            value={pdfViewMode}
-            onChange={setPdfViewMode}
-            options={[
-              { value: 'pdf', label: '原件 PDF' },
-              { value: 'text', label: '提取文本' },
-            ]}
-          />
-        )}
-        <Menu
-          items={menu}
-          trigger={
-            <IconButton label="资料操作">
-              <MoreHorizontal />
-            </IconButton>
-          }
-        />
-      </div>
-
       <div className={s.readerScroll} ref={scrollRef}>
+        <div
+          className={s.readerBar}
+          data-scrolled={barScrolled || undefined}
+          data-title-visible={barTitleVisible || undefined}
+        >
+          <span className="mx-show-compact">
+            <IconButton label="返回资料列表" onClick={onBack}>
+              <ArrowLeft />
+            </IconButton>
+          </span>
+          <span className={s.barTitle} title={title}>{title}</span>
+          <span className={s.spacer} />
+          {hasOutlineRail && (
+            <CompactOutlinePopover
+              items={outline}
+              active={activeOutlineIdx}
+              progressPct={progressPct}
+              className={s.compactOutlineTrigger}
+              onSelect={(entry, idx) => {
+                setActiveOutlineIdx(idx)
+                handleOutlineJump(entry)
+              }}
+            />
+          )}
+          {canAdjustReading && (
+            <ReadingPrefsPopover
+              prefs={readingPrefs}
+              onChange={updateReadingPrefs}
+            />
+          )}
+          {isEditableDoc && (
+            <Segmented
+              size="sm"
+              ariaLabel="阅读或编辑"
+              value={editing ? 'write' : 'read'}
+              onChange={v => void switchEditMode(v)}
+              options={[
+                { value: 'read', label: '阅读', icon: <Eye /> },
+                { value: 'write', label: '编辑', icon: <Pencil /> },
+              ]}
+            />
+          )}
+          {isEditableDoc && editing && (
+            dirty || saving ? (
+              <>
+                {dirty && !saving && (
+                  <IconButton label="放弃未保存的修改" size="sm" onClick={discardDraft}>
+                    <Undo2 />
+                  </IconButton>
+                )}
+                <Button size="sm" variant="primary" icon={<Save />} loading={saving} onClick={() => void saveDoc()}>
+                  保存
+                </Button>
+              </>
+            ) : (
+              <span className={s.savedPill}>已保存</span>
+            )
+          )}
+          {kind === 'pdf' && (
+            <Segmented
+              size="sm"
+              ariaLabel="PDF 阅读模式"
+              value={pdfViewMode}
+              onChange={setPdfViewMode}
+              options={[
+                { value: 'pdf', label: '原件 PDF' },
+                { value: 'text', label: '提取文本' },
+              ]}
+            />
+          )}
+          <Menu
+            items={menu}
+            trigger={
+              <IconButton label="资料操作">
+                <MoreHorizontal />
+              </IconButton>
+            }
+          />
+          {canAdjustReading && (
+            <div className={s.progressTrack} aria-hidden>
+              <div ref={progressBarRef} className={s.progressFill} />
+            </div>
+          )}
+        </div>
+
         {validLinkedTask && <StudyBar key={linkedTaskId} taskId={linkedTaskId}
           materialId={material.id} chapterId={validLinkedChapter ? linkedChapterId : null} />}
 
-        <div className={s.readerBody} data-no-outline={(editing || outline.length < 2) || undefined}>
+        <div
+          className={s.readerBody}
+          style={readingStyleVars}
+          data-no-outline={!hasOutlineRail || undefined}
+          data-has-studybar={validLinkedTask || undefined}
+        >
           <article ref={articleRef}>
             <header className={s.head} key={material.id}>
               <div className={s.kicker}>
-                <span>
-                  <FileText aria-hidden />
+                <span className={s.kickerKind}>
+                  <FileText strokeWidth={1.5} aria-hidden />
                   {KIND_META[kind].label}
                 </span>
                 <Menu
@@ -898,21 +995,30 @@ export const MaterialReader = memo(function MaterialReader({
                       <SplitAction
                         tone="ink"
                         accent="live"
-                        icon={<GraduationCap />}
+                        icon={<GraduationCap strokeWidth={1.6} />}
                         loading={learning}
                         label={alreadyPlanned ? '继续学习' : savedProposalId ? '查看学习方案' : '开始学这份资料'}
                         onClick={() => void learn()}
                         menu={{
                           ariaLabel: '更多学习方式',
                           items: [
-                            { key: 'quiz', label: '出题考我', icon: <BookOpenText />, disabled: chapters.isLoading, onSelect: quiz },
-                            { key: 'plan', label: '排学习计划', icon: <CalendarDays />, onSelect: discussPlan },
+                            { key: 'plan', label: '排学习计划', icon: <CalendarDays strokeWidth={1.5} />, onSelect: discussPlan },
+                            { key: 'note', label: '写一篇读书笔记', icon: <NotebookPen strokeWidth={1.5} />, onSelect: () => navigate('/notes?new=1') },
                           ],
                         }}
                       />
                       <Button
                         variant="secondary"
-                        icon={<BookOpenText />}
+                        className={s.quizActionBtn}
+                        icon={<Sparkles strokeWidth={1.5} className={s.quizActionIcon} />}
+                        disabled={chapters.isLoading}
+                        onClick={quiz}
+                      >
+                        从资料出题
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        icon={<BookOpenText strokeWidth={1.5} />}
                         onClick={() => navigate(`/?material_id=${material.id}&reader=1`)}
                       >
                         对话精读
@@ -922,37 +1028,38 @@ export const MaterialReader = memo(function MaterialReader({
                 </div>
               )}
 
-              {hasInlineProjects && (
-                <div className={s.projects}>
-                  <span>项目</span>
-                  {myProjects.length === 0 ? (
-                    <button type="button" className={s.projectChip} onClick={() => setProjectsOpen(true)}>
-                      未归入项目
-                    </button>
-                  ) : (
-                    myProjects.map(p => (
-                      <button key={p.id} type="button" className={s.projectChip} onClick={() => setProjectsOpen(true)} style={{ '--dot': p.color } as CSSProperties}>
-                        <i aria-hidden />
-                        {p.name}
-                      </button>
-                    ))
+              {!editing && (kind !== 'image' || hasInlineProjects) && (
+                <div className={s.headFoot}>
+                  {kind !== 'image' && (
+                    <Segmented
+                      size="sm"
+                      ariaLabel={tr('资料视图切换')}
+                      value={readerView}
+                      onChange={setReaderView}
+                      options={[
+                        { value: 'read', label: tr('原文阅读') },
+                        { value: 'mindmap', label: tr('全书知识导图') },
+                        { value: 'roadmap', label: tr('AI 推荐学习路线') },
+                      ]}
+                    />
                   )}
-                </div>
-              )}
-
-              {!editing && kind !== 'image' && (
-                <div style={{ marginTop: '0.65rem' }}>
-                  <Segmented
-                    size="sm"
-                    ariaLabel={tr('资料视图切换')}
-                    value={readerView}
-                    onChange={setReaderView}
-                    options={[
-                      { value: 'read', label: tr('原文阅读') },
-                      { value: 'mindmap', label: tr('全书知识导图') },
-                      { value: 'roadmap', label: tr('AI 推荐学习路线') },
-                    ]}
-                  />
+                  {hasInlineProjects && (
+                    <div className={s.projects}>
+                      <span>项目</span>
+                      {myProjects.length === 0 ? (
+                        <button type="button" className={s.projectChip} onClick={() => setProjectsOpen(true)}>
+                          未归入项目
+                        </button>
+                      ) : (
+                        myProjects.map(p => (
+                          <button key={p.id} type="button" className={s.projectChip} onClick={() => setProjectsOpen(true)} style={{ '--dot': p.color } as CSSProperties}>
+                            <i aria-hidden />
+                            {p.name}
+                          </button>
+                        ))
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
             </header>
@@ -969,6 +1076,11 @@ export const MaterialReader = memo(function MaterialReader({
               <MaterialWorkspacePanel materialId={material.id} view={readerView} />
             ) : editing ? (
               <div className={s.editorHost}>
+                <MarkdownVisualPreviewTray
+                  markdown={draftContent}
+                  onUpdateMarkdown={setDraftContent}
+                  resolveImageSrc={src => materialAssetUrl(material.id, src)}
+                />
                 <Suspense fallback={<Skeleton height={320} radius={10} />}>
                   <MarkdownLiveEditor
                     key={material.id}
@@ -1041,7 +1153,13 @@ export const MaterialReader = memo(function MaterialReader({
                 />
               )
             ) : (
-              <MaterialText materialId={material.id} content={shown} markdown={isMarkdown} outlineCount={outline.length} />
+              <MaterialText
+                materialId={material.id}
+                content={shown}
+                markdown={isMarkdown}
+                outlineCount={outline.length}
+                onSaveMindmap={handleSaveMindmapToDoc}
+              />
             )}
 
             {!editing && readerView === 'read' && !(kind === 'pdf' && pdfViewMode === 'pdf') && content.length > limit && (
@@ -1056,12 +1174,16 @@ export const MaterialReader = memo(function MaterialReader({
             )}
           </article>
 
-          {!editing && readerView === 'read' && outline.length >= 2 && (
+          {hasOutlineRail && (
             <Outline
               items={outline}
-              scrollRoot={scrollRef}
+              active={activeOutlineIdx}
+              progressPct={progressPct}
               chapters={chapters.data}
-              onJump={handleOutlineJump}
+              onJump={(entry, idx) => {
+                setActiveOutlineIdx(idx)
+                handleOutlineJump(entry)
+              }}
               onStudyChapter={chapterId => navigate(`/coach?material_id=${material.id}&chapter_id=${chapterId}`)}
               onReadingChapterChange={setReadingChapterId}
             />
@@ -1144,11 +1266,13 @@ function MaterialText({
   content,
   markdown,
   outlineCount,
+  onSaveMindmap,
 }: {
   materialId: number
   content: string
   markdown: boolean
   outlineCount: number
+  onSaveMindmap?: (nextSource: string, prevSource?: string) => Promise<void>
 }) {
   const ref = useRef<HTMLDivElement | null>(null)
 
@@ -1164,73 +1288,43 @@ function MaterialText({
   if (!markdown) return <p className={s.plain} data-material-prose-body="true">{content}</p>
   return (
     <div ref={ref} className={s.text} data-material-prose-body="true">
-      <Prose resolveImageSrc={src => materialAssetUrl(materialId, src)}>{content}</Prose>
+      <Prose
+        variant="document"
+        resolveImageSrc={src => materialAssetUrl(materialId, src)}
+        onSaveMindmap={onSaveMindmap}
+        saveMindmapLabel={onSaveMindmap ? '保存到文档' : undefined}
+      >
+        {content}
+      </Prose>
     </div>
   )
 }
 
 /* ============================================================================
-   Outline — follows the reader with scroll-spy
+   Outline — Glassmorphism TOC rail + optional chapter mastery progress card
    ========================================================================== */
 function Outline({
   items,
-  scrollRoot,
+  active,
+  progressPct,
   chapters,
   onJump,
   onReadingChapterChange,
   onStudyChapter,
 }: {
   items: ReturnType<typeof outlineOf>
-  scrollRoot: React.RefObject<HTMLDivElement | null>
+  active: number
+  progressPct: number
   chapters?: MaterialChapter[]
-  onJump: (entry: OutlineEntry) => void
+  onJump: (entry: OutlineEntry, index: number) => void
   onReadingChapterChange?: (id: number | null) => void
   onStudyChapter?: (chapterId: number) => void
 }) {
-  const [active, setActive] = useState(0)
-  const minLevel = Math.min(...items.map(i => i.level))
-  const headingToOutlineIndex = useMemo(() => {
-    const map = new Map<number, number>()
-    items.forEach((item, idx) => {
-      if (item.headingIndex !== null) map.set(item.headingIndex, idx)
-    })
-    return map
-  }, [items])
-
   useEffect(() => {
     const title = items[active]?.text.trim()
     const matches = (chapters ?? []).filter(ch => ch.title.trim() === title)
     onReadingChapterChange?.(matches.length === 1 ? matches[0].id : null)
   }, [active, chapters, items, onReadingChapterChange])
-
-  useEffect(() => {
-    const root = scrollRoot.current
-    if (!root) return
-    const onScroll = () => {
-      const hs = root.querySelectorAll<HTMLElement>('h1[id], h2[id], h3[id], h4[id]')
-      let currentHeading = -1
-      const top = root.getBoundingClientRect().top + 80
-      hs.forEach((h, i) => {
-        if (h.getBoundingClientRect().top <= top) currentHeading = i
-      })
-      if (currentHeading >= 0) {
-        const mapped = headingToOutlineIndex.get(currentHeading)
-        if (mapped !== undefined) setActive(mapped)
-      } else {
-        setActive(0)
-      }
-    }
-    root.addEventListener('scroll', onScroll, { passive: true })
-    onScroll()
-    return () => root.removeEventListener('scroll', onScroll)
-  }, [scrollRoot, items, headingToOutlineIndex])
-
-  const jump = (i: number) => {
-    const entry = items[i]
-    if (!entry) return
-    setActive(i)
-    onJump(entry)
-  }
 
   const withMastery = chapters ?? []
   const userId = useAuthStore(state => state.user?.id ?? null)
@@ -1239,54 +1333,46 @@ function Outline({
     .map(c => ({ chapter_id: c.id, concepts: c.mastery_projection!.concepts })), [withMastery])
   const glow = useSinceLastVisit(userId == null ? null : String(userId), snapshots)
 
+  const masteryCard = withMastery.length > 0 ? (
+    <section className={s.masteryCard} aria-label="知识点进展">
+      <p className={s.masteryCardTitle}>知识点进展</p>
+      <ul className={s.chapters}>
+        {withMastery.map(c => {
+          const projection = c.mastery_projection
+          const concepts = projection?.concepts
+          const fresh = glow.get(c.id)
+          return (
+            <li key={c.id} className={s.chapter} data-has-dots={String(!!concepts?.length)}>
+              <button
+                type="button"
+                className={s.chapterLink}
+                data-clickable={Boolean(onStudyChapter) || undefined}
+                title={c.title}
+                onClick={() => onStudyChapter?.(c.id)}
+              >
+                {c.title}{fresh && <span className={s.chapterFresh}>{trf('新进展 {0}', [fresh.size])}</span>}
+              </button>
+              {concepts?.length
+                ? <ConceptDotsMini after={projection as ChapterProgressSnapshot} glowIds={fresh} className={s.chapterDots} />
+                : <span>{c.mastery_level != null
+                  ? <MasteryPips level={Math.round((c.mastery_level / 100) * 5)} />
+                  : projection?.reason === 'no_concepts' ? tr('未拆出知识点') : tr('待验证')}</span>}
+            </li>
+          )
+        })}
+      </ul>
+    </section>
+  ) : undefined
+
   return (
-    <nav className={s.outline} aria-label="目录">
-      <p className={s.outlineTitle}>目录</p>
-      <ol className={s.outlineList}>
-        {items.map((it, i) => (
-          <li key={`${it.line}-${i}`}>
-            <button
-              type="button"
-              className={s.outlineItem}
-              data-active={i === active || undefined}
-              style={{ '--indent': it.level - minLevel } as CSSProperties}
-              onClick={() => jump(i)}
-            >
-              {it.text}
-            </button>
-          </li>
-        ))}
-      </ol>
-      {withMastery.length > 0 && (
-        <>
-          <p className={s.outlineTitle} style={{ marginTop: '1.5rem' }}>
-            知识点进展
-          </p>
-          <ul className={s.chapters}>
-            {withMastery.map(c => {
-              const projection = c.mastery_projection
-              const concepts = projection?.concepts
-              const fresh = glow.get(c.id)
-              return <li key={c.id} className={s.chapter} data-has-dots={String(!!concepts?.length)}>
-                <button
-                  type="button"
-                  style={{ all: 'unset', cursor: onStudyChapter ? 'pointer' : 'default', minWidth: 0, flex: 1 }}
-                  title={c.title}
-                  onClick={() => onStudyChapter?.(c.id)}
-                >
-                  {c.title}{fresh && <span className={s.chapterFresh}>{trf('新进展 {0}', [fresh.size])}</span>}
-                </button>
-                {concepts?.length
-                  ? <ConceptDotsMini after={projection as ChapterProgressSnapshot} glowIds={fresh} className={s.chapterDots} />
-                  : <span>{c.mastery_level != null
-                    ? <MasteryPips level={Math.round((c.mastery_level / 100) * 5)} />
-                    : projection?.reason === 'no_concepts' ? tr('未拆出知识点') : tr('待验证')}</span>}
-              </li>
-            })}
-          </ul>
-        </>
-      )}
-    </nav>
+    <DocumentOutlineRail
+      items={items}
+      active={active}
+      progressPct={progressPct}
+      onSelect={onJump}
+      footerCard={masteryCard}
+      className={s.outlineRail}
+    />
   )
 }
 

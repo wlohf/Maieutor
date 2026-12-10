@@ -4,6 +4,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Prose } from './Prose'
 import { toast } from './toast'
 import { normalizeModelMarkdown } from './proseSanitize'
+import {
+  extractVisualMarkdownBlocks,
+  hasVisualMarkdownBlocks,
+  replaceMindmapBlockInMarkdown,
+  sliceMarkdownSafely,
+} from '../lib/markdownVisuals'
 
 describe('normalizeModelMarkdown', () => {
   it('converts indented <box>...</box> wrappers into clean blockquotes without leaking tags', () => {
@@ -160,5 +166,76 @@ describe('Prose rendering fixes', () => {
     expect(img?.getAttribute('src')).toBe('/api/materials/96/assets/images/02/fig2-4.png')
     act(() => root.unmount())
     host.remove()
+  })
+
+  it('renders GitHub-style callouts, document variant, and Mermaid mindmap inside Prose', () => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    const md = [
+      '> [!NOTE]',
+      '> 这是注记正文。',
+      '',
+      '> [!WARNING] 易错提醒',
+      '> 不要忽略缓存失效边界。',
+      '',
+      '```mindmap',
+      'mindmap',
+      '  root((注意力机制))',
+      '    Query Key Value',
+      '```',
+    ].join('\n')
+    act(() => {
+      root.render(<Prose variant="document">{md}</Prose>)
+    })
+    expect(host.querySelector('[data-variant="document"]')).not.toBeNull()
+    const noteAside = host.querySelector('aside[data-callout="note"]')
+    const warnAside = host.querySelector('aside[data-callout="warning"]')
+    expect(noteAside?.textContent).toContain('注记')
+    expect(noteAside?.textContent).toContain('这是注记正文')
+    expect(warnAside?.textContent).toContain('易错提醒')
+    expect(warnAside?.textContent).toContain('不要忽略缓存失效边界')
+    expect(host.textContent).not.toContain('[!NOTE]')
+    expect(host.textContent).not.toContain('[!WARNING]')
+    expect(host.textContent).toContain('注意力机制')
+    expect(host.textContent).toContain('Query Key Value')
+    act(() => root.unmount())
+    host.remove()
+  })
+})
+
+describe('markdownVisuals helpers', () => {
+  it('extracts and replaces exact mindmap blocks without corrupting surrounding markdown', () => {
+    const doc = [
+      '# 笔记',
+      '',
+      '```mindmap',
+      'mindmap',
+      '  root((第一章))',
+      '    旧节点',
+      '```',
+      '',
+      '结尾段落',
+    ].join('\n')
+    expect(hasVisualMarkdownBlocks(doc)).toBe(true)
+    const blocks = extractVisualMarkdownBlocks(doc)
+    expect(blocks).toHaveLength(1)
+    expect(blocks[0].lang).toBe('mindmap')
+
+    const next = replaceMindmapBlockInMarkdown(doc, 'mindmap\n  root((第一章))\n    新节点', blocks[0].code)
+    expect(next).toContain('新节点')
+    expect(next).not.toContain('旧节点')
+    expect(next).toContain('# 笔记')
+    expect(next).toContain('结尾段落')
+  })
+
+  it('slices long markdown safely without breaking an open Mermaid fence', () => {
+    const longDoc = `${'段落内容\n'.repeat(30)}\`\`\`mermaid\nmindmap\n  root((安全截断))\n    子节点\n\`\`\`\n后续正文`
+    const fenceStart = longDoc.indexOf('```mermaid')
+    const sliced = sliceMarkdownSafely(longDoc, fenceStart + 18)
+    expect(sliced).toContain('root((安全截断))')
+    expect(sliced).toContain('子节点')
+    expect(sliced.endsWith('```')).toBe(true)
   })
 })

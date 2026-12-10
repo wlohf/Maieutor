@@ -1,6 +1,18 @@
 import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { Image as ImageIcon } from 'lucide-react'
+import {
+  BookmarkCheck,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  Image as ImageIcon,
+  Info,
+  Lightbulb,
+  OctagonAlert,
+  TriangleAlert,
+  ZoomIn,
+} from 'lucide-react'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
@@ -17,18 +29,57 @@ import s from './prose.module.css'
 
 const FIGURE_EXPLAIN_LANGS = new Set(['figure-explain', 'image-breakdown'])
 
+const CODE_LANG_LABELS: Record<string, string> = {
+  ts: 'TypeScript',
+  tsx: 'TSX',
+  js: 'JavaScript',
+  jsx: 'JSX',
+  py: 'Python',
+  python: 'Python',
+  sh: 'Shell',
+  bash: 'Bash',
+  zsh: 'Zsh',
+  sql: 'SQL',
+  json: 'JSON',
+  yaml: 'YAML',
+  yml: 'YAML',
+  md: 'Markdown',
+  markdown: 'Markdown',
+  html: 'HTML',
+  css: 'CSS',
+  scss: 'SCSS',
+  go: 'Go',
+  rs: 'Rust',
+  rust: 'Rust',
+  java: 'Java',
+  cpp: 'C++',
+  c: 'C',
+  xml: 'XML',
+  diff: 'Diff',
+  toml: 'TOML',
+  dockerfile: 'Dockerfile',
+}
+
+function formatCodeLanguage(lang: string): string {
+  const clean = lang.trim().toLowerCase()
+  if (!clean) return 'Text'
+  return CODE_LANG_LABELS[clean] || clean.toUpperCase()
+}
+
 function CodeBlock({
   children,
   streaming,
   resolveImageSrc,
   onOpenMaterial,
   onSaveMindmap,
+  saveMindmapLabel,
 }: {
   children: ReactNode
   streaming?: boolean
   resolveImageSrc?: (src: string) => string
   onOpenMaterial?: (materialId: number) => void
-  onSaveMindmap?: (nextSource: string) => Promise<void>
+  onSaveMindmap?: (nextSource: string, prevSource?: string) => Promise<void>
+  saveMindmapLabel?: string
 }) {
   const [copied, setCopied] = useState(false)
   const [expanded, setExpanded] = useState(false)
@@ -69,7 +120,8 @@ function CodeBlock({
         streaming={streaming}
         resolveImageSrc={resolveImageSrc}
         onOpenMaterial={onOpenMaterial}
-        onSaveMindmap={onSaveMindmap}
+        onSaveMindmap={onSaveMindmap ? nextSource => onSaveMindmap(nextSource, text) : undefined}
+        saveMindmapLabel={saveMindmapLabel}
       >
         {children}
       </RichVisualBlock>
@@ -78,39 +130,55 @@ function CodeBlock({
   const lineCount = text.trimEnd().split('\n').length
   return (
     <div className={s.editorialCode} data-no-recall-hotkeys="">
-      <header className={s.editorialCodeBar}><span>{lang || 'code'}</span>
-      <button
-        type="button"
-        className={s.codeCopy}
-        onClick={() => {
-          const writeText = navigator.clipboard?.writeText
-          if (!writeText) {
-            toast.error('复制失败，请手动选中代码复制')
-            return
-          }
-          void writeText.call(navigator.clipboard, text).then(() => {
-            if (!mountedRef.current) return
-            setCopied(true)
-            if (copyTimerRef.current !== null) {
-              window.clearTimeout(copyTimerRef.current)
+      <header className={s.editorialCodeBar}>
+        <span className={s.codeLangCluster}>
+          <span className={s.codeLangPill}>{formatCodeLanguage(lang)}</span>
+          {lineCount >= 4 && <span className={s.codeLineMeta}>{lineCount} 行</span>}
+        </span>
+        <button
+          type="button"
+          className={s.codeCopy}
+          data-copied={copied || undefined}
+          onClick={() => {
+            const writeText = navigator.clipboard?.writeText
+            if (!writeText) {
+              toast.error('复制失败，请手动选中代码复制')
+              return
             }
-            copyTimerRef.current = window.setTimeout(() => {
-              copyTimerRef.current = null
-              if (mountedRef.current) setCopied(false)
-            }, 1400)
-          }).catch(() => {
-            toast.error('复制失败，请手动选中代码复制')
-          })
-        }}
-      >
-        {copied ? '已复制' : '复制'}
-      </button>
+            void writeText.call(navigator.clipboard, text).then(() => {
+              if (!mountedRef.current) return
+              setCopied(true)
+              if (copyTimerRef.current !== null) {
+                window.clearTimeout(copyTimerRef.current)
+              }
+              copyTimerRef.current = window.setTimeout(() => {
+                copyTimerRef.current = null
+                if (mountedRef.current) setCopied(false)
+              }, 1400)
+            }).catch(() => {
+              toast.error('复制失败，请手动选中代码复制')
+            })
+          }}
+        >
+          {copied ? <Check size={13} strokeWidth={1.75} aria-hidden /> : <Copy size={13} strokeWidth={1.5} aria-hidden />}
+          <span>{copied ? '已复制' : '复制'}</span>
+        </button>
       </header>
       <div className={s.editorialCodeScroll} data-collapsed={lineCount > 16 && !expanded && !streaming || undefined}>
         <span className={s.editorialLineNumbers} aria-hidden>{Array.from({ length: lineCount }, (_, i) => i + 1).join('\n')}</span>
         <pre>{children}</pre>
       </div>
-      {lineCount > 16 && !streaming && <button type="button" className={s.editorialCodeMore} onClick={() => setExpanded(v => !v)} aria-expanded={expanded}>{expanded ? '收起代码' : `展开全部 ${lineCount} 行`}</button>}
+      {lineCount > 16 && !streaming && (
+        <button
+          type="button"
+          className={s.editorialCodeMore}
+          onClick={() => setExpanded(v => !v)}
+          aria-expanded={expanded}
+        >
+          {expanded ? <ChevronUp size={13} strokeWidth={1.6} aria-hidden /> : <ChevronDown size={13} strokeWidth={1.6} aria-hidden />}
+          <span>{expanded ? '收起代码' : `展开全部 ${lineCount} 行`}</span>
+        </button>
+      )}
     </div>
   )
 }
@@ -132,6 +200,62 @@ interface MdastNode {
   type: string
   value?: string
   children?: MdastNode[]
+  data?: Record<string, unknown>
+}
+
+type CalloutKind = 'note' | 'tip' | 'important' | 'warning' | 'caution'
+
+const CALLOUT_HEAD_RE = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:[ \t]+([^\r\n]+))?(?:\r?\n|$)/i
+
+const CALLOUT_META: Record<CalloutKind, { label: string; Icon: typeof Info }> = {
+  note: { label: '注记', Icon: Info },
+  tip: { label: '提示', Icon: Lightbulb },
+  important: { label: '重点', Icon: BookmarkCheck },
+  warning: { label: '注意', Icon: TriangleAlert },
+  caution: { label: '警示', Icon: OctagonAlert },
+}
+
+/**
+ * Parses GitHub / Obsidian callout blockquotes (`> [!NOTE]`, `[!TIP]`, `[!IMPORTANT]`,
+ * `[!WARNING]`, `[!CAUTION]`) into structured semantic callout cards without raw HTML.
+ */
+function remarkAdmonitions() {
+  const walk = (node: MdastNode) => {
+    if (!node.children) return
+    for (const child of node.children) {
+      if (child.type === 'blockquote' && child.children?.length) {
+        const first = child.children[0]
+        if (first.type === 'paragraph' && first.children?.length) {
+          const firstText = first.children[0]
+          if (firstText.type === 'text' && typeof firstText.value === 'string') {
+            const match = CALLOUT_HEAD_RE.exec(firstText.value)
+            if (match) {
+              const kind = match[1].toLowerCase() as CalloutKind
+              const customTitle = match[2]?.trim() || ''
+              const rest = firstText.value.slice(match[0].length)
+              if (rest) {
+                firstText.value = rest
+              } else {
+                first.children.shift()
+                if (first.children[0]?.type === 'break') first.children.shift()
+                if (first.children.length === 0) child.children.shift()
+              }
+              child.data = {
+                ...(child.data ?? {}),
+                hProperties: {
+                  ...((child.data?.hProperties as Record<string, unknown> | undefined) ?? {}),
+                  'data-callout': kind,
+                  ...(customTitle ? { 'data-callout-title': customTitle } : {}),
+                },
+              }
+            }
+          }
+        }
+      }
+      walk(child)
+    }
+  }
+  return (tree: MdastNode) => walk(tree)
 }
 
 const LEFTOVER_BOLD_RE = /\*\*([^*\r\n]+?)\*\*/g
@@ -378,15 +502,20 @@ function ProseImage({
   const showCaption = isMeaningfulCaption(alt)
   return (
     <span className={s.imgWrap}>
-      <img
-        src={resolved}
-        alt={alt ?? ''}
-        loading="lazy"
-        className={s.imgInteractive}
-        title="点击放大查看原图"
-        onClick={() => setLightboxOpen(true)}
-        onError={() => setFailed(true)}
-      />
+      <span className={s.imgFrame}>
+        <img
+          src={resolved}
+          alt={alt ?? ''}
+          loading="lazy"
+          className={s.imgInteractive}
+          title="点击放大查看原图"
+          onClick={() => setLightboxOpen(true)}
+          onError={() => setFailed(true)}
+        />
+        <span className={s.imgZoomBadge} aria-hidden>
+          <ZoomIn size={13} strokeWidth={1.6} />
+        </span>
+      </span>
       {showCaption && <span className={s.imgCaption}>{alt}</span>}
       <ImageLightbox
         open={lightboxOpen}
@@ -401,15 +530,19 @@ function ProseImage({
   )
 }
 
-const REMARK_PLUGINS = [remarkGfm, remarkMath, remarkCjkStrong]
-const REHYPE_PLUGINS_FULL = [rehypeHighlight, rehypeKatex]
+const REMARK_PLUGINS = [remarkGfm, remarkMath, remarkAdmonitions, remarkCjkStrong]
+const REHYPE_PLUGINS_FULL: NonNullable<Parameters<typeof ReactMarkdown>[0]['rehypePlugins']> = [
+  [rehypeHighlight, { plainText: ['mermaid', 'mindmap', 'mmd', 'figure-explain', 'image-breakdown'] }],
+  rehypeKatex,
+]
 const REHYPE_PLUGINS_STREAMING = [rehypeKatex]
 
 interface ProseContextValue {
   streaming?: boolean
   resolveImageSrc?: (src: string) => string
   onOpenMaterial?: (materialId: number) => void
-  onSaveMindmap?: (nextSource: string) => Promise<void>
+  onSaveMindmap?: (nextSource: string, prevSource?: string) => Promise<void>
+  saveMindmapLabel?: string
 }
 
 const ProseContext = createContext<ProseContextValue>({})
@@ -440,17 +573,44 @@ function ProseImageSlot({ src, alt }: { src?: string; alt?: string }) {
 }
 
 function ProsePreSlot({ children }: { children?: ReactNode }) {
-  const { streaming, resolveImageSrc, onOpenMaterial, onSaveMindmap } = useContext(ProseContext)
+  const { streaming, resolveImageSrc, onOpenMaterial, onSaveMindmap, saveMindmapLabel } = useContext(ProseContext)
   return (
     <CodeBlock
       streaming={streaming}
       resolveImageSrc={resolveImageSrc}
       onOpenMaterial={onOpenMaterial}
       onSaveMindmap={onSaveMindmap}
+      saveMindmapLabel={saveMindmapLabel}
     >
       {children}
     </CodeBlock>
   )
+}
+
+function ProseBlockquoteSlot({
+  children,
+  ...rest
+}: {
+  children?: ReactNode
+  'data-callout'?: string
+  'data-callout-title'?: string
+}) {
+  const rawKind = rest['data-callout']
+  if (rawKind && rawKind in CALLOUT_META) {
+    const kind = rawKind as CalloutKind
+    const { label, Icon } = CALLOUT_META[kind]
+    const title = rest['data-callout-title'] || label
+    return (
+      <aside className={s.callout} data-callout={kind} aria-label={title}>
+        <div className={s.calloutHead}>
+          <Icon strokeWidth={1.65} aria-hidden />
+          <span>{title}</span>
+        </div>
+        <div className={s.calloutBody}>{children}</div>
+      </aside>
+    )
+  }
+  return <blockquote {...rest}>{children}</blockquote>
 }
 
 function ProseTableSlot({ children, ...rest }: { children?: ReactNode }) {
@@ -467,34 +627,39 @@ const PROSE_COMPONENTS: Components = {
   a: ProseLinkSlot,
   img: ProseImageSlot,
   pre: ProsePreSlot,
+  blockquote: ProseBlockquoteSlot,
   table: ProseTableSlot,
 }
 
 export const Prose = memo(function Prose({
   children,
   streaming,
+  variant = 'compact',
   className,
   resolveImageSrc,
   onOpenMaterial,
   onSaveMindmap,
+  saveMindmapLabel,
 }: {
   children: string
   streaming?: boolean
+  variant?: 'compact' | 'document'
   className?: string
   resolveImageSrc?: (src: string) => string
   onOpenMaterial?: (materialId: number) => void
-  onSaveMindmap?: (nextSource: string) => Promise<void>
+  onSaveMindmap?: (nextSource: string, prevSource?: string) => Promise<void>
+  saveMindmapLabel?: string
 }) {
   const normalized = useMemo(
     () => normalizeModelMarkdown(resolveImageSrc ? normalizeWikiImages(children) : children),
     [children, resolveImageSrc],
   )
   const proseCtx = useMemo(
-    () => ({ streaming, resolveImageSrc, onOpenMaterial, onSaveMindmap }),
-    [onOpenMaterial, onSaveMindmap, resolveImageSrc, streaming],
+    () => ({ streaming, resolveImageSrc, onOpenMaterial, onSaveMindmap, saveMindmapLabel }),
+    [onOpenMaterial, onSaveMindmap, resolveImageSrc, saveMindmapLabel, streaming],
   )
   return (
-    <div className={cx(s.prose, className)}>
+    <div className={cx(s.prose, className)} data-variant={variant}>
       <ProseContext.Provider value={proseCtx}>
         <ReactMarkdown
           remarkPlugins={REMARK_PLUGINS}

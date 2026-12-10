@@ -13,7 +13,6 @@ import { listConversations } from '../../services/conversationApi'
 import { getConversationPath } from '../../services/conversationRoute'
 import { CoachTurn, UserTurn } from '../coach/Turns'
 import { Composer, type ComposerHandle } from '../coach/Composer'
-import { AddQuestionSet } from '../coach/QuestionSetCard'
 import { CoachBreakNotice } from '../coach/CoachBreakNotice'
 import { CoachNextAction } from './CoachNextAction'
 import { WriteDraftDialog } from '../coach/WriteDraftDialog'
@@ -248,9 +247,6 @@ export function QuickChat({ userId, style, onBusy, onSwitchToSide, onClose }: {
             setDetachedKey(detachKey)
           }}><X /></button>
         </span>}
-        {conversationId && chat.questionSetsAvailable && !chat.busy && !chat.writeBusy && (
-          <AddQuestionSet key={conversationId} conversationId={conversationId} refresh={chat.refreshConversation} />
-        )}
         <Composer
           ref={composerRef}
           userId={userId}
