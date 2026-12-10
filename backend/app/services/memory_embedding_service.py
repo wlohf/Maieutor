@@ -43,7 +43,10 @@ class ChromaMemoryIndex:
 
     async def metadata(self, user_id: int) -> dict[str, Any]:
         del user_id
-        return {"backend": "postgresql_sql", "enabled": False, "count": 0}
+        return {}
+
+    async def purge_user(self, user_id: int) -> None:
+        del user_id
 
 
 _memory_index: ChromaMemoryIndex | None = None
@@ -54,3 +57,6 @@ def get_memory_embedding_index() -> ChromaMemoryIndex:
     if _memory_index is None:
         _memory_index = ChromaMemoryIndex()
     return _memory_index
+
+
+get_memory_index = get_memory_embedding_index

@@ -15,7 +15,7 @@ RUN pip install --no-cache-dir --require-hashes -r requirements.lock
 # is a Compose-managed volume and is made writable by backend-volume-init.
 RUN groupadd --gid 10001 app \
     && useradd --create-home --uid 10001 --gid 10001 --shell /usr/sbin/nologin app \
-    && mkdir -p /app/data/uploads /app/data/chromadb \
+    && mkdir -p /app/data/uploads \
     && chown -R 10001:10001 /app/data
 COPY --chown=10001:10001 . .
 
