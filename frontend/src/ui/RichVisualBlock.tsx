@@ -638,11 +638,9 @@ export function RichVisualBlock({
                   {tr('源码编辑')}
                 </button>
               </div>
-              <span>
-                {editTab === 'visual'
-                  ? tr('点击下方节点即可增、删、改，双击直接修改文字')
-                  : tr('使用 2 空格缩进调整节点层级，下方思维导图实时预览')}
-              </span>
+              {editTab === 'code' && (
+                <span>{tr('使用 2 空格缩进调整节点层级，下方思维导图实时预览')}</span>
+              )}
             </div>
             <div className={s.mindmapEditorActions}>
               {editedCode !== code && (

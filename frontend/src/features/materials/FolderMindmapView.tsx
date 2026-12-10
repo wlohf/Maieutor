@@ -494,11 +494,11 @@ export function FolderMindmapView({
                           {tr('源码编辑')}
                         </button>
                       </div>
-                      <span className={s.folderMindmapEditorLabel}>
-                        {editSubMode === 'visual'
-                          ? tr('点击下方思维导图节点即可增、删、改，双击直接修改文字')
-                          : tr('Mermaid 思维导图源码')}
-                      </span>
+                      {editSubMode === 'code' && (
+                        <span className={s.folderMindmapEditorLabel}>
+                          {tr('Mermaid 思维导图源码')}
+                        </span>
+                      )}
                     </div>
                     <div className={s.folderMindmapEditorActions}>
                       <Button

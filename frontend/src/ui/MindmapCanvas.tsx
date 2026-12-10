@@ -15,11 +15,11 @@ import {
 import {
   Check,
   ExternalLink,
+  FileText,
   GitBranchPlus,
   GitCompareArrows,
   Image as ImageIcon,
   Maximize2,
-  Pencil,
   Plus,
   Redo2,
   Trash2,
@@ -1108,12 +1108,16 @@ export const MindmapCanvas = forwardRef<
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null)
   const [hoveredRelId, setHoveredRelId] = useState<string | null>(null)
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null)
+  const [inspectorNodeId, setInspectorNodeId] = useState<string | null>(null)
   const [editingNodeId, setEditingNodeId] = useState<string | null>(null)
+  const [editingDetailNodeId, setEditingDetailNodeId] = useState<string | null>(null)
   const [draftLabel, setDraftLabel] = useState('')
   const [draftDetail, setDraftDetail] = useState('')
   const [selectAllOnFocus, setSelectAllOnFocus] = useState(false)
   const [lightboxOpen, setLightboxOpen] = useState(false)
   const labelInputRef = useRef<HTMLInputElement | null>(null)
+  const detailInputRef = useRef<HTMLTextAreaElement | null>(null)
+  const cancelEditRef = useRef(false)
   const pendingEditNodeIdRef = useRef<string | null>(null)
   const hasFittedRef = useRef(false)
   const lastFitModeRef = useRef<string>('')
@@ -1122,15 +1126,35 @@ export const MindmapCanvas = forwardRef<
     () => (selectedNodeId ? findMindmapNode(root, selectedNodeId) : null),
     [root, selectedNodeId],
   )
+  const inspectorNode = useMemo(
+    () => (inspectorNodeId ? findMindmapNode(root, inspectorNodeId) : null),
+    [root, inspectorNodeId],
+  )
   const editingNode = useMemo(
     () => (editable && editingNodeId ? findMindmapNode(root, editingNodeId) : null),
     [editable, editingNodeId, root],
+  )
+  const editingDetailNode = useMemo(
+    () => (editable && editingDetailNodeId ? findMindmapNode(root, editingDetailNodeId) : null),
+    [editable, editingDetailNodeId, root],
   )
 
   const activeRelations = showRelations ? relations : []
   const layout = useMemo(
     () => layoutMindmap(root, collapsedIds, mode, activeRelations),
     [root, collapsedIds, mode, activeRelations],
+  )
+  const selectedLayoutItem = useMemo(
+    () => (selectedNodeId ? layout.nodes.find(n => n.node.id === selectedNodeId) ?? null : null),
+    [layout.nodes, selectedNodeId],
+  )
+  const editingLayoutItem = useMemo(
+    () => (editingNodeId ? layout.nodes.find(n => n.node.id === editingNodeId) ?? null : null),
+    [layout.nodes, editingNodeId],
+  )
+  const editingDetailLayoutItem = useMemo(
+    () => (editingDetailNodeId ? layout.nodes.find(n => n.node.id === editingDetailNodeId) ?? null : null),
+    [layout.nodes, editingDetailNodeId],
   )
   const viewportRef = useRef<HTMLDivElement | null>(null)
   const transformRef = useRef({ x: 0, y: 0, scale: 1 })
@@ -1143,6 +1167,7 @@ export const MindmapCanvas = forwardRef<
   useEffect(() => {
     if (!editable) {
       setEditingNodeId(null)
+      setEditingDetailNodeId(null)
       setSelectedNodeId(null)
     } else if (pendingEditNodeIdRef.current) {
       const target = findMindmapNode(root, pendingEditNodeIdRef.current)
@@ -1150,8 +1175,9 @@ export const MindmapCanvas = forwardRef<
       if (target) {
         setSelectedNodeId(target.id)
         setEditingNodeId(target.id)
+        setEditingDetailNodeId(null)
+        setInspectorNodeId(null)
         setDraftLabel(target.label)
-        setDraftDetail(target.detail || '')
         setSelectAllOnFocus(false)
       }
     }
@@ -1161,6 +1187,7 @@ export const MindmapCanvas = forwardRef<
   useEffect(() => {
     if (!editable) {
       setSelectedNodeId(null)
+      setInspectorNodeId(null)
       setLightboxOpen(false)
     }
   }, [root, editable])
@@ -1176,26 +1203,60 @@ export const MindmapCanvas = forwardRef<
     }
   }, [editingNodeId, selectAllOnFocus])
 
+  useEffect(() => {
+    if (!editingDetailNodeId) return
+    detailInputRef.current?.focus()
+  }, [editingDetailNodeId])
+
   const openInlineEditor = useCallback((node: MindmapNode, selectAll = false) => {
+    cancelEditRef.current = false
     setSelectedNodeId(node.id)
     setEditingNodeId(node.id)
+    setEditingDetailNodeId(null)
+    setInspectorNodeId(null)
     setDraftLabel(node.label)
-    setDraftDetail(node.detail || '')
     setSelectAllOnFocus(selectAll)
   }, [])
 
-  const commitInlineEdit = useCallback(() => {
+  const openDetailEditor = useCallback((node: MindmapNode) => {
+    setSelectedNodeId(node.id)
+    setEditingNodeId(null)
+    setEditingDetailNodeId(node.id)
+    setInspectorNodeId(null)
+    setDraftDetail(node.detail || '')
+  }, [])
+
+  const commitInlineEdit = useCallback((refocusViewport = false) => {
+    if (cancelEditRef.current) {
+      cancelEditRef.current = false
+      setEditingNodeId(null)
+      return
+    }
     if (!editable || !editingNodeId || !onChangeGraph) {
       setEditingNodeId(null)
       return
     }
-    const nextRoot = updateMindmapNode(root, editingNodeId, {
-      label: draftLabel,
-      detail: draftDetail,
-    })
-    onChangeGraph(nextRoot, relations)
+    const existing = findMindmapNode(root, editingNodeId)
+    const trimmed = draftLabel.trim()
+    if (existing && trimmed && trimmed !== existing.label) {
+      const nextRoot = updateMindmapNode(root, editingNodeId, { label: trimmed })
+      onChangeGraph(nextRoot, relations)
+    }
     setEditingNodeId(null)
-  }, [draftDetail, draftLabel, editable, editingNodeId, onChangeGraph, relations, root])
+    if (refocusViewport) {
+      viewportRef.current?.focus({ preventScroll: true })
+    }
+  }, [draftLabel, editable, editingNodeId, onChangeGraph, relations, root])
+
+  const commitDetailEdit = useCallback(() => {
+    if (!editable || !editingDetailNodeId || !onChangeGraph) {
+      setEditingDetailNodeId(null)
+      return
+    }
+    const nextRoot = updateMindmapNode(root, editingDetailNodeId, { detail: draftDetail })
+    onChangeGraph(nextRoot, relations)
+    setEditingDetailNodeId(null)
+  }, [draftDetail, editable, editingDetailNodeId, onChangeGraph, relations, root])
 
   const handleAddChild = useCallback(
     (parentId: string) => {
@@ -1456,16 +1517,16 @@ export const MindmapCanvas = forwardRef<
   const badgeFg = dark ? '#F0C77B' : '#8A540C'
 
   const resolvedSelectedImg = useMemo(() => {
-    if (!selectedNode?.imageUrl || !isSafeMindmapImageUrl(selectedNode.imageUrl)) return ''
-    return resolveImageSrc ? resolveImageSrc(selectedNode.imageUrl) : selectedNode.imageUrl
-  }, [selectedNode, resolveImageSrc])
+    if (!inspectorNode?.imageUrl || !isSafeMindmapImageUrl(inspectorNode.imageUrl)) return ''
+    return resolveImageSrc ? resolveImageSrc(inspectorNode.imageUrl) : inspectorNode.imageUrl
+  }, [inspectorNode, resolveImageSrc])
 
   const selectedMaterialId = useMemo(() => {
-    if (!selectedNode) return null
-    if (selectedNode.materialId && selectedNode.materialId > 0) return selectedNode.materialId
-    if (selectedNode.imageUrl) return extractMaterialIdFromImageUrl(selectedNode.imageUrl)
+    if (!inspectorNode) return null
+    if (inspectorNode.materialId && inspectorNode.materialId > 0) return inspectorNode.materialId
+    if (inspectorNode.imageUrl) return extractMaterialIdFromImageUrl(inspectorNode.imageUrl)
     return null
-  }, [selectedNode])
+  }, [inspectorNode])
 
   const hasAnyFocus = Boolean(hoveredNodeId || hoveredRelId)
 
@@ -1490,7 +1551,8 @@ export const MindmapCanvas = forwardRef<
         aria-label={`思维导图：${root.label}`}
         onClick={() => {
           if (!editable || suppressNodeClick.current) return
-          setEditingNodeId(null)
+          setEditingDetailNodeId(null)
+          setSelectedNodeId(null)
         }}
       >
         <defs>
@@ -1620,15 +1682,17 @@ export const MindmapCanvas = forwardRef<
                     if (editable) {
                       ev.stopPropagation()
                       setSelectedNodeId(node.id)
-                      if (editingNodeId && editingNodeId !== node.id) {
-                        setEditingNodeId(null)
+                      setInspectorNodeId(null)
+                      if (editingDetailNodeId && editingDetailNodeId !== node.id) {
+                        setEditingDetailNodeId(null)
                       }
+                      viewportRef.current?.focus({ preventScroll: true })
                       return
                     }
                     if (hasChildren) {
                       onToggleCollapse(node.id)
                     } else if (hasInspector) {
-                      setSelectedNodeId(prev => (prev === node.id ? null : node.id))
+                      setInspectorNodeId(prev => (prev === node.id ? null : node.id))
                     }
                   }}
                   onDoubleClick={ev => {
@@ -1773,7 +1837,7 @@ export const MindmapCanvas = forwardRef<
                       onClick={ev => {
                         ev.stopPropagation()
                         if (suppressNodeClick.current) return
-                        setSelectedNodeId(prev => (prev === node.id ? null : node.id))
+                        setInspectorNodeId(prev => (prev === node.id ? null : node.id))
                       }}
                     >
                       <rect
@@ -1834,86 +1898,27 @@ export const MindmapCanvas = forwardRef<
         </g>
       </svg>
 
-      {relations.length > 0 && (
-        <button
-          type="button"
-          data-mm-interactive="true"
-          className={s.relToggle}
-          data-active={showRelations || undefined}
-          onClick={() => setShowRelations(v => !v)}
-          title={showRelations ? '隐藏跨分支关联线' : '显示跨分支关联线'}
-        >
-          <GitCompareArrows size={12} aria-hidden />
-          <span>关联线 ({relations.length})</span>
-        </button>
-      )}
-
-      {editable && (
-        <div
-          className={s.editDock}
-          data-mm-interactive="true"
-          role="toolbar"
-          aria-label="思维导图节点编辑栏"
-        >
-          {selectedNode ? (
-            <>
-              <span className={s.editDockNodeTag} title={selectedNode.label}>
-                {selectedNode.label}
-              </span>
-              <span className={s.editDockSep} aria-hidden />
-              <button
-                type="button"
-                className={`${s.editDockBtn} ${s.editDockBtnPrimary}`}
-                onClick={() => openInlineEditor(selectedNode, false)}
-                title="编辑节点文字和说明 (F2 / 双击)"
-              >
-                <Pencil size={12} strokeWidth={1.7} aria-hidden />
-                <span>编辑文字</span>
-              </button>
-              <button
-                type="button"
-                className={s.editDockBtn}
-                onClick={() => handleAddChild(selectedNode.id)}
-                title="在该节点下新增子节点 (Tab)"
-              >
-                <Plus size={13} strokeWidth={1.7} aria-hidden />
-                <span>子节点</span>
-              </button>
-              {selectedNode.depth > 0 && (
-                <button
-                  type="button"
-                  className={s.editDockBtn}
-                  onClick={() => handleAddSibling(selectedNode.id)}
-                  title="在同级新增相邻分支 (Enter)"
-                >
-                  <GitBranchPlus size={12} strokeWidth={1.6} aria-hidden />
-                  <span>同级</span>
-                </button>
-              )}
-              {selectedNode.depth > 0 && (
-                <button
-                  type="button"
-                  className={`${s.editDockBtn} ${s.editDockBtnDanger}`}
-                  onClick={() => handleDeleteNode(selectedNode.id)}
-                  title="删除当前节点及其子节点 (Delete)"
-                >
-                  <Trash2 size={12} strokeWidth={1.6} aria-hidden />
-                  <span>删除</span>
-                </button>
-              )}
-            </>
-          ) : (
-            <span className={s.editDockGuide}>
-              点击任意节点即可增、删、改 · 双击直接编辑文字
-            </span>
+      {(relations.length > 0 || (editable && (canUndo || canRedo))) && (
+        <div className={s.bottomLeftBar} data-mm-interactive="true">
+          {relations.length > 0 && (
+            <button
+              type="button"
+              className={s.relToggle}
+              style={{ position: 'static' }}
+              data-active={showRelations || undefined}
+              onClick={() => setShowRelations(v => !v)}
+              title={showRelations ? '隐藏跨分支关联线' : '显示跨分支关联线'}
+            >
+              <GitCompareArrows size={12} aria-hidden />
+              <span>关联线 ({relations.length})</span>
+            </button>
           )}
-          {(onUndo || onRedo) && (
-            <>
-              <span className={s.editDockSep} aria-hidden />
+          {editable && (canUndo || canRedo) && (
+            <div className={s.historyPill} role="group" aria-label="撤销与重做">
               {onUndo && (
                 <button
                   type="button"
-                  className={s.editDockBtn}
+                  className={s.microBtn}
                   disabled={!canUndo}
                   onClick={onUndo}
                   title="撤销 (Ctrl+Z)"
@@ -1925,7 +1930,7 @@ export const MindmapCanvas = forwardRef<
               {onRedo && (
                 <button
                   type="button"
-                  className={s.editDockBtn}
+                  className={s.microBtn}
                   disabled={!canRedo}
                   onClick={onRedo}
                   title="重做 (Ctrl+Shift+Z)"
@@ -1934,43 +1939,151 @@ export const MindmapCanvas = forwardRef<
                   <Redo2 size={12} strokeWidth={1.6} aria-hidden />
                 </button>
               )}
-            </>
+            </div>
           )}
         </div>
       )}
 
-      {editingNode && (
-        <div
-          className={s.nodeEditorPopover}
-          data-mm-interactive="true"
-          role="dialog"
-          aria-label={`编辑节点：${editingNode.label}`}
-        >
-          <label className={s.nodeEditorLabel}>
-            <span>节点文字</span>
-            <input
-              ref={labelInputRef}
-              type="text"
-              className={s.nodeEditorInput}
-              aria-label="编辑节点文字"
-              value={draftLabel}
-              onChange={e => setDraftLabel(e.target.value)}
-              onKeyDown={e => {
-                if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
-                  e.preventDefault()
-                  commitInlineEdit()
-                } else if (e.key === 'Escape') {
-                  e.preventDefault()
-                  setEditingNodeId(null)
-                }
-              }}
-              placeholder="输入知识点名称"
-            />
-          </label>
-          <label className={s.nodeEditorLabel}>
-            <span>补充说明（可选）</span>
+      {editable && selectedNode && selectedLayoutItem && !editingNode && !editingDetailNode && (() => {
+        const vpW = viewportRef.current?.clientWidth || 720
+        const screenX = transform.x + selectedLayoutItem.x * transform.scale
+        const screenY = transform.y + selectedLayoutItem.y * transform.scale
+        const screenW = selectedLayoutItem.w * transform.scale
+        const screenH = selectedLayoutItem.h * transform.scale
+        const centerX = Math.max(108, Math.min(vpW - 108, screenX + screenW / 2))
+        const topY = screenY > 44 ? screenY - 36 : screenY + screenH + 8
+        return (
+          <div
+            className={s.nodeMicroBar}
+            style={{ left: `${Math.round(centerX)}px`, top: `${Math.round(topY)}px` }}
+            data-mm-interactive="true"
+            role="toolbar"
+            aria-label="节点快捷操作"
+          >
+            <button
+              type="button"
+              className={s.microBtn}
+              onClick={() => handleAddChild(selectedNode.id)}
+              title="新增子节点 (Tab)"
+            >
+              <Plus size={12} strokeWidth={1.8} aria-hidden />
+              <span>子节点</span>
+            </button>
+            {selectedNode.depth > 0 && (
+              <button
+                type="button"
+                className={s.microBtn}
+                onClick={() => handleAddSibling(selectedNode.id)}
+                title="新增同级分支 (Enter)"
+              >
+                <GitBranchPlus size={11.5} strokeWidth={1.6} aria-hidden />
+                <span>同级</span>
+              </button>
+            )}
+            <span className={s.microSep} aria-hidden />
+            <button
+              type="button"
+              className={s.microBtn}
+              onClick={() => openDetailEditor(selectedNode)}
+              title="补充/修改节点备注"
+              aria-label="节点备注"
+            >
+              <FileText size={11.5} strokeWidth={1.6} aria-hidden />
+              <span>注</span>
+            </button>
+            {selectedNode.depth > 0 && (
+              <button
+                type="button"
+                className={`${s.microBtn} ${s.microBtnDanger}`}
+                onClick={() => handleDeleteNode(selectedNode.id)}
+                title="删除节点 (Delete)"
+                aria-label="删除"
+              >
+                <Trash2 size={11.5} strokeWidth={1.6} aria-hidden />
+              </button>
+            )}
+          </div>
+        )
+      })()}
+
+      {editingNode && editingLayoutItem && (() => {
+        const vpW = viewportRef.current?.clientWidth || 720
+        const vpH = viewportRef.current?.clientHeight || 440
+        const screenX = transform.x + editingLayoutItem.x * transform.scale
+        const screenY = transform.y + editingLayoutItem.y * transform.scale
+        const boxW = Math.max(editingLayoutItem.w * transform.scale + 16, 136)
+        const boxH = Math.max(editingLayoutItem.h * transform.scale, 30)
+        const left = Math.max(8, Math.min(vpW - boxW - 8, screenX - 4))
+        const top = Math.max(8, Math.min(vpH - boxH - 8, screenY))
+        const fs = Math.max(12, Math.min(18, Math.round(editingLayoutItem.fontSize * transform.scale)))
+        return (
+          <input
+            ref={labelInputRef}
+            type="text"
+            className={s.inlineNodeInput}
+            style={{
+              left: `${Math.round(left)}px`,
+              top: `${Math.round(top)}px`,
+              width: `${Math.round(boxW)}px`,
+              height: `${Math.round(boxH)}px`,
+              fontSize: `${fs}px`,
+              fontWeight: editingLayoutItem.fontWeight,
+            }}
+            data-mm-interactive="true"
+            aria-label="编辑节点文字"
+            value={draftLabel}
+            onChange={e => setDraftLabel(e.target.value)}
+            onBlur={() => commitInlineEdit(false)}
+            onKeyDown={e => {
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                e.preventDefault()
+                commitInlineEdit(true)
+              } else if (e.key === 'Tab' && !e.nativeEvent.isComposing) {
+                e.preventDefault()
+                const curId = editingNode.id
+                const trimmed = draftLabel.trim()
+                const baseRoot = trimmed && trimmed !== editingNode.label
+                  ? updateMindmapNode(root, curId, { label: trimmed })
+                  : root
+                if (collapsedIds.has(curId)) onToggleCollapse(curId)
+                const { root: nextRoot, relations: nextRels, newNodeId } = addChildMindmapNode(
+                  baseRoot,
+                  curId,
+                  '新知识点',
+                  relations,
+                )
+                onChangeGraph?.(nextRoot, nextRels)
+                const created = findMindmapNode(nextRoot, newNodeId)
+                if (created) openInlineEditor(created, true)
+              } else if (e.key === 'Escape') {
+                e.preventDefault()
+                cancelEditRef.current = true
+                setEditingNodeId(null)
+                viewportRef.current?.focus({ preventScroll: true })
+              }
+            }}
+          />
+        )
+      })()}
+
+      {editingDetailNode && editingDetailLayoutItem && (() => {
+        const vpW = viewportRef.current?.clientWidth || 720
+        const vpH = viewportRef.current?.clientHeight || 440
+        const screenX = transform.x + editingDetailLayoutItem.x * transform.scale
+        const screenY = transform.y + (editingDetailLayoutItem.y + editingDetailLayoutItem.h) * transform.scale
+        const left = Math.max(10, Math.min(vpW - 258, screenX))
+        const top = Math.max(10, Math.min(vpH - 116, screenY + 8))
+        return (
+          <div
+            className={s.noteMiniPopover}
+            style={{ left: `${Math.round(left)}px`, top: `${Math.round(top)}px` }}
+            data-mm-interactive="true"
+            role="dialog"
+            aria-label={`节点备注：${editingDetailNode.label}`}
+          >
             <textarea
-              className={s.nodeEditorTextarea}
+              ref={detailInputRef}
+              className={s.noteMiniInput}
               aria-label="编辑节点说明"
               rows={2}
               value={draftDetail}
@@ -1978,55 +2091,48 @@ export const MindmapCanvas = forwardRef<
               onKeyDown={e => {
                 if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
                   e.preventDefault()
-                  commitInlineEdit()
+                  commitDetailEdit()
                 } else if (e.key === 'Escape') {
                   e.preventDefault()
-                  setEditingNodeId(null)
+                  setEditingDetailNodeId(null)
                 }
               }}
-              placeholder="可补充核心机制、公式或注意事项"
+              placeholder="补充该节点的说明或要点…"
             />
-          </label>
-          <div className={s.nodeEditorFooter}>
-            <span className={s.nodeEditorKeyHint}>Enter 保存 · Esc 取消</span>
-            <div className={s.nodeEditorActions}>
-              <button
-                type="button"
-                className={s.editDockBtn}
-                onClick={() => setEditingNodeId(null)}
-              >
+            <div className={s.noteMiniFoot}>
+              <button type="button" className={s.microBtn} onClick={() => setEditingDetailNodeId(null)}>
                 取消
               </button>
               <button
                 type="button"
-                className={`${s.editDockBtn} ${s.editDockBtnPrimary}`}
-                onClick={commitInlineEdit}
+                className={`${s.microBtn} ${s.microBtnPrimary}`}
+                onClick={commitDetailEdit}
               >
-                <Check size={12} strokeWidth={1.8} aria-hidden />
-                <span>确定</span>
+                <Check size={11} strokeWidth={1.9} aria-hidden />
+                <span>保存备注</span>
               </button>
             </div>
           </div>
-        </div>
-      )}
+        )
+      })()}
 
-      {selectedNode && !editingNode && (!editable || Boolean(resolvedSelectedImg || selectedNode.detail)) && (
+      {inspectorNode && !editingNode && !editingDetailNode && (
         <div
           className={s.inspectorCard}
           data-mm-interactive="true"
           role="dialog"
-          aria-label={`节点详情：${selectedNode.label}`}
+          aria-label={`节点详情：${inspectorNode.label}`}
         >
           <div className={s.inspectorHead}>
             <span className={s.inspectorTitle}>
               {resolvedSelectedImg && <ImageIcon size={13} aria-hidden />}
-              <span>{selectedNode.label}</span>
+              <span>{inspectorNode.label}</span>
             </span>
             <button
               type="button"
               className={s.inspectorClose}
               aria-label="关闭节点详情"
-              onClick={() => setSelectedNodeId(null)}
+              onClick={() => setInspectorNodeId(null)}
             >
               <X size={13} />
             </button>
@@ -2035,7 +2141,7 @@ export const MindmapCanvas = forwardRef<
             <div className={s.inspectorImageWrap}>
               <img
                 src={resolvedSelectedImg}
-                alt={selectedNode.imageLabel || selectedNode.label}
+                alt={inspectorNode.imageLabel || inspectorNode.label}
                 className={s.inspectorImage}
                 onClick={() => setLightboxOpen(true)}
               />
@@ -2050,11 +2156,11 @@ export const MindmapCanvas = forwardRef<
               </button>
             </div>
           )}
-          {selectedNode.imageLabel && (
-            <div className={s.inspectorCaption}>{selectedNode.imageLabel}</div>
+          {inspectorNode.imageLabel && (
+            <div className={s.inspectorCaption}>{inspectorNode.imageLabel}</div>
           )}
-          {selectedNode.detail && (
-            <p className={s.inspectorDetail}>{selectedNode.detail}</p>
+          {inspectorNode.detail && (
+            <p className={s.inspectorDetail}>{inspectorNode.detail}</p>
           )}
           {selectedMaterialId && onOpenMaterial && (
             <button
@@ -2073,15 +2179,19 @@ export const MindmapCanvas = forwardRef<
         <ImageLightbox
           open={lightboxOpen}
           src={resolvedSelectedImg}
-          alt={selectedNode?.imageLabel || selectedNode?.label}
-          caption={selectedNode?.detail || selectedNode?.imageLabel}
+          alt={inspectorNode?.imageLabel || inspectorNode?.label}
+          caption={inspectorNode?.detail || inspectorNode?.imageLabel}
           materialId={selectedMaterialId}
           onOpenMaterial={onOpenMaterial}
           onClose={() => setLightboxOpen(false)}
         />
       )}
 
-      <span className={s.hint}>滚轮缩放 · 拖拽/中键平移 · {Math.round(transform.scale * 100)}%</span>
+      <span className={s.hint}>
+        {editable
+          ? `双击改字 · Tab 子节点 · Enter 同级 · ${Math.round(transform.scale * 100)}%`
+          : `双击节点可编辑 · 滚轮缩放 · ${Math.round(transform.scale * 100)}%`}
+      </span>
     </div>
   )
 })

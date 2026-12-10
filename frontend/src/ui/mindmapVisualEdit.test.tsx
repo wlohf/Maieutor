@@ -115,10 +115,11 @@ describe('Graphical mindmap editing inside RichVisualBlock & MindmapBlockCard', 
       nodeGroup.dispatchEvent(new MouseEvent('click', { bubbles: true }))
     })
 
-    // Add child node via floating dock
+    // Add child node via node-anchored micro-pill (opens in-place input directly on the node, zero modal dialog)
     await act(async () => {
       findBtn('子节点')!.click()
     })
+    expect(host.querySelector('[role="dialog"]')).toBeNull()
     const input = host.querySelector<HTMLInputElement>('input[aria-label="编辑节点文字"]')!
     expect(input).not.toBeNull()
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
@@ -127,13 +128,14 @@ describe('Graphical mindmap editing inside RichVisualBlock & MindmapBlockCard', 
       input.dispatchEvent(new Event('input', { bubbles: true }))
     })
     await act(async () => {
-      findBtn('确定')!.click()
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
     })
     expect(host.textContent).toContain('雅可比矩阵')
 
-    // Delete the newly added node, then Undo it back
+    // Delete the newly added node via micro-pill trash icon, then Undo it back
+    const delBtn = host.querySelector<HTMLButtonElement>('button[aria-label="删除"]')!
     await act(async () => {
-      findBtn('删除')!.click()
+      delBtn.click()
     })
     expect(host.textContent).not.toContain('雅可比矩阵')
 
@@ -191,7 +193,7 @@ describe('Graphical mindmap editing inside RichVisualBlock & MindmapBlockCard', 
       input.dispatchEvent(new Event('input', { bubbles: true }))
     })
     await act(async () => {
-      findBtn('确定')!.click()
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
     })
 
     await act(async () => {
