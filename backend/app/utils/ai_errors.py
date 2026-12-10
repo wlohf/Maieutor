@@ -56,6 +56,23 @@ class DigestFormatError(Exception):
         self.truncated = truncated
 
 
+class DigestTaskTransientError(Exception):
+    """Raised when a long digest call fails while a short diagnostic probe succeeds."""
+
+    def __init__(
+        self,
+        message: str = "digest task failed on healthy model",
+        *,
+        upstream_status: int | None = None,
+        upstream_code: str | None = None,
+        truncated: bool = False,
+    ):
+        super().__init__(message)
+        self.upstream_status = upstream_status
+        self.upstream_code = upstream_code
+        self.truncated = truncated
+
+
 def _provider_fields(exc: Exception) -> tuple[int | None, set[str], str | None, str]:
     response = getattr(exc, "response", None)
     status = next((value for value in (
@@ -121,6 +138,16 @@ def _classify(exc: Exception) -> AIFailure:
             "请等待系统自动重试。若多次失败，可在 AI 设置中切换更稳定的模型。",
             retryable=True,
             configuration=False,
+        )
+    if isinstance(exc, DigestTaskTransientError):
+        return AIFailure(
+            "digest_task_failed",
+            "模型连接正常，但本次长对话摘要生成失败，系统将自动重试。",
+            "请等待系统自动重试。若多次失败，可在 AI 设置中切换更稳定的模型。",
+            retryable=True,
+            configuration=False,
+            upstream_status=exc.upstream_status,
+            upstream_code=exc.upstream_code,
         )
     status, codes, upstream, lower = _provider_fields(exc)
 

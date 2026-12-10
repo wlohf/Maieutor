@@ -40,6 +40,9 @@ function classifyText(source: string, upstreamStatus?: number | null, code?: unk
   if (/digest_output_invalid/.test(source)) {
     return systemError('模型本次生成的摘要格式不完整', '系统将自动重试。若多次失败，可在模型设置中切换更稳定的模型。')
   }
+  if (/digest_task_failed/.test(source)) {
+    return systemError('模型连接正常，本次长对话摘要生成失败', '系统将自动重试。若多次失败，可在模型设置中切换更稳定的模型。')
+  }
   if (/unknown_provider|provider_configuration|invalid_provider_response|invalid_(?:base_)?url|base url|数据格式|有效 json/.test(source)) {
     return systemError('无法验证模型连接设置', '检查供应商、服务地址和接口协议，并测试连接。')
   }

@@ -177,6 +177,7 @@ class ResponsesAdapter(OpenAIProvider):
         temperature: float = 0.7,
         reasoning_effort: str | None = None,
     ) -> AsyncIterator[str]:
+        self.last_response_truncated = False
         async for chunk in self._stream_responses_content(
             input_items=self._responses_input(messages),
             instructions=system_prompt,

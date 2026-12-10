@@ -24,8 +24,9 @@ from app.services.agent_job_recovery_service import STALE_STREAM_SECONDS, active
 logger = logging.getLogger(__name__)
 
 _IDLOCK_NAMESPACE = 620312
-_TIMEOUT = 180
-_LEASE = timedelta(minutes=5)
+_TIMEOUT = 300
+_PROBE_HEADROOM = 45
+_LEASE = timedelta(minutes=8)
 
 
 async def _user_has_configured_ai_key(db, user_id: int) -> bool:
@@ -207,13 +208,18 @@ async def run_digest_job(session_factory, user_id: int, conversation_id: int, *,
         provider_name = name
 
     started = time.monotonic()
-    digest_meta: dict[str, object] = {"model": None, "truncated": False}
+    digest_meta: dict[str, object] = {
+        "model": None,
+        "truncated": False,
+        "probe_passed": None,
+        "sessionmaker": session_factory,
+    }
     meta_token = _DIGEST_META.set(digest_meta)
     try:
         async with session_factory() as db:
             result = await asyncio.wait_for(
                 run_conversation_digest(db, user_id, conversation_id, force=force, on_provider=selected),
-                timeout=_TIMEOUT,
+                timeout=_TIMEOUT + _PROBE_HEADROOM,
             )
             issue = await _claimed_issue(db, claim)
             if issue is None:
@@ -269,10 +275,11 @@ async def run_digest_job(session_factory, user_id: int, conversation_id: int, *,
                 type(orig).__name__ if orig is not None else None, pgcode, constraint, elapsed_ms,
             )
         else:
+            probe_passed = digest_meta.get("probe_passed")
             logger.warning(
-                "Conversation digest failed owner=%s conversation=%s code=%s status=%s exc_type=%s model=%s elapsed_ms=%d truncated=%s",
+                "Conversation digest failed owner=%s conversation=%s code=%s status=%s exc_type=%s model=%s elapsed_ms=%d truncated=%s probe_passed=%s",
                 user_id, conversation_id, failure.code, failure.upstream_status,
-                exc_type, model_name, elapsed_ms, truncated,
+                exc_type, model_name, elapsed_ms, truncated, probe_passed,
             )
         return "failed"
     finally:

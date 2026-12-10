@@ -165,6 +165,50 @@ async def test_worker_model_has_no_transaction_or_reserved_pool_connection(store
 
 
 @pytest.mark.asyncio
+async def test_worker_preflight_stream_and_post_probe_hold_no_pool_connection(store, monkeypatch):
+    factory, uid, cid, _, _ = store
+    phases: list[str] = []
+
+    class PoolCheckingProvider:
+        provider_name = 'openai'
+        model = 'gpt-4o'
+        max_output_tokens = 16384
+        last_response_truncated = False
+        model_profile = resolve_profile('', 'gpt-4o', user={'context_window': 40000})
+
+        async def _assert_pool_free(self, phase: str):
+            phases.append(phase)
+            async with factory() as other:
+                assert await other.scalar(select(User.id)) == uid
+
+        async def chat(self, messages, system_prompt=None, temperature=0.0):
+            phase = 'preflight' if 'preflight' not in phases else 'post_probe'
+            await self._assert_pool_free(phase)
+            return 'ok'
+
+        async def chat_stream(self, messages, system_prompt=None, temperature=0.0):
+            await self._assert_pool_free('stream')
+            raise TimeoutError('simulated stream timeout')
+            yield ''  # pragma: no cover
+
+        def configure_extraction(self, limit):
+            pass
+
+        async def close_extraction(self):
+            pass
+
+    async def create(**kwargs):
+        cb = kwargs.get('on_provider_selected')
+        if cb:
+            cb('openai')
+        return PoolCheckingProvider()
+
+    monkeypatch.setattr('app.ai.factory.AIProviderFactory.create_provider', create)
+    assert await run_digest_job(factory, uid, cid, force=True) == 'failed'
+    assert phases == ['preflight', 'stream', 'post_probe']
+
+
+@pytest.mark.asyncio
 async def test_stale_recovery_preserves_active_heartbeat_and_idle_window(store):
     factory, uid, cid, _, now = store
     cutoff = now - timedelta(seconds=STALE_STREAM_SECONDS)

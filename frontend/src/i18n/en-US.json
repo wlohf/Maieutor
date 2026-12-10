@@ -5933,6 +5933,8 @@
   "场景路由": "Scenario route",
   "模型本次生成的摘要格式不完整": "The model returned an incomplete summary format",
   "系统将自动重试。若多次失败，可在模型设置中切换更稳定的模型。": "The system will retry automatically. If it keeps failing, switch to a more reliable model in model settings.",
+  "模型连接正常，本次长对话摘要生成失败": "Model connection is healthy, but this long conversation digest failed",
+  "模型连接正常，但本次长对话摘要生成失败，系统将自动重试。": "The model connection is healthy, but this long conversation digest failed. The system will retry automatically.",
   "模型本次生成的摘要格式不完整，系统将自动重试。": "The model returned an incomplete summary format. The system will retry automatically.",
   "请等待系统自动重试。若多次失败，可在 AI 设置中切换更稳定的模型。": "Wait for the automatic retry. If it keeps failing, switch to a more reliable model in AI settings.",
   "请等待系统自动重试，或在 AI 设置中选择其他可用模型并测试连接。": "Wait for the automatic retry, or choose another available model in AI settings and test the connection."

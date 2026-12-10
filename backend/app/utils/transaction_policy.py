@@ -42,6 +42,10 @@ TRANSACTION_OWNERS: dict[str, TransactionOwner] = {
         TransactionOwnerKind.DURABLE_WORKFLOW,
         "Owns a short independent session for the authenticated user's provider/model availability observation, keeping failures separate from the caller transaction.",
     ),
+    "app.services.model_availability_service.record_model_available_isolated": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Owns a short independent session to upsert the authenticated user's verified available provider/model state and fresh timestamp without touching the caller transaction.",
+    ),
     "app.services.model_availability_service.clear_unavailable_model_isolated": TransactionOwner(
         TransactionOwnerKind.DURABLE_WORKFLOW,
         "Owns a short independent recovery update only for that user's previously unavailable provider/model after a successful chat, without a hot-path insert.",

@@ -270,4 +270,26 @@ it('shows scenario route source and strips unsafe identifiers', async () => {
   expect(host.textContent).not.toContain('sk-secret12345678')
 })
 
+it('shows retryable copy when long digest fails on a healthy model connection', async () => {
+  const transientIssue: AIIssue = {
+    ...paused,
+    id: 43,
+    code: 'digest_task_failed',
+    status: 'retrying',
+    retryable: true,
+    message: '模型连接正常，但本次长对话摘要生成失败，系统将自动重试。',
+    action: '请等待系统自动重试。若多次失败，可在 AI 设置中切换更稳定的模型。',
+    upstream_status: 400,
+    provider_name: 'openai-grok',
+    provider_display_name: 'OpenAI Grok',
+    model_name: 'deepseek-v4.1-flash',
+    model_source: 'provider_default',
+  }
+  vi.stubGlobal('fetch', vi.fn(async () => response([transientIssue])))
+  await render()
+  expect(host.textContent).toContain('模型连接正常，本次长对话摘要生成失败')
+  expect(host.textContent).toContain('请等待系统自动重试')
+  expect(host.textContent).not.toContain('模型请求未完成')
+})
+
 

@@ -544,6 +544,7 @@ async def test_digest_format_and_empty_errors_are_retryable_with_safe_diagnostic
     assert "model=deepseek-flash" in caplog.text
     assert "elapsed_ms=" in caplog.text
     assert "truncated=True" in caplog.text
+    assert "probe_passed=" in caplog.text
     assert "secret-raw-output-must-not-log" not in caplog.text
 
     async def fail_empty(*args, **kwargs):
@@ -559,5 +560,43 @@ async def test_digest_format_and_empty_errors_are_retryable_with_safe_diagnostic
         assert issue.retryable is True
         assert issue.status == "retrying"
         assert issue.attempts == 2
+
+
+@pytest.mark.asyncio
+async def test_worker_lease_timeout_budget_and_probe_triage_logging(state, monkeypatch, caplog):
+    import logging
+    from app.services.coach_idle_digest_worker import _LEASE, _PROBE_HEADROOM, _TIMEOUT
+    from app.services.conversation_digest_service import _DIGEST_META
+    from app.utils.ai_errors import DigestTaskTransientError
+
+    assert _TIMEOUT == 300
+    assert _LEASE == timedelta(minutes=8)
+    assert _LEASE.total_seconds() > _TIMEOUT + _PROBE_HEADROOM
+
+    factory, now, _ = state
+
+    async def fail_transient_with_healthy_probe(*args, **kwargs):
+        kwargs["on_provider"]("deepseek")
+        meta = _DIGEST_META.get()
+        if meta is not None:
+            meta["model"] = "deepseek-flash"
+            meta["probe_passed"] = True
+        raise DigestTaskTransientError("transient digest error on healthy channel", upstream_status=400)
+
+    monkeypatch.setattr(DIGEST, fail_transient_with_healthy_probe)
+    with caplog.at_level(logging.WARNING):
+        assert await run_digest_job(factory, 1, 1, force=True, now=now) == "failed"
+
+    async with factory() as db:
+        issue = await db.scalar(select(AIIssue).where(AIIssue.user_id == 1, AIIssue.conversation_id == 1))
+        assert issue is not None
+        assert issue.code == "digest_task_failed"
+        assert issue.retryable is True
+        assert issue.status == "retrying"
+        assert issue.attempts == 1
+        assert issue.next_retry_at is not None
+
+    assert "code=digest_task_failed" in caplog.text
+    assert "probe_passed=True" in caplog.text
 
 

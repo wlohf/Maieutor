@@ -7,6 +7,7 @@ model) without storing any raw upstream prose or credentials.
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timedelta
 from typing import Iterable
 
 from sqlalchemy import select, update
@@ -21,6 +22,7 @@ logger = logging.getLogger(__name__)
 STATUS_AVAILABLE = "available"
 STATUS_UNAVAILABLE = "unavailable"
 REASON_UPSTREAM_MISSING = "upstream_missing"
+PREFLIGHT_TTL = timedelta(minutes=30)
 
 RUNTIME_UNAVAILABLE_CODES = frozenset({
     "model_not_found",
@@ -47,6 +49,44 @@ def should_mark_model_unavailable(code: str | None, *, explicit_test: bool = Fal
 
 def _normalize_target(provider_name: str | None, model: str | None) -> tuple[str, str]:
     return (provider_name or "").strip().lower(), (model or "").strip()
+
+
+async def get_model_availability(
+    db: AsyncSession,
+    user_id: int,
+    provider_name: str | None,
+    model: str | None,
+) -> tuple[str | None, datetime | None]:
+    """Return (availability_status, availability_checked_at) for a user's model."""
+    prov, mod = _normalize_target(provider_name, model)
+    if not prov or not mod or len(mod) > 255:
+        return None, None
+    row = await db.scalar(select(AIModelPreference).where(
+        AIModelPreference.user_id == user_id,
+        AIModelPreference.provider_name == prov,
+        AIModelPreference.model == mod,
+    ))
+    if row is None:
+        return None, None
+    return row.availability_status, row.availability_checked_at
+
+
+def needs_preflight_probe(
+    status: str | None,
+    checked_at: datetime | None,
+    *,
+    now: datetime | None = None,
+    ttl: timedelta = PREFLIGHT_TTL,
+) -> bool:
+    """Return True when the target model has no fresh healthy verification."""
+    if status == STATUS_UNAVAILABLE or status != STATUS_AVAILABLE or checked_at is None:
+        return True
+    current = now or utc_now_db()
+    if checked_at.tzinfo is not None and current.tzinfo is None:
+        checked_at = checked_at.replace(tzinfo=None)
+    elif checked_at.tzinfo is None and current.tzinfo is not None:
+        current = current.replace(tzinfo=None)
+    return (current - checked_at) > ttl
 
 
 async def record_model_availability(
@@ -124,6 +164,30 @@ async def record_model_unavailable_isolated(
             await db.commit()
     except Exception as exc:
         logger.debug("Skipping model unavailable observation (%s)", type(exc).__name__)
+
+
+async def record_model_available_isolated(
+    user_id: int,
+    provider_name: str | None,
+    model: str | None,
+    *,
+    sessionmaker=None,
+) -> None:
+    """Persist an available observation with a fresh timestamp in an independent short transaction."""
+    prov, mod = _normalize_target(provider_name, model)
+    if not prov or not mod or len(mod) > 255:
+        return
+    if sessionmaker is None:
+        from app.database import async_session_maker
+        sessionmaker = async_session_maker
+    try:
+        async with sessionmaker() as db:
+            await record_model_availability(
+                db, user_id, prov, mod, available=True,
+            )
+            await db.commit()
+    except Exception as exc:
+        logger.debug("Skipping model available observation (%s)", type(exc).__name__)
 
 
 async def clear_unavailable_model_isolated(
