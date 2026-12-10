@@ -541,6 +541,12 @@ export function FolderMindmapView({
                   autoPreview
                   code={activeSource}
                   externalEditing={editing && editSubMode === 'visual'}
+                  onRequestExternalEdit={() => {
+                    if (!data) return
+                    setDraftSource(data.mindmap_source)
+                    setEditSubMode('visual')
+                    setEditing(true)
+                  }}
                   onDraftCodeChange={next => setDraftSource(next)}
                 >
                   <pre>{activeSource}</pre>

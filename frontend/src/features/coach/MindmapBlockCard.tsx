@@ -421,6 +421,7 @@ export function MindmapBlockCard({
           resolveImageSrc={resolveImageSrc}
           onOpenMaterial={onOpenMaterial}
           editable={editing}
+          onRequestEdit={() => setEditing(true)}
           onChangeGraph={handleGraphChange}
           canUndo={past.length > 0}
           canRedo={future.length > 0}

@@ -1075,6 +1075,7 @@ export const MindmapCanvas = forwardRef<
     resolveImageSrc?: (src: string) => string
     onOpenMaterial?: (materialId: number) => void
     editable?: boolean
+    onRequestEdit?: () => void
     onChangeGraph?: (nextRoot: MindmapNode, nextRelations: MindmapRelation[]) => void
     canUndo?: boolean
     canRedo?: boolean
@@ -1093,6 +1094,7 @@ export const MindmapCanvas = forwardRef<
     resolveImageSrc,
     onOpenMaterial,
     editable = false,
+    onRequestEdit,
     onChangeGraph,
     canUndo = false,
     canRedo = false,
@@ -1112,6 +1114,9 @@ export const MindmapCanvas = forwardRef<
   const [selectAllOnFocus, setSelectAllOnFocus] = useState(false)
   const [lightboxOpen, setLightboxOpen] = useState(false)
   const labelInputRef = useRef<HTMLInputElement | null>(null)
+  const pendingEditNodeIdRef = useRef<string | null>(null)
+  const hasFittedRef = useRef(false)
+  const lastFitModeRef = useRef<string>('')
 
   const selectedNode = useMemo(
     () => (selectedNodeId ? findMindmapNode(root, selectedNodeId) : null),
@@ -1139,9 +1144,19 @@ export const MindmapCanvas = forwardRef<
     if (!editable) {
       setEditingNodeId(null)
       setSelectedNodeId(null)
+    } else if (pendingEditNodeIdRef.current) {
+      const target = findMindmapNode(root, pendingEditNodeIdRef.current)
+      pendingEditNodeIdRef.current = null
+      if (target) {
+        setSelectedNodeId(target.id)
+        setEditingNodeId(target.id)
+        setDraftLabel(target.label)
+        setDraftDetail(target.detail || '')
+        setSelectAllOnFocus(false)
+      }
     }
     setLightboxOpen(false)
-  }, [editable])
+  }, [editable, root])
 
   useEffect(() => {
     if (!editable) {
@@ -1324,8 +1339,15 @@ export const MindmapCanvas = forwardRef<
   )
 
   useLayoutEffect(() => {
+    const modeKey = `${mode}:${expanded}`
+    // Never yank zoom/pan while the user is actively editing nodes on canvas.
+    if (editable && hasFittedRef.current && lastFitModeRef.current === modeKey) {
+      return
+    }
+    hasFittedRef.current = true
+    lastFitModeRef.current = modeKey
     fitView()
-  }, [fitView, expanded])
+  }, [fitView, expanded, mode, editable])
 
   useEffect(() => {
     const el = viewportRef.current
@@ -1364,10 +1386,20 @@ export const MindmapCanvas = forwardRef<
   const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
     if ((e.target as HTMLElement | null)?.closest('[data-mm-interactive="true"]')) return
     if (e.button !== 0 && e.button !== 1) return
-    if (e.button === 1) e.preventDefault()
-    e.currentTarget.setPointerCapture(e.pointerId)
+    if (e.button === 1) {
+      e.preventDefault()
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId)
+      } catch {
+        // Ignore synthetic/unsupported capture contexts
+      }
+      setDragging(true)
+    }
+    // IMPORTANT: Do NOT call setPointerCapture on button=0 pointerdown!
+    // Capturing immediately retargets pointerup/click/dblclick to the viewport div
+    // in real browsers, swallowing clicks on child SVG mindmap nodes.
+    // Capture is deferred to onPointerMove once pointer travel exceeds 4px.
     dragRef.current = { pointerId: e.pointerId, lastX: e.clientX, lastY: e.clientY, moved: false }
-    if (e.button === 1) setDragging(true)
   }
 
   const onPointerMove = (e: PointerEvent<HTMLDivElement>) => {
@@ -1376,8 +1408,17 @@ export const MindmapCanvas = forwardRef<
     const dx = e.clientX - d.lastX
     const dy = e.clientY - d.lastY
     if (!d.moved && Math.hypot(dx, dy) < 4) return
-    d.moved = true
-    setDragging(true)
+    if (!d.moved) {
+      d.moved = true
+      setDragging(true)
+      try {
+        if (!e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.setPointerCapture(e.pointerId)
+        }
+      } catch {
+        // Ignore synthetic/unsupported capture contexts
+      }
+    }
     d.lastX = e.clientX
     d.lastY = e.clientY
     const cur = transformRef.current
@@ -1395,8 +1436,12 @@ export const MindmapCanvas = forwardRef<
     }
     dragRef.current = null
     setDragging(false)
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-      e.currentTarget.releasePointerCapture(e.pointerId)
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId)
+      }
+    } catch {
+      // Ignore synthetic/unsupported capture contexts
     }
   }
 
@@ -1587,9 +1632,13 @@ export const MindmapCanvas = forwardRef<
                     }
                   }}
                   onDoubleClick={ev => {
-                    if (!editable) return
                     ev.stopPropagation()
-                    openInlineEditor(node, false)
+                    if (editable) {
+                      openInlineEditor(node, false)
+                    } else if (onRequestEdit) {
+                      pendingEditNodeIdRef.current = node.id
+                      onRequestEdit()
+                    }
                   }}
                 >
                   {isSelected && editable && (
@@ -1687,6 +1736,7 @@ export const MindmapCanvas = forwardRef<
                         width={w}
                         height={h}
                         rx={6}
+                        pointerEvents="all"
                         fill={
                           isSelected && editable
                             ? (dark ? 'rgba(56, 152, 255, 0.14)' : 'rgba(0, 122, 255, 0.07)')

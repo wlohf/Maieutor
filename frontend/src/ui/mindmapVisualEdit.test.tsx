@@ -204,4 +204,45 @@ describe('Graphical mindmap editing inside RichVisualBlock & MindmapBlockCard', 
       }),
     )
   })
+
+  it('does not call setPointerCapture on node click and enters visual edit directly on double-click', async () => {
+    await act(async () => {
+      root.render(
+        <RichVisualBlock
+          lang="mindmap"
+          kind="mermaid"
+          autoPreview
+          code={'mindmap\n  root((注意力机制))\n    因果掩码\n    KV Cache'}
+        >
+          <pre>mindmap</pre>
+        </RichVisualBlock>,
+      )
+    })
+
+    const viewport = host.querySelector<HTMLDivElement>('div[class*="viewport"]')!
+    expect(viewport).not.toBeNull()
+    const setCap = vi.fn()
+    const hasCap = vi.fn(() => false)
+    const relCap = vi.fn()
+    viewport.setPointerCapture = setCap
+    viewport.hasPointerCapture = hasCap
+    viewport.releasePointerCapture = relCap
+
+    const node = host.querySelector<SVGGElement>('g[data-node-id="n1"]')!
+    expect(node).not.toBeNull()
+
+    // Simulate real browser pointerdown + pointerup + dblclick without moving >=4px
+    await act(async () => {
+      node.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0, clientX: 100, clientY: 100 }))
+      node.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, button: 0, clientX: 101, clientY: 100 }))
+      node.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+    })
+
+    // setPointerCapture must NOT be called on a non-drag click/dblclick
+    expect(setCap).not.toHaveBeenCalled()
+    // Double-clicking a node even before clicking "编辑导图" opens the inline node editor directly
+    const input = host.querySelector<HTMLInputElement>('input[aria-label="编辑节点文字"]')
+    expect(input).not.toBeNull()
+    expect(input!.value).toBe('因果掩码')
+  })
 })

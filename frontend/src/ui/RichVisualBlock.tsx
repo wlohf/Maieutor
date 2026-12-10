@@ -169,6 +169,7 @@ export function RichVisualBlock({
   onSaveMindmap,
   saveMindmapLabel,
   externalEditing,
+  onRequestExternalEdit,
   onDraftCodeChange,
   children,
 }: {
@@ -182,6 +183,7 @@ export function RichVisualBlock({
   onSaveMindmap?: (nextSource: string) => Promise<void>
   saveMindmapLabel?: string
   externalEditing?: boolean
+  onRequestExternalEdit?: () => void
   onDraftCodeChange?: (nextCode: string) => void
   children: ReactNode
 }) {
@@ -206,7 +208,12 @@ export function RichVisualBlock({
   const [frameHeight, setFrameHeight] = useState(320)
   const [dark, setDark] = useState(isDarkMode)
   const copyTimer = useRef<number | null>(null)
+  const lastEmittedCodeRef = useRef<string | null>(null)
   useEffect(() => {
+    if (lastEmittedCodeRef.current !== null && code === lastEmittedCodeRef.current) {
+      lastEmittedCodeRef.current = null
+      return
+    }
     setEditedCode(code)
     setEditPast([])
     setEditFuture([])
@@ -230,6 +237,7 @@ export function RichVisualBlock({
     setEditedCode(nextCode)
     setSavedChapterMindmap(false)
     setSavedNote(false)
+    lastEmittedCodeRef.current = nextCode
     onDraftCodeChange?.(nextCode)
   }
 
@@ -240,6 +248,7 @@ export function RichVisualBlock({
     setEditFuture(f => [effectiveCode, ...f.slice(0, 39)])
     setEditedCode(prevCode)
     setSavedChapterMindmap(false)
+    lastEmittedCodeRef.current = prevCode
     onDraftCodeChange?.(prevCode)
   }
 
@@ -250,6 +259,7 @@ export function RichVisualBlock({
     setEditPast(p => [...p.slice(-39), effectiveCode])
     setEditedCode(nextCode)
     setSavedChapterMindmap(false)
+    lastEmittedCodeRef.current = nextCode
     onDraftCodeChange?.(nextCode)
   }
   const toggleCollapse = (id: string) => {
@@ -695,6 +705,14 @@ export function RichVisualBlock({
               resolveImageSrc={resolveImageSrc}
               onOpenMaterial={onOpenMaterial}
               editable={isVisualCanvasEditable}
+              onRequestEdit={() => {
+                if (onRequestExternalEdit) {
+                  onRequestExternalEdit()
+                } else {
+                  setEditTab('visual')
+                  setEditingMindmap(true)
+                }
+              }}
               onChangeGraph={handleVisualGraphChange}
               canUndo={editPast.length > 0}
               canRedo={editFuture.length > 0}
