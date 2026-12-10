@@ -392,10 +392,14 @@ async def convert_side_thread_to_anki(
         back=card_back[:8000],
         source="ai",
         tags=raw_tags[:250],
+        tags_source="manual" if (tags and tags.strip()) else "auto",
         note="\n".join(note_parts)[:1000],
     )
     db.add(card)
     await db.flush()
+    if card.tags_source != "manual":
+        from app.services.review_auto_tag_service import schedule_anki_auto_tag
+        schedule_anki_auto_tag(int(card.id), int(user_id))
     thread.anki_card_id = card.id
     thread.anki_dismissed = False
     thread.updated_at = utc_now_db()

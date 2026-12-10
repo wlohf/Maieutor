@@ -334,9 +334,12 @@ async def add_wrong_answers(db, uid, row_id, indexes):
         concept_id = await db.scalar(select(Concept.id).where(Concept.id == item.get("concept_id"), Concept.user_id == uid)) if item.get("concept_id") else None
         wrong = WrongQuestion(user_id=uid, question_id=question.id, first_wrong_at=utc_now_db(),
             last_wrong_at=utc_now_db(), wrong_count=1, mastery_status="not_mastered",
-            next_review_at=utc_now_db() + timedelta(days=1), concept_id=concept_id)
+            next_review_at=utc_now_db() + timedelta(days=1), concept_id=concept_id,
+            tags_source="auto")
         db.add(wrong)
         await db.flush()
+        from app.services.review_auto_tag_service import schedule_wrong_question_auto_tag
+        schedule_wrong_question_auto_tag(int(wrong.id), int(uid))
         await ensure_review_schedule(db, user_id=uid, item_type="question", item_id=wrong.id,
             scheduled_date=wrong.next_review_at, interval_days=1, ease_factor=250, repetitions=0, status="pending")
         mapping[str(index)] = wrong.id

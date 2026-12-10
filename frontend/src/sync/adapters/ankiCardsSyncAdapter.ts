@@ -6,14 +6,17 @@ import { getSyncCapabilities, serverVersion, utcTimestamp, type ServerEntity } f
 
 const crud = createCrudAdapter({
   module: 'ankiCards', collection: '/api/anki/cards',
-  createBody: payload => pick(payload, ['front', 'back', 'tags', 'note']),
-  updateBody: payload => pick(payload, ['front', 'back', 'tags', 'note']),
+  createBody: payload => pick(payload, ['front', 'back', 'category', 'tags', 'note']),
+  updateBody: payload => pick(payload, ['front', 'back', 'category', 'tags', 'note']),
   mapServer: server => ({
     ...pick(server, [
       'front',
       'back',
       'source',
+      'category',
       'tags',
+      'tags_source',
+      'ai_classified_at',
       'note',
       'chapter_id',
       'concept_id',

@@ -14,7 +14,10 @@ class AnkiCard(Base):
     front = Column(Text, nullable=False, comment="问题面")
     back = Column(Text, nullable=False, comment="答案面")
     source = Column(String(20), default="manual", index=True, comment="来源: manual | ai")
+    category = Column(String(80), nullable=True, index=True, comment="知识分类/主题（默认由 AI 静默归类，用户可覆盖）")
     tags = Column(String(255), nullable=True, comment="逗号分隔标签")
+    tags_source = Column(String(16), nullable=False, server_default="auto", default="auto", index=True, comment="标签归类来源: auto | manual")
+    ai_classified_at = Column(DateTime, nullable=True, comment="最近一次 AI 自动归类时间")
     note = Column(Text, nullable=True, comment="备注")
 
     # 阶段三：章节与原文溯源、分层提炼与误判撤回字段

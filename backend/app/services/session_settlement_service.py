@@ -628,6 +628,7 @@ async def settle_conversation_session(
             back=cand.back.strip(),
             source="ai",
             tags=",".join(tag_parts)[:255] if tag_parts else None,
+            tags_source="auto",
             note=f"会话 #{conversation_id} 无损结算（{trigger}）",
             chapter_id=chapter_id,
             source_conversation_id=conversation_id,
@@ -640,6 +641,8 @@ async def settle_conversation_session(
         )
         db.add(card)
         await db.flush()
+        from app.services.review_auto_tag_service import schedule_anki_auto_tag
+        schedule_anki_auto_tag(int(card.id), int(user_id))
         created_cards.append(card)
         remaining_budget -= 1
 
@@ -676,11 +679,14 @@ async def settle_conversation_session(
                 next_review_at=now + timedelta(days=2),
                 review_count=0,
                 knowledge_point=(cand.knowledge_point or "").strip()[:100] or None,
+                tags_source="auto",
                 source_conversation_id=conversation_id,
                 evidence_message_ids=ev_ids,
             )
             db.add(wq)
             await db.flush()
+            from app.services.review_auto_tag_service import schedule_wrong_question_auto_tag
+            schedule_wrong_question_auto_tag(int(wq.id), int(user_id))
             # Phase 4 T4.1: automatically link settled wrong question into 48h delayed retest queue
             from app.services.review_schedule_identity import ensure_review_schedule
 
@@ -710,6 +716,7 @@ async def settle_conversation_session(
                 back="\n".join(back_parts),
                 source="ai",
                 tags=(cand.knowledge_point or "错因复盘")[:255],
+                tags_source="auto",
                 note=f"会话 #{conversation_id} 无损结算（{trigger}）",
                 chapter_id=None,
                 source_conversation_id=conversation_id,
@@ -722,6 +729,8 @@ async def settle_conversation_session(
             )
             db.add(card)
             await db.flush()
+            from app.services.review_auto_tag_service import schedule_anki_auto_tag
+            schedule_anki_auto_tag(int(card.id), int(user_id))
             created_cards.append(card)
             remaining_budget -= 1
 

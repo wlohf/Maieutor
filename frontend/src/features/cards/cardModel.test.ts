@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest'
 import type { AnkiCardItem } from '../../services/ankiApi'
 import {
   CARD_GRADES,
+  categoryCounts,
   countDeck,
   csvLooksValid,
   filterDeck,
+  isUnclassifiedCard,
   joinTags,
   scheduleLabel,
   sessionQueue,
@@ -68,11 +70,25 @@ describe('scheduleLabel', () => {
 })
 
 describe('filterDeck', () => {
-  const deck = [card({ id: 1, tags: '费曼', front: '费曼复盘是什么' }), card({ id: 2, last_quality: 4, due_at: '2026-09-20T00:00:00Z', tags: '记忆' })]
-  it('filters by state, tag and text', () => {
+  const deck = [
+    card({ id: 1, category: '上下文工程', tags: '费曼', front: '费曼复盘是什么', tags_source: 'auto' }),
+    card({ id: 2, category: '学习法', last_quality: 4, due_at: '2026-09-20T00:00:00Z', tags: '记忆', tags_source: 'manual' }),
+    card({ id: 3, front: '未分类卡', tags: null, category: null, tags_source: 'auto' }),
+  ]
+  it('filters by state, tag, category and text', () => {
     expect(filterDeck(deck, 'due', null, '', NOW).map(c => c.id)).toEqual([2])
     expect(filterDeck(deck, 'all', '费曼', '', NOW).map(c => c.id)).toEqual([1])
     expect(filterDeck(deck, 'all', null, '复盘', NOW).map(c => c.id)).toEqual([1])
+    expect(filterDeck(deck, 'all', null, '', NOW, '上下文工程').map(c => c.id)).toEqual([1])
+  })
+  it('counts categories and detects unclassified auto cards', () => {
+    expect(categoryCounts(deck)).toEqual([
+      { category: '上下文工程', count: 1 },
+      { category: '学习法', count: 1 },
+    ])
+    expect(isUnclassifiedCard(deck[0])).toBe(false)
+    expect(isUnclassifiedCard(deck[2])).toBe(true)
+    expect(isUnclassifiedCard({ category: null, tags: null, tags_source: 'manual' })).toBe(false)
   })
 })
 

@@ -7,7 +7,7 @@ import { useOfflineAnki } from '../../hooks/useOfflineAnki'
 import { useSyncStatus } from '../../sync/useSyncStatus'
 import { syncEngine } from '../../sync/SyncEngine'
 import { db as studyDb } from '../../db/studyDb'
-import { retractAnkiCard } from '../../services/ankiApi'
+import { autoTagAnkiCard, autoTagUnclassifiedAnkiCards, retractAnkiCard } from '../../services/ankiApi'
 import { getConversationPath } from '../../services/conversationRoute'
 import { getApiErrorMessage } from '../../services/apiClient'
 import { convertSideThreadToAnki, listSideThreads, patchSideThread, type SideThreadItem } from '../../services/sideThreadsApi'
@@ -15,14 +15,17 @@ import { usePageChrome } from '../../app/shell/shellStore'
 import { qk } from '../../app/queryClient'
 import {
   STATE_META,
+  categoryCounts,
   countDeck,
   filterDeck,
+  isUnclassifiedCard,
   scheduleLabel,
   offlineSessionQueue,
   localStudyCard,
   type LocalStudyCard,
   stateOf,
   tagCounts,
+  tagsOf,
   type DeckFilter,
 } from './cardModel'
 import { StudySession } from './StudySession'
@@ -39,9 +42,12 @@ export function CardsPage() {
   useEffect(() => { void syncEngine.syncAll() }, [])
   const [session, setSession] = useState<LocalStudyCard[] | null>(null)
   const [filter, setFilter] = useState<DeckFilter>('all')
+  const [category, setCategory] = useState<string | null>(null)
   const [tag, setTag] = useState<string | null>(null)
   const [query, setQuery] = useState('')
   const [shown, setShown] = useState(PAGE)
+  const [autoTagging, setAutoTagging] = useState(false)
+  const [retaggingId, setRetaggingId] = useState<number | null>(null)
   const [editing, setEditing] = useState<{ card: LocalStudyCard | null } | null>(null)
   const [generating, setGenerating] = useState(false)
   const [csvOpen, setCsvOpen] = useState(false)
@@ -84,8 +90,10 @@ export function CardsPage() {
 
   const cards = useMemo(() => offline.cards.map(c => localStudyCard(c, offline.pendingReviews)), [offline.cards, offline.pendingReviews])
   const counts = useMemo(() => countDeck(cards), [cards])
+  const categories = useMemo(() => categoryCounts(cards).slice(0, 12), [cards])
   const tags = useMemo(() => tagCounts(cards).slice(0, 16), [cards])
-  const filtered = useMemo(() => filterDeck(cards, filter, tag, query), [cards, filter, tag, query])
+  const unclassifiedCount = useMemo(() => cards.filter(c => c.serverId && isUnclassifiedCard(c)).length, [cards])
+  const filtered = useMemo(() => filterDeck(cards, filter, tag, query, Date.now(), category), [cards, filter, tag, query, category])
   const today = useMemo(() => offlineSessionQueue(cards), [cards, sync.status])
   const dueCount = today.filter(c => stateOf(c) === 'due').length
   const newCount = today.length - dueCount
@@ -98,6 +106,42 @@ export function CardsPage() {
     void syncEngine.syncAll()
     void qc.invalidateQueries({ queryKey: ['anki'] })
     void qc.invalidateQueries({ queryKey: qk.dashboard })
+  }
+
+  const handleBackfillAutoTag = async () => {
+    if (autoTagging) return
+    setAutoTagging(true)
+    try {
+      const res = await autoTagUnclassifiedAnkiCards(30)
+      if (!res) {
+        toast.error('AI 自动归类失败，请稍后重试')
+        return
+      }
+      await syncEngine.syncAll()
+      if (res.updated > 0) {
+        toast.success(`已为 ${res.updated} 张卡片自动完成分类与打标`)
+      } else {
+        toast.info('当前所有自动卡片均已有分类标签')
+      }
+    } finally {
+      setAutoTagging(false)
+    }
+  }
+
+  const handleRetagCard = async (serverId: number) => {
+    if (retaggingId !== null) return
+    setRetaggingId(serverId)
+    try {
+      const updated = await autoTagAnkiCard(serverId)
+      if (!updated) {
+        toast.error('AI 重新归类失败')
+        return
+      }
+      await syncEngine.syncAll()
+      toast.success('已按 AI 重新归类')
+    } finally {
+      setRetaggingId(null)
+    }
   }
 
   if (session) {
@@ -139,6 +183,17 @@ export function CardsPage() {
           </p>
         </div>
         <div className={s.headActions}>
+          {unclassifiedCount > 0 && (
+            <Button
+              variant="ghost"
+              icon={<Sparkles />}
+              loading={autoTagging}
+              disabled={!sync.online}
+              onClick={() => void handleBackfillAutoTag()}
+            >
+              AI 补全分类 {unclassifiedCount}
+            </Button>
+          )}
           <Button variant="ghost" icon={<Sparkles />} disabled={!sync.online} onClick={() => setGenerating(true)}>
             AI 出卡
           </Button>
@@ -302,8 +357,17 @@ export function CardsPage() {
               </div>
             </div>
 
-            {tags.length > 0 && (
-              <div className={s.tags} role="group" aria-label="按标签筛选">
+            {(categories.length > 0 || tags.length > 0) && (
+              <div className={s.tags} role="group" aria-label="按主题与标签筛选">
+                {categories.map(item => (
+                  <Chip
+                    key={`cat:${item.category}`}
+                    selected={category === item.category}
+                    onClick={() => setCategory(v => (v === item.category ? null : item.category))}
+                  >
+                    {item.category} {item.count}
+                  </Chip>
+                ))}
                 {tags.map(t => (
                   <Chip key={t.tag} selected={tag === t.tag} onClick={() => setTag(v => (v === t.tag ? null : t.tag))}>
                     #{t.tag} {t.count}
@@ -323,6 +387,7 @@ export function CardsPage() {
                     variant="secondary"
                     onClick={() => {
                       setFilter('all')
+                      setCategory(null)
                       setTag(null)
                       setQuery('')
                     }}
@@ -335,10 +400,32 @@ export function CardsPage() {
               <ul className={s.deck}>
                 {filtered.slice(0, shown).map(c => {
                   const st = stateOf(c)
+                  const cardTags = tagsOf(c)
                   return (
                     <li key={c.id} className={s.row}>
-                      <span className={s.rowFront} title={c.front}>
-                        {c.front}
+                      <span className={s.rowFrontWrap}>
+                        <span className={s.rowFront} title={c.front}>
+                          {c.front}
+                        </span>
+                        {(c.category || cardTags.length > 0) && (
+                          <span className={s.rowTaxo}>
+                            {c.category && (
+                              <span
+                                className={s.catPill}
+                                data-auto={c.tags_source !== 'manual' ? 'true' : undefined}
+                                title={c.tags_source === 'manual' ? '手动分类' : 'AI 自动归类'}
+                              >
+                                {c.tags_source !== 'manual' && <Sparkles aria-hidden />}
+                                {c.category}
+                              </span>
+                            )}
+                            {cardTags.slice(0, 3).map(t => (
+                              <span key={t} className={s.tagPill}>
+                                #{t}
+                              </span>
+                            ))}
+                          </span>
+                        )}
                       </span>
                       <span className={s.rowBack} title={c.back}>
                         {c.back}
@@ -379,6 +466,16 @@ export function CardsPage() {
                             }}
                           >
                             <X />
+                          </IconButton>
+                        )}
+                        {c.serverId && sync.online && (
+                          <IconButton
+                            label="AI 重新归类"
+                            size="sm"
+                            disabled={retaggingId === c.serverId}
+                            onClick={() => void handleRetagCard(c.serverId!)}
+                          >
+                            <Sparkles />
                           </IconButton>
                         )}
                         <IconButton label="编辑" disabled={c.pendingReview || c.syncStatus === 'conflicted'} size="sm" onClick={() => setEditing({ card: c })}>

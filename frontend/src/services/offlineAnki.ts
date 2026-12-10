@@ -1,12 +1,14 @@
 import { db as activeDb, type LocalAnkiCard } from '../db/studyDb'
 import { enqueueOperation, saveLocalOperation } from '../sync/enqueueOperation'
 
-export async function createLocalAnkiCard(data: { front: string; back: string; tags?: string; note?: string }, db = activeDb) {
+export async function createLocalAnkiCard(data: { front: string; back: string; category?: string; tags?: string; note?: string }, db = activeDb) {
   const now = new Date().toISOString()
+  const hasManual = Boolean((data.tags || '').trim() || (data.category || '').trim())
   const record: LocalAnkiCard = {
     _localId: crypto.randomUUID(), _serverId: null, _syncStatus: 'pending_create', _updatedAt: now,
     _lastSyncedAt: null, _conflictAt: null, _conflictServerData: null,
-    front: data.front, back: data.back, tags: data.tags || null, note: data.note || null, source: 'manual',
+    front: data.front, back: data.back, category: data.category?.trim() || null, tags: data.tags || null,
+    tags_source: hasManual ? 'manual' : 'auto', note: data.note || null, source: 'manual',
     due_at: now, interval_days: 0, ease_factor: 250, repetitions: 0, last_quality: null, created_at: now,
   }
   const saved = await saveLocalOperation<LocalAnkiCard>('ankiCards', 'create', record._localId, record, db)

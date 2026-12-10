@@ -25,6 +25,14 @@ export const QUESTION_TYPES: Array<{ value: string; label: string }> = [
   { value: 'essay', label: '论述题' },
 ]
 
+export const ERROR_TYPES: readonly string[] = [
+  '概念混淆',
+  '边界遗漏',
+  '推导疏忽',
+  '迁移卡壳',
+  '记忆盲区',
+]
+
 export const SORTS: Array<{ value: SortKey; label: string }> = [
   { value: 'due', label: '按复习时间' },
   { value: 'recent', label: '最近错的' },
@@ -51,13 +59,86 @@ export function countByStatus(items: WrongQuestionItem[]): Record<MasteryStatus,
   return counts
 }
 
-function haystack(it: WrongQuestionItem): string {
-  return [it.content, it.answer, it.explanation, it.knowledge_point, it.chapter_title].filter(Boolean).join('\n').toLowerCase()
+export function wrongTagsOf(it: Pick<WrongQuestionItem, 'tags' | 'knowledge_point'>): string[] {
+  const raw = (it.tags ?? '')
+    .split(/[,，]/)
+    .map(t => t.trim())
+    .filter(Boolean)
+  const kp = (it.knowledge_point ?? '').trim()
+  const out: string[] = []
+  for (const t of raw) {
+    if (kp && t === kp) continue
+    if (!out.includes(t)) out.push(t)
+  }
+  return out
 }
 
-export function filterItems(items: WrongQuestionItem[], status: StatusFilter, query: string): WrongQuestionItem[] {
+export function errorTypeCounts(items: WrongQuestionItem[]): Array<{ errorType: string; count: number }> {
+  const map = new Map<string, number>()
+  for (const it of items) {
+    const et = (it.error_type ?? '').trim()
+    if (!et) continue
+    map.set(et, (map.get(et) ?? 0) + 1)
+  }
+  return [...map.entries()]
+    .map(([errorType, count]) => ({ errorType, count }))
+    .sort((a, b) => b.count - a.count || a.errorType.localeCompare(b.errorType, 'zh-CN'))
+}
+
+export function knowledgePointCounts(items: WrongQuestionItem[]): Array<{ label: string; count: number }> {
+  const map = new Map<string, number>()
+  for (const it of items) {
+    const seen = new Set<string>()
+    const kp = (it.knowledge_point ?? '').trim()
+    if (kp) seen.add(kp)
+    for (const tag of wrongTagsOf(it)) seen.add(tag)
+    for (const token of seen) map.set(token, (map.get(token) ?? 0) + 1)
+  }
+  return [...map.entries()]
+    .map(([label, count]) => ({ label, count }))
+    .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, 'zh-CN'))
+}
+
+export function isUnclassifiedWrongQuestion(
+  it: Pick<WrongQuestionItem, 'knowledge_point' | 'error_type' | 'tags_source'>,
+): boolean {
+  if (it.tags_source === 'manual') return false
+  return !(it.knowledge_point ?? '').trim() || !(it.error_type ?? '').trim()
+}
+
+function haystack(it: WrongQuestionItem): string {
+  return [
+    it.content,
+    it.answer,
+    it.explanation,
+    it.knowledge_point,
+    it.error_type,
+    it.tags,
+    it.chapter_title,
+  ]
+    .filter(Boolean)
+    .join('\n')
+    .toLowerCase()
+}
+
+export function filterItems(
+  items: WrongQuestionItem[],
+  status: StatusFilter,
+  query: string,
+  errorType: string | null = null,
+  topicTag: string | null = null,
+): WrongQuestionItem[] {
   const q = query.trim().toLowerCase()
-  return items.filter(it => (status === 'all' || statusOf(it) === status) && (!q || haystack(it).includes(q)))
+  return items.filter(it => {
+    if (status !== 'all' && statusOf(it) !== status) return false
+    if (errorType && (it.error_type ?? '').trim() !== errorType) return false
+    if (topicTag) {
+      const kp = (it.knowledge_point ?? '').trim()
+      const tags = wrongTagsOf(it)
+      if (kp !== topicTag && !tags.includes(topicTag)) return false
+    }
+    return !q || haystack(it).includes(q)
+  })
 }
 
 const time = (iso: string | null | undefined, fallback: number) => {

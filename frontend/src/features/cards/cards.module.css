@@ -736,3 +736,46 @@
   overflow-wrap: anywhere;
 }
 .feedbackList li + li { margin-top: .625rem; }
+
+/* AI auto-classification taxonomy pills (macOS hairline bezel) */
+.rowFrontWrap {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-width: 0;
+}
+.rowTaxo {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3125rem;
+}
+.catPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.0625rem 0.4375rem;
+  border: 0.5px solid var(--mx-hairline);
+  border-radius: var(--mx-r-full);
+  background: var(--mx-raised);
+  box-shadow: inset 0 1px 0 var(--mx-sheen);
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-caption);
+  line-height: 1.45;
+  white-space: nowrap;
+}
+.catPill[data-auto='true'] {
+  background: var(--mx-ink-soft);
+  color: var(--mx-ink-text);
+}
+.catPill svg {
+  width: 0.6875rem;
+  height: 0.6875rem;
+  stroke-width: 1.6;
+}
+.tagPill {
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-caption);
+  line-height: 1.4;
+  white-space: nowrap;
+}

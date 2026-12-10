@@ -23,11 +23,12 @@ export function CardDialog({
   open: boolean
   onOpenChange: (v: boolean) => void
   card?: StudyCard | null
-  onSave: (data: { front: string; back: string; tags: string; note: string }) => Promise<void>
+  onSave: (data: { front: string; back: string; category?: string; tags: string; note: string }) => Promise<void>
 }) {
   const editing = Boolean(card)
   const [front, setFront] = useState('')
   const [back, setBack] = useState('')
+  const [category, setCategory] = useState('')
   const [tags, setTags] = useState('')
   const [note, setNote] = useState('')
   const [touched, setTouched] = useState(false)
@@ -37,6 +38,7 @@ export function CardDialog({
     if (!open) return
     setFront(card?.front ?? '')
     setBack(card?.back ?? '')
+    setCategory(card?.category ?? '')
     setTags(card ? tagsOf(card).join('，') : '')
     setNote(card?.note ?? '')
     setTouched(false)
@@ -53,6 +55,7 @@ export function CardDialog({
       const payload = {
         front: front.trim(),
         back: back.trim(),
+        category: category.trim() || undefined,
         tags: joinTags(tags.split(/[,，\s]+/)),
         note: note.trim(),
       }
@@ -61,7 +64,8 @@ export function CardDialog({
         toast.success('卡片已保存在本机')
         onOpenChange(false)
       } else {
-        toast.success('已加入本机卡组', { description: '联网后会自动同步，现在就可以复习。' })
+        const autoTip = !payload.tags && !payload.category ? '联网同步后 AI 会自动为你归类打标。' : '联网后会自动同步，现在就可以复习。'
+        toast.success('已加入本机卡组', { description: autoTip })
         if (again) {
           setFront('')
           setBack('')
@@ -130,8 +134,11 @@ export function CardDialog({
             onChange={e => setBack(e.target.value)}
           />
         </Field>
-        <Field label="标签" htmlFor="card-tags" optional hint="用逗号分隔，复习时可以按标签筛选。">
-          <Input id="card-tags" value={tags} placeholder="例如：费曼，学习方法" onChange={e => setTags(e.target.value)} />
+        <Field label="分类主题" htmlFor="card-category" optional hint="留空则由 AI 根据内容自动归类；手动填写后将锁定为自定义分类。">
+          <Input id="card-category" value={category} placeholder="留空自动归类，例如：上下文工程" onChange={e => setCategory(e.target.value)} />
+        </Field>
+        <Field label="标签" htmlFor="card-tags" optional hint="留空将由 AI 自动打知识点标签；也可手动输入并用逗号分隔。">
+          <Input id="card-tags" value={tags} placeholder="留空自动打标，例如：费曼，学习方法" onChange={e => setTags(e.target.value)} />
         </Field>
         <Field label="补充说明" htmlFor="card-note" optional>
           <Input id="card-note" value={note} placeholder="出处、例子或记忆线索" onChange={e => setNote(e.target.value)} />

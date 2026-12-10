@@ -28,6 +28,12 @@ from app.services.learning_event_service import (
 )
 from app.services.projection_outbox_service import process_event_projection
 from app.services.review_scheduler import apply_review
+from app.services.review_auto_tag_service import (
+    backfill_unclassified_anki_cards,
+    classify_anki_card,
+    normalize_category,
+    schedule_anki_auto_tag,
+)
 from app.utils.prompt_safety import wrap_untrusted_context
 from app.utils.sync import begin_idempotent_operation, complete_idempotent_operation, flush_sync_mutation, require_matching_version
 from app.utils.utc import to_db_utc, to_utc_iso, utc_now_db
@@ -39,6 +45,7 @@ router = APIRouter()
 class AnkiCardCreate(BaseModel):
     front: str = Field(..., min_length=1)
     back: str = Field(..., min_length=1)
+    category: Optional[str] = None
     tags: Optional[str] = None
     note: Optional[str] = None
 
@@ -53,6 +60,7 @@ class AnkiCardReview(BaseModel):
 class AnkiCardUpdate(BaseModel):
     front: Optional[str] = Field(None, min_length=1)
     back: Optional[str] = Field(None, min_length=1)
+    category: Optional[str] = None
     tags: Optional[str] = None
     note: Optional[str] = None
 
@@ -78,7 +86,10 @@ def _to_item(card: AnkiCard) -> dict:
         "front": card.front,
         "back": card.back,
         "source": card.source,
+        "category": card.category,
         "tags": card.tags,
+        "tags_source": card.tags_source or "auto",
+        "ai_classified_at": to_utc_iso(card.ai_classified_at) if card.ai_classified_at else None,
         "note": card.note,
         "chapter_id": card.chapter_id,
         "concept_id": card.concept_id,
@@ -145,12 +156,17 @@ async def create_card(
     )
     if operation.replay is not None:
         return operation.replay
+    manual_tags = (body.tags or "").strip() or None
+    manual_category = normalize_category(body.category)
+    has_manual_classification = bool(manual_tags or manual_category)
     card = AnkiCard(
         user_id=current_user.id,
         front=body.front.strip(),
         back=body.back.strip(),
         source="manual",
-        tags=(body.tags or "").strip() or None,
+        category=manual_category,
+        tags=manual_tags,
+        tags_source="manual" if has_manual_classification else "auto",
         note=(body.note or "").strip() or None,
         due_at=utc_now_db(),
         interval_days=1,
@@ -173,6 +189,8 @@ async def create_card(
     )
     item = _to_item(card)
     await complete_idempotent_operation(db, operation, item)
+    if not has_manual_classification:
+        schedule_anki_auto_tag(int(card.id), int(current_user.id))
     return item
 
 
@@ -195,17 +213,61 @@ async def update_card(
     if card is None:
         raise HTTPException(status_code=404, detail="卡片不存在")
     require_matching_version(card.sync_version, if_match)
-    for field, value in body.dict(exclude_unset=True).items():
+    updates = body.dict(exclude_unset=True)
+    classification_changed = False
+    for field, value in updates.items():
         if field in {"front", "back"}:
             if value is None or not value.strip():
                 raise HTTPException(status_code=400, detail="卡片正反面内容不能为空")
             value = value.strip()
+        elif field == "category":
+            value = normalize_category(value)
+            if value != card.category:
+                classification_changed = True
+        elif field == "tags":
+            value = (value or "").strip() or None
+            if value != card.tags:
+                classification_changed = True
         setattr(card, field, value)
+    if classification_changed:
+        card.tags_source = "manual"
     await flush_sync_mutation(db)
     await db.refresh(card)
     item = _to_item(card)
     await complete_idempotent_operation(db, operation, item)
     return item
+
+
+@router.post("/cards/auto-tag-unclassified")
+async def auto_tag_unclassified_cards(
+    limit: int = Query(25, ge=1, le=100),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    result = await backfill_unclassified_anki_cards(db, int(current_user.id), limit=limit)
+    await flush_sync_mutation(db)
+    for card in result["cards"]:
+        await db.refresh(card)
+    return {
+        "processed": result["processed"],
+        "updated": result["updated"],
+        "cards": [_to_item(card) for card in result["cards"]],
+    }
+
+
+@router.post("/cards/{card_id}/auto-tag")
+async def auto_tag_single_card(
+    card_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    card = await db.scalar(select(AnkiCard).where(AnkiCard.id == card_id, AnkiCard.user_id == current_user.id))
+    if card is None:
+        raise HTTPException(status_code=404, detail="卡片不存在")
+    await classify_anki_card(db, int(current_user.id), card, force=True, allow_llm=True)
+    await flush_sync_mutation(db)
+    await db.refresh(card)
+    return _to_item(card)
 
 
 @router.delete("/cards/{card_id}")
@@ -362,12 +424,15 @@ async def ai_generate_cards(
         if not front or not back:
             continue
 
+        manual_gen_tags = (body.tags or "").strip() or None
         card = AnkiCard(
             user_id=current_user.id,
             front=front,
             back=back,
             source="ai",
-            tags=(body.tags or "").strip() or None,
+            category=normalize_category(body.topic),
+            tags=manual_gen_tags,
+            tags_source="manual" if manual_gen_tags else "auto",
             due_at=utc_now_db(),
             interval_days=1,
             ease_factor=250,
@@ -390,6 +455,8 @@ async def ai_generate_cards(
             item_id=int(card.id),
             reason="ai_card_created",
         )
+        if card.tags_source != "manual":
+            schedule_anki_auto_tag(int(card.id), int(current_user.id))
 
     return {
         "created": len(created),
@@ -542,12 +609,15 @@ async def import_cards_csv(
             except ValueError:
                 last_quality = None
 
+        imported_tags = str(row.get("tags", "") or "").strip() or None
         card = AnkiCard(
             user_id=current_user.id,
             front=front,
             back=back,
             source=str(row.get("source", "manual") or "manual")[:20],
-            tags=str(row.get("tags", "") or "").strip() or None,
+            category=normalize_category(row.get("category")),
+            tags=imported_tags,
+            tags_source="manual" if imported_tags else "auto",
             note=str(row.get("note", "") or "").strip() or None,
             due_at=due_at or utc_now_db(),
             interval_days=interval_days,
@@ -572,4 +642,6 @@ async def import_cards_csv(
             item_id=int(card.id),
             reason="card_imported",
         )
+        if card.tags_source != "manual":
+            schedule_anki_auto_tag(int(card.id), int(current_user.id))
     return {"created": created, "skipped": skipped}

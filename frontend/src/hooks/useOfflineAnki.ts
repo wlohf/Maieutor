@@ -17,11 +17,11 @@ export function useOfflineAnki() {
   return {
     cards: snapshot?.cards ?? EMPTY_CARDS, pendingReviews: snapshot?.pendingReviews ?? EMPTY_REVIEWS,
     loading: snapshot === undefined, error: snapshot?.error,
-    async createCard(data: { front: string; back: string; tags?: string; note?: string }) {
+    async createCard(data: { front: string; back: string; category?: string; tags?: string; note?: string }) {
       const saved = await createLocalAnkiCard(data, db)
       return saved
     },
-    async updateCard(id: string, data: { front: string; back: string; tags?: string; note?: string }) {
+    async updateCard(id: string, data: { front: string; back: string; category?: string; tags?: string; note?: string }) {
       if (!await saveLocalOperation('ankiCards', 'update', id, data, db)) throw new Error('卡片不存在')
     },
     async deleteCard(id: string) {

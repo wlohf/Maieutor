@@ -60,7 +60,10 @@ export interface LocalAnkiCard extends SyncMeta {
   front: string
   back: string
   source: string
+  category?: string | null
   tags: string | null
+  tags_source?: string | null
+  ai_classified_at?: string | null
   note: string | null
   chapter_id?: number | null
   concept_id?: number | null
@@ -88,6 +91,10 @@ export interface LocalWrongQuestion extends SyncMeta {
   mastery_status: string
   review_count: number
   knowledge_point: string | null
+  error_type?: string | null
+  tags?: string | null
+  tags_source?: string | null
+  ai_classified_at?: string | null
   source_conversation_id?: number | null
   evidence_message_ids?: number[]
   retracted_at?: string | null

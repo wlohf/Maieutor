@@ -1,6 +1,17 @@
 import { describe, expect, it } from 'vitest'
 import type { WrongQuestionItem } from '../../services/wrongQuestionApi'
-import { cardBack, countByStatus, excerpt, filterItems, isDue, sortItems, statusOf } from './wrongModel'
+import {
+  cardBack,
+  countByStatus,
+  errorTypeCounts,
+  excerpt,
+  filterItems,
+  isDue,
+  isUnclassifiedWrongQuestion,
+  knowledgePointCounts,
+  sortItems,
+  statusOf,
+} from './wrongModel'
 
 function wq(p: Partial<WrongQuestionItem> & { id: number }): WrongQuestionItem {
   return {
@@ -35,11 +46,21 @@ describe('isDue', () => {
 
 describe('filterItems', () => {
   const items = [
-    wq({ id: 1, content: '费曼复盘的关键', knowledge_point: '费曼' }),
-    wq({ id: 2, content: '间隔复习的间隔', mastery_status: 'mastered', answer: '越来越长' }),
+    wq({ id: 1, content: '费曼复盘的关键', knowledge_point: '费曼', error_type: '概念混淆', tags: '费曼,学习法', tags_source: 'auto' }),
+    wq({ id: 2, content: '间隔复习的间隔', mastery_status: 'mastered', answer: '越来越长', error_type: '边界遗漏', tags_source: 'auto' }),
   ]
-  it('filters by status', () => {
+  it('filters by status, error type and topic tag', () => {
     expect(filterItems(items, 'mastered', '').map(i => i.id)).toEqual([2])
+    expect(filterItems(items, 'all', '', '概念混淆').map(i => i.id)).toEqual([1])
+    expect(filterItems(items, 'all', '', null, '学习法').map(i => i.id)).toEqual([1])
+    expect(errorTypeCounts(items)).toEqual([
+      { errorType: '边界遗漏', count: 1 },
+      { errorType: '概念混淆', count: 1 },
+    ])
+    expect(knowledgePointCounts(items).map(x => x.label)).toEqual(['费曼', '学习法'])
+    expect(isUnclassifiedWrongQuestion(items[0])).toBe(false)
+    expect(isUnclassifiedWrongQuestion(items[1])).toBe(true)
+    expect(isUnclassifiedWrongQuestion({ knowledge_point: null, error_type: null, tags_source: 'manual' })).toBe(false)
   })
   it('searches content, answers and knowledge points case-insensitively', () => {
     expect(filterItems(items, 'all', '越来越').map(i => i.id)).toEqual([2])

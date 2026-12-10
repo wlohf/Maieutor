@@ -14,11 +14,14 @@ import {
   Plus,
   RotateCcw,
   Search,
+  Sparkles,
+  Tag,
   Trash2,
   X,
 } from 'lucide-react'
 import {
   Button,
+  Chip,
   Confirm,
   Dialog,
   Empty,
@@ -35,6 +38,8 @@ import {
   toast,
 } from '../../ui'
 import {
+  autoTagUnclassifiedWrongQuestions,
+  autoTagWrongQuestion,
   beginWrongQuestionReview,
   createWrongQuestion,
   deleteWrongQuestion,
@@ -51,18 +56,23 @@ import { qk } from '../../app/queryClient'
 import { dueLabel } from '../../lib/dates'
 import { AnswerReveal, RecallGrades, gradeForKey, recallDifficulty, RECALL_GRADES } from '../review/Recall'
 import {
+  ERROR_TYPES,
   QUESTION_TYPES,
   SORTS,
   STATUS_META,
   STATUS_ORDER,
   cardBack,
   countByStatus,
+  errorTypeCounts,
   excerpt,
   filterItems,
   isDue,
+  isUnclassifiedWrongQuestion,
+  knowledgePointCounts,
   questionTypeLabel,
   sortItems,
   statusOf,
+  wrongTagsOf,
   type MasteryStatus,
   type SortKey,
   type StatusFilter,
@@ -86,10 +96,14 @@ export function WrongQuestionsPage() {
   const qc = useQueryClient()
   const [params, setParams] = useSearchParams()
   const [status, setStatus] = useState<StatusFilter>('all')
+  const [errorTypeFilter, setErrorTypeFilter] = useState<string | null>(null)
+  const [topicFilter, setTopicFilter] = useState<string | null>(null)
   const [query, setQuery] = useState(() => params.get('q') ?? '')
   const [sort, setSort] = useState<SortKey>('due')
   const [openId, setOpenId] = useState<number | null>(null)
   const [creating, setCreating] = useState(false)
+  const [editingTaxo, setEditingTaxo] = useState<WrongQuestionItem | null>(null)
+  const [autoTagging, setAutoTagging] = useState(false)
   const [removing, setRemoving] = useState<WrongQuestionItem | null>(null)
   const searchRef = useRef<HTMLInputElement | null>(null)
 
@@ -110,7 +124,13 @@ export function WrongQuestionsPage() {
 
   const counts = useMemo(() => countByStatus(items), [items])
   const dueItems = useMemo(() => items.filter(it => isDue(it) && statusOf(it) !== 'mastered'), [items])
-  const shown = useMemo(() => sortItems(filterItems(items, status, query), sort), [items, status, query, sort])
+  const errorTypes = useMemo(() => errorTypeCounts(items), [items])
+  const topicTags = useMemo(() => knowledgePointCounts(items).slice(0, 14), [items])
+  const unclassifiedCount = useMemo(() => items.filter(isUnclassifiedWrongQuestion).length, [items])
+  const shown = useMemo(
+    () => sortItems(filterItems(items, status, query, errorTypeFilter, topicFilter), sort),
+    [items, status, query, errorTypeFilter, topicFilter, sort],
+  )
 
   usePageChrome({ title: '错题本' })
 
@@ -134,7 +154,27 @@ export function WrongQuestionsPage() {
   }
 
   const total = items.length
-  const filtered = status !== 'all' || query.trim().length > 0
+  const filtered = status !== 'all' || query.trim().length > 0 || errorTypeFilter !== null || topicFilter !== null
+
+  const handleBackfillAutoTag = async () => {
+    if (autoTagging) return
+    setAutoTagging(true)
+    try {
+      const res = await autoTagUnclassifiedWrongQuestions(30)
+      if (!res) {
+        toast.error('AI 自动归类失败，请稍后重试')
+        return
+      }
+      await refresh()
+      if (res.updated > 0) {
+        toast.success(`已为 ${res.updated} 道错题自动识别知识点与错因`)
+      } else {
+        toast.info('当前所有自动错题均已归类')
+      }
+    } finally {
+      setAutoTagging(false)
+    }
+  }
 
   return (
     <div className={s.page}>
@@ -158,6 +198,11 @@ export function WrongQuestionsPage() {
           </p>
         </div>
         <div className={s.ledgerActions}>
+          {unclassifiedCount > 0 && (
+            <Button variant="ghost" icon={<Sparkles />} loading={autoTagging} onClick={() => void handleBackfillAutoTag()}>
+              AI 自动归类 {unclassifiedCount}
+            </Button>
+          )}
           <Button variant="secondary" icon={<Plus />} onClick={() => setCreating(true)}>
             记一道错题
           </Button>
@@ -208,6 +253,29 @@ export function WrongQuestionsPage() {
         </div>
       )}
 
+      {total > 0 && (errorTypes.length > 0 || topicTags.length > 0) && (
+        <div className={s.taxoBar} role="group" aria-label="按错因类型与知识点筛选">
+          {errorTypes.map(item => (
+            <Chip
+              key={`err:${item.errorType}`}
+              selected={errorTypeFilter === item.errorType}
+              onClick={() => setErrorTypeFilter(v => (v === item.errorType ? null : item.errorType))}
+            >
+              {item.errorType} {item.count}
+            </Chip>
+          ))}
+          {topicTags.map(item => (
+            <Chip
+              key={`kp:${item.label}`}
+              selected={topicFilter === item.label}
+              onClick={() => setTopicFilter(v => (v === item.label ? null : item.label))}
+            >
+              #{item.label} {item.count}
+            </Chip>
+          ))}
+        </div>
+      )}
+
       {list.isLoading ? (
         <div className={s.skel} aria-busy="true" aria-label="正在加载错题">
           {[0, 1, 2].map(i => (
@@ -253,6 +321,8 @@ export function WrongQuestionsPage() {
               onClick={() => {
                 setQuery('')
                 setStatus('all')
+                setErrorTypeFilter(null)
+                setTopicFilter(null)
               }}
             >
               清除筛选
@@ -269,6 +339,7 @@ export function WrongQuestionsPage() {
               open={openId === it.id}
               onToggle={() => setOpenId(v => (v === it.id ? null : it.id))}
               onUpdated={patchCache}
+              onEditClassification={() => setEditingTaxo(it)}
               onRemove={() => setRemoving(it)}
               onAfterGrade={() => void refresh()}
             />
@@ -288,9 +359,20 @@ export function WrongQuestionsPage() {
         onCreated={async created => {
           qc.setQueryData<WrongQuestionItem[]>(qk.wrongQuestions, prev => [created, ...(prev ?? [])])
           setStatus('all')
+          setErrorTypeFilter(null)
+          setTopicFilter(null)
           setQuery('')
           setOpenId(created.id)
           await refresh()
+        }}
+      />
+
+      <EditClassificationDialog
+        item={editingTaxo}
+        onOpenChange={v => !v && setEditingTaxo(null)}
+        onSaved={updated => {
+          patchCache(updated)
+          setEditingTaxo(null)
         }}
       />
 
@@ -372,6 +454,7 @@ function WrongItem({
   open,
   onToggle,
   onUpdated,
+  onEditClassification,
   onRemove,
   onAfterGrade,
 }: {
@@ -380,6 +463,7 @@ function WrongItem({
   open: boolean
   onToggle: () => void
   onUpdated: (next: WrongQuestionItem) => void
+  onEditClassification: () => void
   onRemove: () => void
   onAfterGrade: () => void
 }) {
@@ -433,6 +517,26 @@ function WrongItem({
         ]
       : []),
     {
+      key: 'edit-taxo',
+      label: '编辑分类与标签',
+      icon: <Tag />,
+      onSelect: onEditClassification,
+    },
+    {
+      key: 'retag-ai',
+      label: 'AI 重新归类',
+      icon: <Sparkles />,
+      onSelect: async () => {
+        const updated = await autoTagWrongQuestion(item.id)
+        if (updated) {
+          onUpdated(updated)
+          toast.success('已重新完成 AI 知识点与错因归类')
+        } else {
+          toast.error('AI 归类失败，请稍后重试')
+        }
+      },
+    },
+    {
       key: 'retract',
       label: '标为误判并移出',
       icon: <X />,
@@ -468,7 +572,22 @@ function WrongItem({
                 {meta.label}
               </span>
               <span>{questionTypeLabel(item.question_type)}</span>
+              {item.error_type && (
+                <span
+                  className={s.errorPill}
+                  data-auto={item.tags_source !== 'manual' ? 'true' : undefined}
+                  title={item.tags_source === 'manual' ? '手动分类' : 'AI 自动识别错因'}
+                >
+                  {item.tags_source !== 'manual' && <Sparkles aria-hidden />}
+                  {item.error_type}
+                </span>
+              )}
               {item.knowledge_point && <span className={s.kp}>#{item.knowledge_point}</span>}
+              {wrongTagsOf(item).slice(0, 2).map(tag => (
+                <span key={tag} className={s.tagMuted}>
+                  #{tag}
+                </span>
+              ))}
               {item.chapter_title && !['未分类', 'Uncategorized'].includes(item.chapter_title) && item.chapter_title !== item.knowledge_point && (
                 <span>{item.chapter_title}</span>
               )}
@@ -799,8 +918,87 @@ function CreateDialog({
             onChange={e => setExplanation(e.target.value)}
           />
         </Field>
-        <Field label="知识点" htmlFor="wq-kp" optional hint="填了之后会关联到掌握度里的同名概念。">
-          <Input id="wq-kp" value={kp} placeholder="例如：费曼复盘" onChange={e => setKp(e.target.value)} />
+        <Field label="知识点" htmlFor="wq-kp" optional hint="留空将由 AI 在后台自动识别知识点与错因类型；填写后会锁定为手动分类。">
+          <Input id="wq-kp" value={kp} placeholder="留空自动归类，例如：费曼复盘" onChange={e => setKp(e.target.value)} />
+        </Field>
+      </div>
+    </Dialog>
+  )
+}
+
+function EditClassificationDialog({
+  item,
+  onOpenChange,
+  onSaved,
+}: {
+  item: WrongQuestionItem | null
+  onOpenChange: (open: boolean) => void
+  onSaved: (next: WrongQuestionItem) => void
+}) {
+  const [kp, setKp] = useState('')
+  const [errorType, setErrorType] = useState('')
+  const [tags, setTags] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  useEffect(() => {
+    if (!item) return
+    setKp(item.knowledge_point ?? '')
+    setErrorType(item.error_type ?? '')
+    setTags(item.tags ?? '')
+  }, [item])
+
+  const submit = async () => {
+    if (!item || busy) return
+    setBusy(true)
+    try {
+      const updated = await updateWrongQuestion(item.id, {
+        knowledge_point: kp.trim(),
+        error_type: errorType.trim(),
+        tags: tags.trim(),
+      })
+      if (!updated) throw new Error('保存分类失败')
+      toast.success('分类已更新并锁定为手动设置')
+      onSaved(updated)
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : '保存失败')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Dialog
+      open={Boolean(item)}
+      onOpenChange={onOpenChange}
+      title="编辑错题分类与标签"
+      description="手动修改后会锁定当前分类，后台 AI 不会覆盖你的设置。"
+      width={32}
+      footer={
+        <>
+          <Button variant="ghost" onClick={() => onOpenChange(false)}>
+            取消
+          </Button>
+          <Button variant="primary" loading={busy} onClick={() => void submit()}>
+            保存分类
+          </Button>
+        </>
+      }
+    >
+      <div className={s.form}>
+        <Field label="核心知识点" htmlFor="edit-wq-kp" optional>
+          <Input id="edit-wq-kp" value={kp} placeholder="例如：KV Cache 复用" onChange={e => setKp(e.target.value)} />
+        </Field>
+        <Field label="错因类型" htmlFor="edit-wq-err" optional>
+          <Select
+            id="edit-wq-err"
+            ariaLabel="错因类型"
+            value={errorType}
+            onValueChange={setErrorType}
+            options={[{ value: '', label: '未指定' }, ...ERROR_TYPES.map(t => ({ value: t, label: t }))]}
+          />
+        </Field>
+        <Field label="标签" htmlFor="edit-wq-tags" optional hint="多个标签用逗号分隔">
+          <Input id="edit-wq-tags" value={tags} placeholder="例如：上下文工程,前缀缓存" onChange={e => setTags(e.target.value)} />
         </Field>
       </div>
     </Dialog>

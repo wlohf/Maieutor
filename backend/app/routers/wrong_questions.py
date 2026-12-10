@@ -23,6 +23,13 @@ from app.i18n import t, user_locale
 from app.services.concept_service import link_concept, record_concept_source_evidence, upsert_concept
 from app.services.learner_model_service import record_evidence, record_review_result_evidence
 from app.services.review_scheduler import apply_review
+from app.services.review_auto_tag_service import (
+    backfill_unclassified_wrong_questions,
+    classify_wrong_question,
+    join_tags,
+    normalize_error_type,
+    schedule_wrong_question_auto_tag,
+)
 from app.services.learning_event_service import record_review_completed_event, record_review_scheduled_event
 from app.services.review_schedule_identity import ensure_review_schedule
 from app.models.learning_event import EventType
@@ -41,6 +48,8 @@ class WrongQuestionCreate(BaseModel):
     difficulty: Optional[int] = 2
     user_answer: Optional[str] = None
     knowledge_point: Optional[str] = None
+    error_type: Optional[str] = None
+    tags: Optional[str] = None
 
 
 class WrongQuestionUpdate(BaseModel):
@@ -48,6 +57,9 @@ class WrongQuestionUpdate(BaseModel):
     next_review_at: Optional[datetime] = None
     increment_review_count: bool = False
     recall_difficulty: Optional[str] = None  # easy / hard / forgot
+    knowledge_point: Optional[str] = None
+    error_type: Optional[str] = None
+    tags: Optional[str] = None
 
 
 class WrongQuestionReview(BaseModel):
@@ -111,6 +123,10 @@ def _to_item(wq: WrongQuestion, locale: str = 'zh-CN') -> dict:
         "mastery_status": wq.mastery_status,
         "review_count": wq.review_count,
         "knowledge_point": wq.knowledge_point,
+        "error_type": wq.error_type,
+        "tags": wq.tags,
+        "tags_source": wq.tags_source or "auto",
+        "ai_classified_at": to_utc_iso(wq.ai_classified_at) if wq.ai_classified_at else None,
         "concept_id": wq.concept_id,
         "recall_difficulty": wq.recall_difficulty,
         "mastery_score": wq.mastery_score,
@@ -241,6 +257,10 @@ async def create_wrong_question(
 
     now = utc_now_db()
     first_review_at = now + timedelta(days=1)
+    manual_kp = (body.knowledge_point or "").strip()[:100] or None
+    manual_error_type = normalize_error_type(body.error_type)
+    manual_tags = join_tags([body.tags]) if body.tags else None
+    has_manual_classification = bool(manual_kp or manual_error_type or manual_tags)
     wrong = WrongQuestion(
         user_id=current_user.id,
         question_id=question.id,
@@ -250,7 +270,10 @@ async def create_wrong_question(
         mastery_status="not_mastered",
         next_review_at=first_review_at,
         review_count=0,
-        knowledge_point=body.knowledge_point,
+        knowledge_point=manual_kp,
+        error_type=manual_error_type,
+        tags=manual_tags,
+        tags_source="manual" if has_manual_classification else "auto",
         recall_difficulty="forgot",
         mastery_score=0.0,
     )
@@ -315,6 +338,8 @@ async def create_wrong_question(
         raise HTTPException(status_code=500, detail="错题保存失败")
     item = _to_item(saved, await user_locale(db,int(current_user.id)))
     await complete_idempotent_operation(db, operation, item)
+    if not has_manual_classification:
+        schedule_wrong_question_auto_tag(int(wrong.id), int(current_user.id))
     return item
 
 
@@ -355,6 +380,36 @@ async def update_wrong_question(
     if body.recall_difficulty and body.recall_difficulty in ("easy", "hard", "forgot"):
         item.recall_difficulty = body.recall_difficulty
 
+    updates = body.dict(exclude_unset=True)
+    classification_changed = False
+    if "knowledge_point" in updates:
+        next_kp = (body.knowledge_point or "").strip()[:100] or None
+        if next_kp != item.knowledge_point:
+            item.knowledge_point = next_kp
+            classification_changed = True
+            if next_kp:
+                concept = await upsert_concept(
+                    db, int(current_user.id), next_kp,
+                    source="wrong_question", review_status="confirmed",
+                )
+                if concept is not None:
+                    item.concept_id = int(concept.id)
+                    await link_concept(
+                        db, int(current_user.id), int(concept.id), "wrong_question", int(item.id), link_type="tests",
+                    )
+    if "error_type" in updates:
+        next_err = normalize_error_type(body.error_type)
+        if next_err != item.error_type:
+            item.error_type = next_err
+            classification_changed = True
+    if "tags" in updates:
+        next_tags = join_tags([body.tags]) if body.tags else None
+        if next_tags != item.tags:
+            item.tags = next_tags
+            classification_changed = True
+    if classification_changed:
+        item.tags_source = "manual"
+
     await flush_sync_mutation(db)
     saved = await _get_wrong_question_for_response(db, item.id, current_user.id)
     if not saved:
@@ -362,6 +417,44 @@ async def update_wrong_question(
     response = _to_item(saved, await user_locale(db,int(current_user.id)))
     await complete_idempotent_operation(db, operation, response)
     return response
+
+
+@router.post("/auto-tag-unclassified")
+async def auto_tag_unclassified_wrong_questions(
+    limit: int = Query(25, ge=1, le=100),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    result = await backfill_unclassified_wrong_questions(db, int(current_user.id), limit=limit)
+    await flush_sync_mutation(db)
+    locale = await user_locale(db, int(current_user.id))
+    refreshed = []
+    for row in result["items"]:
+        saved = await _get_wrong_question_for_response(db, int(row.id), int(current_user.id))
+        if saved is not None:
+            refreshed.append(_to_item(saved, locale))
+    return {
+        "processed": result["processed"],
+        "updated": result["updated"],
+        "items": refreshed,
+    }
+
+
+@router.post("/{wrong_question_id}/auto-tag")
+async def auto_tag_single_wrong_question(
+    wrong_question_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    item = await _get_wrong_question_for_response(db, wrong_question_id, int(current_user.id))
+    if item is None:
+        raise HTTPException(status_code=404, detail="错题不存在")
+    await classify_wrong_question(db, int(current_user.id), item, force=True, allow_llm=True)
+    await flush_sync_mutation(db)
+    saved = await _get_wrong_question_for_response(db, int(item.id), int(current_user.id))
+    if not saved:
+        raise HTTPException(status_code=500, detail="错题保存失败")
+    return _to_item(saved, await user_locale(db, int(current_user.id)))
 
 
 @router.post("/{wrong_question_id}/review")
