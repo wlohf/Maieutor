@@ -869,6 +869,34 @@ export async function respondToCoachInsight(
   }
 }
 
+export async function deleteCoachInsight(insightId: string): Promise<boolean> {
+  try {
+    await apiFetch(`/api/coach/insights/${encodeURIComponent(insightId)}`, {
+      method: 'DELETE',
+    })
+    return true
+  } catch {
+    return false
+  }
+}
+
+export async function batchDeleteCoachInsights(
+  ids: string[],
+): Promise<{ ok: boolean; deleted_ids: string[]; deleted_count: number } | null> {
+  if (ids.length === 0) return { ok: true, deleted_ids: [], deleted_count: 0 }
+  try {
+    return await apiFetch<{ ok: boolean; deleted_ids: string[]; deleted_count: number }>(
+      '/api/coach/insights/batch-delete',
+      {
+        method: 'POST',
+        body: JSON.stringify({ ids }),
+      },
+    )
+  } catch {
+    return null
+  }
+}
+
 export function detectCoachChatEvent(text: string): CoachEventType | null {
   const normalized = text.trim().toLowerCase()
   if (!normalized) return null

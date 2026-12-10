@@ -24,6 +24,8 @@ const coachApi = vi.hoisted(() => ({
   listCoachInsights: vi.fn(),
   refreshCoachInsights: vi.fn(),
   respondToCoachInsight: vi.fn(),
+  deleteCoachInsight: vi.fn(),
+  batchDeleteCoachInsights: vi.fn(),
 }))
 
 vi.mock('../../services/memoryApi', async importOriginal => ({
@@ -264,6 +266,7 @@ describe('CoachInsightsPanel', () => {
     await settle()
 
     expect(host.textContent).toContain('教练旁观者洞察')
+    expect(host.textContent).not.toContain('跨对话、错题、复测与番茄钟静默观察学习盲区')
     expect(host.textContent).toContain('TCP 拥塞控制')
     expect(host.textContent).toContain('负反馈稳态调节')
     expect(host.textContent).toContain('底层共通机制')
@@ -282,5 +285,79 @@ describe('CoachInsightsPanel', () => {
       reply_text: 'RTT 越大越容易过冲',
     })
     expect(currentRoute).toBe('/conversations/108?ask=RTT+%E8%B6%8A%E5%A4%A7%E8%B6%8A%E5%AE%B9%E6%98%93%E8%BF%87%E5%86%B2')
+  })
+
+  it('shows clear background checkup empty state and supports batch deleting insights', async () => {
+    coachApi.listCoachInsights.mockResolvedValue({
+      items: [],
+      last_awakened_at: '2026-12-10T22:22:58Z',
+      silent_reflection_enabled: true,
+    })
+
+    await act(async () => {
+      root.render(
+        <MemoryRouter initialEntries={['/memory?tab=insights']}>
+          <QueryClientProvider client={client}>
+            <TooltipProvider>
+              <CoachInsightsPanel />
+            </TooltipProvider>
+          </QueryClientProvider>
+        </MemoryRouter>,
+      )
+    })
+    await settle()
+
+    expect(host.textContent).not.toContain('跨对话、错题、复测与番茄钟静默观察学习盲区')
+    expect(host.textContent).toContain('最近一次后台体检')
+    expect(host.textContent).toContain('暂未发现明显盲区')
+
+    const insight: CoachMetacognitiveInsight = {
+      id: 'ci_del_1',
+      pattern_type: 'ai_observer',
+      pattern_label: '策略校准',
+      severity: 'gentle',
+      title: '可删除的洞察',
+      observation: '观察正文',
+      reflection_question: '追问？',
+      quick_replies: [],
+      evidence_refs: [],
+      transfer_bridge: null,
+      delivery_mode: 'silent_board',
+      status: 'pending',
+      conversation_id: null,
+      created_at: '2026-12-10T22:22:58Z',
+      expires_at: null,
+    }
+    coachApi.listCoachInsights.mockResolvedValue({
+      items: [insight],
+      last_awakened_at: '2026-12-10T22:22:58Z',
+      silent_reflection_enabled: true,
+    })
+    coachApi.batchDeleteCoachInsights.mockResolvedValue({
+      ok: true,
+      deleted_ids: ['ci_del_1'],
+      deleted_count: 1,
+    })
+
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ['coach', 'insights'] })
+    })
+    await settle()
+
+    await act(async () => { findBtn('批量管理').click() })
+    await settle()
+    const selectAllBox = host.querySelector<HTMLButtonElement>('[role="checkbox"]')
+    expect(selectAllBox).toBeTruthy()
+    await act(async () => { selectAllBox!.click() })
+    await settle()
+    await act(async () => { findBtn('批量删除 (1)').click() })
+    await settle()
+    const confirmBtn = Array.from(document.body.querySelectorAll('button')).find(
+      b => b.textContent?.trim() === '批量删除',
+    )
+    expect(confirmBtn).toBeTruthy()
+    await act(async () => { confirmBtn!.click() })
+    await settle()
+    expect(coachApi.batchDeleteCoachInsights).toHaveBeenCalledWith(['ci_del_1'])
   })
 })

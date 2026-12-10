@@ -1,5 +1,11 @@
 .list { display: grid; gap: 14px; }
+.toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.toolbarLeft, .toolbarRight { display: flex; align-items: center; gap: 10px; }
+.toolbarRight { margin-left: auto; }
+.count { font-size: .82rem; color: var(--mx-text-3); }
+.srOnly { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
 .entry { border: 1px solid var(--mx-border, rgba(127,127,127,.2)); border-radius: 12px; padding: 15px 18px; background: var(--mx-surface, transparent); }
+.entry[data-selected='true'] { border-color: var(--mx-ink); background: var(--mx-hover); }
 .head { display: flex; align-items: center; gap: 10px; }
 .head time { font-size: .89rem; font-weight: 650; }
 .mode { font-size: .73rem; border-radius: 12px; color: var(--mx-text-2); padding: 2px 7px; background: rgba(127,127,127,.12); }

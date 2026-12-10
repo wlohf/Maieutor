@@ -5,7 +5,13 @@ import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { JournalList } from './JournalList'
 
-const api = vi.hoisted(() => ({ listCoachJournals: vi.fn(), deleteCoachJournal: vi.fn(), undoSleepMemory: vi.fn(), restoreSleepMemory: vi.fn() }))
+const api = vi.hoisted(() => ({
+  listCoachJournals: vi.fn(),
+  deleteCoachJournal: vi.fn(),
+  batchDeleteCoachJournals: vi.fn(),
+  undoSleepMemory: vi.fn(),
+  restoreSleepMemory: vi.fn(),
+}))
 vi.mock('../../services/coachJournalApi', () => api)
 vi.mock('../../stores/authStore', () => ({ useAuthStore: (select: (v: {user: {id: number}}) => unknown) => select({user: {id: 777}}) }))
 
@@ -48,4 +54,19 @@ it('paginates 30 items', async () => {
   await act(async () => { button.click(); await new Promise(resolve => setTimeout(resolve, 60)) })
   expect(api.listCoachJournals).toHaveBeenCalledWith(30)
   await vi.waitFor(() => expect(element.textContent).toContain('学习手记31'), { timeout: 1000 })
+})
+
+it('supports batch selecting and deleting journals', async () => {
+  api.listCoachJournals.mockResolvedValue({ items: [entry(1), entry(2)], total: 2 })
+  api.batchDeleteCoachJournals.mockResolvedValue({ ok: true, deleted_ids: [1, 2], deleted_count: 2 })
+  await render()
+  const manageBtn = Array.from(element.querySelectorAll('button')).find(b => b.textContent?.includes('批量管理'))!
+  await act(async () => { manageBtn.click() })
+  const selectAll = element.querySelector<HTMLButtonElement>('[role="checkbox"]')!
+  await act(async () => { selectAll.click() })
+  const batchBtn = Array.from(element.querySelectorAll('button')).find(b => b.textContent?.includes('批量删除 (2)'))!
+  await act(async () => { batchBtn.click() })
+  const confirmBtn = Array.from(document.body.querySelectorAll('button')).find(b => b.textContent?.trim() === '批量删除')!
+  await act(async () => { confirmBtn.click(); await new Promise(resolve => setTimeout(resolve, 20)) })
+  expect(api.batchDeleteCoachJournals).toHaveBeenCalledWith([1, 2])
 })

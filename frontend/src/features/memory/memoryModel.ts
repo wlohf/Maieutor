@@ -45,6 +45,14 @@ export function isUserFacing(m: Pick<MemoryItem, 'category' | 'memory_type' | 'm
   return !m.memory_key.startsWith('agent_learning_profile')
 }
 
+export function isUserFacingConflict(c: Pick<MemoryConflict, 'fact_key' | 'candidate'>): boolean {
+  return isUserFacing({
+    category: c.candidate?.predicate ?? 'pattern',
+    memory_type: 'semantic',
+    memory_key: c.fact_key,
+  })
+}
+
 /** The Agent retains structured feedback for routing, but the learner sees a readable record. */
 export function readableMemoryValue(m: Pick<MemoryItem, 'memory_key' | 'memory_value' | 'category'>): string {
   const original = m.memory_value
@@ -180,10 +188,24 @@ const EVENT_LABELS: Record<string, string> = {
   'pomodoro.started': '开始专注',
   'pomodoro.completed': '完成专注',
   'pomodoro.interrupted': '中断专注',
+  pomodoro_complete: '完成专注',
   'coach.nudge.created': '教练提醒',
+  'coach.nudge.shown': '展示教练提醒',
+  'coach.nudge.expired': '教练提醒过期',
+  'coach.nudge.snoozed': '延后教练提醒',
+  'ai.question.asked': '向教练提问',
+  'review.scheduled': '安排复习',
+  'review.completed': '完成复习',
   'agent.action_feedback': '教练建议反馈',
+  'agent.feedback': '教练建议反馈',
   'goal.created': '创建目标',
+  'goal.updated': '更新目标',
   'note.created': '创建笔记',
+  'note.updated': '更新笔记',
+  note_created: '创建笔记',
+  'practice.answered': '练习作答',
+  'question.wrong': '记录错题',
+  material_uploaded: '上传资料',
 }
 const LEARNING_CATEGORIES: Record<string, string> = {
   interaction: '互动', study: '学习', practice: '练习',

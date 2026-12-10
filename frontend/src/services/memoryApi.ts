@@ -180,6 +180,23 @@ export async function deleteMemory(id: number): Promise<boolean> {
   }
 }
 
+export async function batchDeleteMemories(
+  ids: number[],
+): Promise<{ ok: boolean; deleted_ids: number[]; deleted_count: number } | null> {
+  if (ids.length === 0) return { ok: true, deleted_ids: [], deleted_count: 0 }
+  try {
+    return await apiFetch<{ ok: boolean; deleted_ids: number[]; deleted_count: number }>(
+      '/api/memory/memories/batch-delete',
+      {
+        method: 'POST',
+        body: JSON.stringify({ ids }),
+      },
+    )
+  } catch {
+    return null
+  }
+}
+
 export type MemoryCompactionType = 'dedupe' | 'enrich' | 'evolve'
 
 export interface CompactionSourceMemory {
