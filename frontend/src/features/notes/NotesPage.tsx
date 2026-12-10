@@ -1,13 +1,10 @@
 import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { Eye, FilePlus2, FolderSync, Import, Pencil, Save, Search, Trash2, Undo2, X } from 'lucide-react'
-import { Button, Chip, Confirm, Empty, IconButton, Input, Menu, Segmented, Skeleton, toast } from '../../ui'
-import { Prose } from '../../ui/Prose'
+import { FilePlus2, FolderSync, Import, Save, Search, Trash2, Undo2, X } from 'lucide-react'
+import { Button, Chip, Confirm, Empty, IconButton, Input, Menu, Skeleton, toast } from '../../ui'
 import { useReadingPrefs } from '../../ui/useReadingPrefs'
 import { ReadingPrefsPopover } from '../../ui/ReadingPrefsPopover'
 import { CompactOutlinePopover, DocumentOutlineRail, useOutlineScrollSpy } from '../../ui/DocumentOutline'
-import { MarkdownVisualPreviewTray } from '../../ui/MarkdownVisualPreviewTray'
-import { hasVisualMarkdownBlocks, replaceMindmapBlockInMarkdown } from '../../lib/markdownVisuals'
 import { formatCount, headingId, outlineOf, readingMinutes, textLength } from '../materials/materialModel'
 import { uploadImage } from '../../services/imageApi'
 import type { MarkdownLiveEditorHandle, MarkdownLiveEditorImageResult } from '../../ui/MarkdownLiveEditor'
@@ -34,7 +31,6 @@ function when(iso: string | null | undefined) {
 export function NotesPage() {
   const ed = useNotesEditor()
   const [params, setParams] = useSearchParams()
-  const [mode, setMode] = useState<'write' | 'read'>('write')
   const [tagDraft, setTagDraft] = useState('')
   const [deleting, setDeleting] = useState(false)
   const [importOpen, setImportOpen] = useState(false)
@@ -54,7 +50,7 @@ export function NotesPage() {
   const [listOpen, setListOpen] = useState(false)
   const editorRef = useRef<MarkdownLiveEditorHandle | null>(null)
   const scrollRef = useRef<HTMLDivElement | null>(null)
-  const previewRef = useRef<HTMLDivElement | null>(null)
+  const editorHostRef = useRef<HTMLDivElement | null>(null)
   const titleAreaRef = useRef<HTMLTextAreaElement | null>(null)
   const progressBarRef = useRef<HTMLDivElement | null>(null)
   const lastNoteIdRef = useRef<string | null>(null)
@@ -62,41 +58,42 @@ export function NotesPage() {
   const [barTitleVisible, setBarTitleVisible] = useState(false)
   const { prefs: readingPrefs, update: updateReadingPrefs, styleVars: readingStyleVars } = useReadingPrefs()
 
-  // Automatically open notes containing Mermaid / Mindmap blocks in Read mode
-  // so interactive diagrams render immediately instead of raw ToastUI code text.
   const activeNoteId = ed.active?._localId ?? null
   useEffect(() => {
     if (!activeNoteId || activeNoteId === lastNoteIdRef.current) return
     lastNoteIdRef.current = activeNoteId
-    const noteBody = ed.active?.content ?? ''
-    setMode(hasVisualMarkdownBlocks(noteBody) ? 'read' : 'write')
     scrollRef.current?.scrollTo?.({ top: 0 })
-  }, [activeNoteId, ed.active?.content])
+  }, [activeNoteId])
 
-  const outline = useMemo(() => (mode === 'read' ? outlineOf(ed.content) : []), [ed.content, mode])
-  const hasOutlineRail = mode === 'read' && outline.length >= 2
+  const outline = useMemo(() => outlineOf(ed.content), [ed.content])
+  const hasOutlineRail = outline.length >= 2
   const { active: activeOutlineIdx, setActive: setActiveOutlineIdx, progressPct } = useOutlineScrollSpy({
     items: hasOutlineRail ? outline : [],
     scrollRoot: scrollRef,
     offsetPx: 96,
   })
 
-  // Assign stable IDs to rendered headings in read mode for outline jumps
+  // Assign stable IDs to rendered headings inside the live editor for smooth outline jumps
   useEffect(() => {
-    if (mode !== 'read' || outline.length < 2 || !previewRef.current) return
-    const hs = previewRef.current.querySelectorAll<HTMLElement>('h1, h2, h3, h4')
-    hs.forEach((h, i) => {
-      h.id = headingId(h.textContent ?? '', i)
+    if (outline.length < 2) return
+    const frame = window.requestAnimationFrame(() => {
+      const host = editorHostRef.current
+      if (!host) return
+      const hs = host.querySelectorAll<HTMLElement>('.toastui-editor-contents h1, .toastui-editor-contents h2, .toastui-editor-contents h3, .toastui-editor-contents h4')
+      hs.forEach((h, i) => {
+        h.id = headingId(h.textContent ?? '', i)
+      })
     })
-  }, [ed.content, mode, outline.length])
+    return () => window.cancelAnimationFrame(frame)
+  }, [ed.content, outline.length, activeNoteId])
 
-  // Auto-grow multi-line title textarea in write mode
+  // Auto-grow multi-line title textarea
   useLayoutEffect(() => {
     const el = titleAreaRef.current
-    if (!el || mode !== 'write') return
+    if (!el) return
     el.style.height = 'auto'
     el.style.height = `${el.scrollHeight}px`
-  }, [ed.title, mode, activeNoteId])
+  }, [ed.title, activeNoteId])
 
   // Sticky vibrancy bar + reading progress hairline
   useEffect(() => {
@@ -128,13 +125,13 @@ export function NotesPage() {
       root.removeEventListener('scroll', onScroll)
       if (raf) window.cancelAnimationFrame(raf)
     }
-  }, [activeNoteId, mode])
+  }, [activeNoteId])
 
   const jumpToOutline = useCallback((entry: { headingIndex: number | null; offset: number }) => {
     const root = scrollRef.current
     if (!root) return
     if (entry.headingIndex !== null) {
-      const hs = root.querySelectorAll<HTMLElement>('h1[id], h2[id], h3[id], h4[id]')
+      const hs = root.querySelectorAll<HTMLElement>('.toastui-editor-contents h1, .toastui-editor-contents h2, .toastui-editor-contents h3, .toastui-editor-contents h4')
       const target = hs[entry.headingIndex]
       if (target) {
         target.scrollIntoView?.({ block: 'start', behavior: 'smooth' })
@@ -146,15 +143,6 @@ export function NotesPage() {
       root.scrollTo?.({ top, behavior: 'smooth' })
     }
   }, [ed.content.length])
-
-  const handleSaveMindmapToNote = useCallback(async (nextSource: string, prevSource?: string) => {
-    const updated = replaceMindmapBlockInMarkdown(ed.content, nextSource, prevSource)
-    if (updated === null) {
-      throw new Error('未在笔记中找到对应的思维导图代码块')
-    }
-    ed.setContent(updated)
-    toast.success('已同步到笔记正文，点击右上角保存即可持久化')
-  }, [ed])
 
   const dirty = ed.status === 'dirty' || ed.status === 'saved' || ed.status === 'restored'
 
@@ -351,21 +339,9 @@ export function NotesPage() {
                   }}
                 />
               )}
-              {mode === 'read' && (
-                <ReadingPrefsPopover
-                  prefs={readingPrefs}
-                  onChange={updateReadingPrefs}
-                />
-              )}
-              <Segmented
-                size="sm"
-                ariaLabel="编辑或阅读"
-                value={mode}
-                onChange={setMode}
-                options={[
-                  { value: 'write', label: '编辑', icon: <Pencil /> },
-                  { value: 'read', label: '阅读', icon: <Eye /> },
-                ]}
+              <ReadingPrefsPopover
+                prefs={readingPrefs}
+                onChange={updateReadingPrefs}
               />
               {dirty && (
                 <IconButton label="放弃未保存的修改" size="sm" onClick={ed.discardDraft}>
@@ -378,11 +354,9 @@ export function NotesPage() {
               <Button size="sm" variant="primary" icon={<Save />} loading={ed.saving} disabled={!dirty} onClick={() => void save()}>
                 保存
               </Button>
-              {mode === 'read' && (
-                <div className={s.progressTrack} aria-hidden>
-                  <div ref={progressBarRef} className={s.progressFill} />
-                </div>
-              )}
+              <div className={s.progressTrack} aria-hidden>
+                <div ref={progressBarRef} className={s.progressFill} />
+              </div>
             </div>
 
             <div
@@ -400,90 +374,60 @@ export function NotesPage() {
                       </span>
                     )}
                   </div>
-                  {mode === 'write' ? (
-                    <textarea
-                      ref={titleAreaRef}
-                      rows={1}
-                      className={s.titleInput}
-                      value={ed.title}
-                      onChange={e => ed.setTitle(e.target.value)}
-                      onKeyDown={e => {
-                        if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
-                          e.preventDefault()
-                          editorRef.current?.focus()
-                        }
-                      }}
-                      placeholder="标题"
-                      aria-label="笔记标题"
-                    />
-                  ) : (
-                    <h1 className={s.titleDisplay}>{ed.title || '未命名笔记'}</h1>
-                  )}
+                  <textarea
+                    ref={titleAreaRef}
+                    rows={1}
+                    className={s.titleInput}
+                    value={ed.title}
+                    onChange={e => ed.setTitle(e.target.value)}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                        e.preventDefault()
+                        editorRef.current?.focus()
+                      }
+                    }}
+                    placeholder="标题"
+                    aria-label="笔记标题"
+                  />
                   <div className={s.tagsRow}>
                     {ed.tags.map(t => (
                       <span key={t} className={s.tag}>
                         #{t}
-                        {mode === 'write' && (
-                          <button type="button" aria-label={`移除标签 ${t}`} onClick={() => ed.setTags(ed.tags.filter(x => x !== t))}>
-                            <X />
-                          </button>
-                        )}
+                        <button type="button" aria-label={`移除标签 ${t}`} onClick={() => ed.setTags(ed.tags.filter(x => x !== t))}>
+                          <X />
+                        </button>
                       </span>
                     ))}
-                    {mode === 'write' && (
-                      <input
-                        className={s.tagInput}
-                        value={tagDraft}
-                        onChange={e => setTagDraft(e.target.value)}
-                        onKeyDown={e => {
-                          if ((e.key === 'Enter' || e.key === ',' || e.key === '，') && !e.nativeEvent.isComposing) {
-                            e.preventDefault()
-                            addTag()
-                          }
-                          if (e.key === 'Backspace' && !tagDraft && ed.tags.length) ed.setTags(ed.tags.slice(0, -1))
-                        }}
-                        onBlur={addTag}
-                        placeholder={ed.tags.length ? '+ 标签' : '添加标签，回车确认'}
-                        aria-label="添加标签"
-                      />
-                    )}
+                    <input
+                      className={s.tagInput}
+                      value={tagDraft}
+                      onChange={e => setTagDraft(e.target.value)}
+                      onKeyDown={e => {
+                        if ((e.key === 'Enter' || e.key === ',' || e.key === '，') && !e.nativeEvent.isComposing) {
+                          e.preventDefault()
+                          addTag()
+                        }
+                        if (e.key === 'Backspace' && !tagDraft && ed.tags.length) ed.setTags(ed.tags.slice(0, -1))
+                      }}
+                      onBlur={addTag}
+                      placeholder={ed.tags.length ? '+ 标签' : '添加标签，回车确认'}
+                      aria-label="添加标签"
+                    />
                   </div>
                 </header>
-                {mode === 'write' ? (
-                  <>
-                    <MarkdownVisualPreviewTray
-                      markdown={ed.content}
-                      onUpdateMarkdown={ed.setContent}
+                <div ref={editorHostRef} className={`${s.md} mx-md`}>
+                  <Suspense fallback={<Skeleton height={320} radius={10} />}>
+                    <MarkdownLiveEditor
+                      key={ed.active._localId}
+                      ref={editorRef}
+                      value={ed.content}
+                      onChange={ed.setContent}
+                      onUploadImage={uploadForEditor}
+                      height="auto"
+                      placeholder="从一个问题开始写：我今天真正理解了什么？"
                     />
-                    <div className={`${s.md} mx-md`}>
-                      <Suspense fallback={<Skeleton height={320} radius={10} />}>
-                        <MarkdownLiveEditor
-                          key={ed.active._localId}
-                          ref={editorRef}
-                          value={ed.content}
-                          onChange={ed.setContent}
-                          onUploadImage={uploadForEditor}
-                          height="auto"
-                          placeholder="从一个问题开始写：我今天真正理解了什么？"
-                        />
-                      </Suspense>
-                    </div>
-                  </>
-                ) : (
-                  <div ref={previewRef} className={s.preview}>
-                    {ed.content.trim() ? (
-                      <Prose
-                        variant="document"
-                        saveMindmapLabel="同步回笔记"
-                        onSaveMindmap={handleSaveMindmapToNote}
-                      >
-                        {ed.content}
-                      </Prose>
-                    ) : (
-                      <p style={{ color: 'var(--mx-text-3)' }}>这篇笔记还是空的。</p>
-                    )}
-                  </div>
-                )}
+                  </Suspense>
+                </div>
               </article>
 
               {hasOutlineRail && (

@@ -45,3 +45,60 @@ it('does not globally import github-dark highlight.js styles and defines theme-a
   expect(css).toContain('background-color: var(--mx-success)')
   expect(css).toContain('color: var(--mx-text)')
 })
+
+it('hides the formatting toolbar by default and renders Mermaid/Mindmap in-place without duplicating raw source', async () => {
+  const ref = createRef<MarkdownLiveEditorHandle>()
+  const change = vi.fn()
+  const md = [
+    '# 第 2 章 笔记',
+    '',
+    '```mindmap',
+    'mindmap',
+    '  root((上下文工程))',
+    '    KV Cache',
+    '    上下文压缩',
+    '```',
+  ].join('\n')
+
+  await act(async () => {
+    root.render(<MarkdownLiveEditor ref={ref} value={md} onChange={change} />)
+    await new Promise(r => setTimeout(r, 20))
+  })
+
+  // Distraction-free Obsidian mode: no formatting toolbar by default
+  expect(host.querySelector('.markdown-live-editor')?.getAttribute('data-no-toolbar')).toBe('true')
+
+  // Visual block renders in-place and hides raw source wrapper
+  const codeNode = host.querySelector('.mx-live-code') as HTMLElement | null
+  expect(codeNode).toBeTruthy()
+  expect(codeNode?.dataset.visualRendered).toBe('true')
+
+  const visualHost = codeNode?.querySelector('.mx-live-visual-host') as HTMLElement | null
+  const sourceWrap = codeNode?.querySelector('.mx-live-source-wrap') as HTMLElement | null
+  expect(visualHost?.style.display).toBe('block')
+  expect(sourceWrap?.style.display).toBe('none')
+  expect(visualHost?.textContent).toContain('上下文工程')
+  expect(visualHost?.textContent).toContain('KV Cache')
+
+  // Clicking "源码" toggles into on-demand source editing; clicking "完成并渲染" hides source again
+  const sourceBtn = [...(visualHost?.querySelectorAll('button') ?? [])].find(b => b.textContent?.includes('源码'))
+  expect(sourceBtn).toBeTruthy()
+  await act(async () => {
+    sourceBtn!.click()
+    await new Promise(r => setTimeout(r, 10))
+  })
+  expect(sourceWrap?.style.display).toBe('block')
+  expect(visualHost?.style.display).toBe('none')
+
+  const doneBtn = sourceWrap?.querySelector('.mx-live-code-done') as HTMLButtonElement | null
+  expect(doneBtn).toBeTruthy()
+  await act(async () => {
+    doneBtn!.click()
+    await new Promise(r => setTimeout(r, 10))
+  })
+  expect(sourceWrap?.style.display).toBe('none')
+  expect(visualHost?.style.display).toBe('block')
+
+  // Markdown round-trips cleanly without losing the mindmap fence
+  expect(ref.current?.getMarkdown()).toContain('root((上下文工程))')
+})

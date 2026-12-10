@@ -328,7 +328,7 @@ it('shows a quiet saved pill in edit mode until the draft becomes dirty and regi
   expect([...host.querySelectorAll('button')].some(b => b.textContent?.trim() === '保存')).toBe(false)
 })
 
-it('renders Mermaid mindmap natively in MD document read mode and shows live visual preview tray in edit mode', async () => {
+it('renders Mermaid mindmap natively in MD document read mode and switches cleanly to inline live editor', async () => {
   const onSave = vi.fn().mockResolvedValue(undefined)
   const md = [
     '# 第 2 章 上下文工程',
@@ -356,10 +356,11 @@ it('renders Mermaid mindmap natively in MD document read mode and shows live vis
   expect(host.querySelector('aside[data-callout="tip"]')).toBeTruthy()
   expect(host.textContent).not.toContain('[!TIP]')
 
-  // Switch to edit mode -> live visual preview tray stays visible above the ToastUI editor
+  // Switch to edit mode -> no duplicate preview tray above the live editor
   await act(async () => {
     click('编辑')
     await new Promise(r => setTimeout(r, 0))
   })
-  expect(host.textContent).toContain('文档内图表与思维导图实时预览')
+  expect(host.querySelector('[data-testid="md-editor"]')).toBeTruthy()
+  expect(host.textContent).not.toContain('文档内图表与思维导图实时预览')
 })

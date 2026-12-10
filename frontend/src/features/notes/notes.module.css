@@ -259,8 +259,8 @@
   grid-column: 1;
 }
 .noteHead {
-  padding-bottom: 1.25rem;
-  margin-bottom: 1.75rem;
+  padding-bottom: 1.125rem;
+  margin-bottom: 1.25rem;
   border-bottom: 0.5px solid var(--mx-hairline);
 }
 .noteKicker {

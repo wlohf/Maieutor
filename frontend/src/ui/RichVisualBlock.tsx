@@ -181,6 +181,8 @@ export function RichVisualBlock({
   saveMindmapLabel,
   externalEditing,
   onRequestExternalEdit,
+  onRequestSourceEdit,
+  embeddedInEditor,
   onDraftCodeChange,
   children,
 }: {
@@ -195,6 +197,8 @@ export function RichVisualBlock({
   saveMindmapLabel?: string
   externalEditing?: boolean
   onRequestExternalEdit?: () => void
+  onRequestSourceEdit?: () => void
+  embeddedInEditor?: boolean
   onDraftCodeChange?: (nextCode: string) => void
   children: ReactNode
 }) {
@@ -507,28 +511,40 @@ export function RichVisualBlock({
         )}
         {renderError && <span className={s.error}>{renderError}</span>}
         <div className={s.actions}>
-          <div className={s.tabs} role="tablist" aria-label={tr('切换视图')}>
+          {onRequestSourceEdit ? (
             <button
               type="button"
-              role="tab"
-              aria-selected={mode === 'preview'}
-              className={mode === 'preview' ? `${s.tab} ${s.tabActive}` : s.tab}
-              onClick={() => setMode('preview')}
+              className={s.toolBtn}
+              onClick={onRequestSourceEdit}
+              title={tr('编辑源码')}
             >
-              <Eye size={13} aria-hidden />
-              <span>{tr('预览')}</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === 'code'}
-              className={mode === 'code' ? `${s.tab} ${s.tabActive}` : s.tab}
-              onClick={() => setMode('code')}
-            >
-              <Code2 size={13} aria-hidden />
+              <Code2 size={12} aria-hidden />
               <span>{tr('源码')}</span>
             </button>
-          </div>
+          ) : (
+            <div className={s.tabs} role="tablist" aria-label={tr('切换视图')}>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mode === 'preview'}
+                className={mode === 'preview' ? `${s.tab} ${s.tabActive}` : s.tab}
+                onClick={() => setMode('preview')}
+              >
+                <Eye size={13} aria-hidden />
+                <span>{tr('预览')}</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mode === 'code'}
+                className={mode === 'code' ? `${s.tab} ${s.tabActive}` : s.tab}
+                onClick={() => setMode('code')}
+              >
+                <Code2 size={13} aria-hidden />
+                <span>{tr('源码')}</span>
+              </button>
+            </div>
+          )}
           {kind === 'mermaid' && showVisual && (parsedMindmap || svg) && (
             <>
               {parsedMindmap && (
@@ -574,29 +590,33 @@ export function RichVisualBlock({
                       <span>{savedChapterMindmap ? tr('已保存') : (saveMindmapLabel || tr('存为本章导图'))}</span>
                     </button>
                   )}
-                  <button
-                    type="button"
-                    className={s.toolBtn}
-                    disabled={savingNote}
-                    onClick={() => void saveToNote()}
-                    title={tr('将这张思维导图保存到笔记')}
-                  >
-                    {savedNote ? <Check size={12} aria-hidden /> : <BookmarkPlus size={12} aria-hidden />}
-                    <span>{savedNote ? tr('已存笔记') : tr('存到笔记')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className={s.iconBtn}
-                    onClick={() => {
-                      const normalized = normalizeMermaidSource(lang, effectiveCode)
-                      appendToQuickNote(`\`\`\`mindmap\n${normalized}\n\`\`\``, `思维导图：${parsedMindmap.label}`.slice(0, 120))
-                      toast.success(tr('已追加到侧边栏随手笔记'))
-                    }}
-                    title={tr('插入侧边栏随手笔记')}
-                    aria-label={tr('插入侧边栏随手笔记')}
-                  >
-                    <NotebookPen size={13} aria-hidden />
-                  </button>
+                  {!embeddedInEditor && (
+                    <>
+                      <button
+                        type="button"
+                        className={s.toolBtn}
+                        disabled={savingNote}
+                        onClick={() => void saveToNote()}
+                        title={tr('将这张思维导图保存到笔记')}
+                      >
+                        {savedNote ? <Check size={12} aria-hidden /> : <BookmarkPlus size={12} aria-hidden />}
+                        <span>{savedNote ? tr('已存笔记') : tr('存到笔记')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={s.iconBtn}
+                        onClick={() => {
+                          const normalized = normalizeMermaidSource(lang, effectiveCode)
+                          appendToQuickNote(`\`\`\`mindmap\n${normalized}\n\`\`\``, `思维导图：${parsedMindmap.label}`.slice(0, 120))
+                          toast.success(tr('已追加到侧边栏随手笔记'))
+                        }}
+                        title={tr('插入侧边栏随手笔记')}
+                        aria-label={tr('插入侧边栏随手笔记')}
+                      >
+                        <NotebookPen size={13} aria-hidden />
+                      </button>
+                    </>
+                  )}
                 </>
               )}
               {!parsedMindmap && (

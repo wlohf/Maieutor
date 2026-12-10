@@ -1,6 +1,8 @@
 /*
- * Mnemox skin for the Toast UI markdown editor, shared by notes and plans.
- * Wrap the editor in an element with class `mx-md`.
+ * Mnemox Obsidian-Style Live Markdown Editor Skin
+ * Shared across Notes, Materials (MD edit), Plans, and Quick Notes.
+ * Harmonizes ProseMirror WYSIWYG 1:1 with Prose[data-variant="document"]
+ * (Apple macOS Sequoia hairlines/bezels + Google editorial typography).
  */
 
 .mx-md {
@@ -13,111 +15,367 @@
   border-radius: 0;
   background: transparent;
 }
+
 .mx-md .toastui-editor-defaultUI {
   isolation: isolate;
   border: 0;
   background: transparent;
 }
+
 .mx-md .toastui-editor-ww-container,
 .mx-md .toastui-editor-ww-mode .toastui-editor,
 .mx-md .toastui-editor-main .toastui-editor-ww-container {
   background: transparent !important;
 }
+
+/* Hide toolbar completely in Obsidian distraction-free mode (default) */
+.markdown-live-editor[data-no-toolbar='true'] .toastui-editor-toolbar,
+.mx-md .markdown-live-editor[data-no-toolbar='true'] .toastui-editor-toolbar {
+  display: none !important;
+}
+
 .mx-md .toastui-editor-toolbar {
   position: sticky;
   top: 0;
   z-index: 2;
   background: var(--mx-canvas);
 }
+
 .mx-md .toastui-editor-defaultUI-toolbar {
   padding: 0;
   border: 0;
-  border-bottom: 1px solid var(--mx-border);
+  border-bottom: 0.5px solid var(--mx-hairline);
   background: transparent;
 }
+
 .mx-md .toastui-editor-toolbar-icons {
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--mx-r-xs);
   opacity: 0.7;
 }
+
 .mx-md .toastui-editor-toolbar-icons:not(:disabled):hover {
   background-color: var(--mx-hover);
   opacity: 1;
 }
+
 .mx-md .toastui-editor-toolbar-divider {
-  background: var(--mx-border);
+  background: var(--mx-hairline);
 }
+
 .mx-md .toastui-editor-main,
 .mx-md .toastui-editor-ww-container,
 .mx-md .toastui-editor-md-container {
   background: transparent;
 }
+
 .mx-md .toastui-editor-main {
-  /* Toast UI gives the writing surface z-index: 20. Keep it beneath the
-   * sticky toolbar so text cannot cover or intercept its expanded menus. */
   z-index: 0;
 }
+
 .mx-md .toastui-editor-main-container {
   border: 0;
 }
+
+/* ---------- Publication Typography (Matches Prose document variant 1:1) ---------- */
 .mx-md .toastui-editor-contents,
 .mx-md .toastui-editor-ww-container .ProseMirror {
-  padding: 1rem 0 2rem;
+  padding: 0.25rem 0 4rem;
   color: var(--mx-text);
-  font-family: var(--mx-font-serif);
-  font-size: var(--mx-type-read);
-  line-height: var(--mx-leading-read);
+  font-family: var(--reader-font, var(--mx-font-sans));
+  font-size: var(--reader-size, var(--mx-type-read));
+  line-height: 1.84;
+  letter-spacing: 0.004em;
+  -webkit-font-smoothing: antialiased;
+  font-feature-settings: 'kern' 1, 'liga' 1;
 }
+
 .mx-md .toastui-editor-contents p {
-  margin: 0 0 0.75em;
+  margin: 0 0 1em;
   color: var(--mx-text);
-  font-size: var(--mx-type-read);
-  line-height: var(--mx-leading-read);
+  font-size: inherit;
+  line-height: inherit;
+  text-wrap: pretty;
 }
+
 .mx-md .toastui-editor-contents h1,
 .mx-md .toastui-editor-contents h2,
-.mx-md .toastui-editor-contents h3 {
+.mx-md .toastui-editor-contents h3,
+.mx-md .toastui-editor-contents h4 {
   border: 0;
+  padding: 0;
   color: var(--mx-text);
-  font-family: var(--mx-font-serif);
-  font-weight: 650;
+  scroll-margin-top: var(--reader-scroll-offset, 4.75rem);
+  text-wrap: balance;
 }
+
 .mx-md .toastui-editor-contents h1 {
-  font-size: 1.45em;
+  margin: 2em 0 0.75em;
+  font-family: var(--mx-font-serif);
+  font-size: 1.625em;
+  font-weight: 680;
+  line-height: 1.28;
+  letter-spacing: -0.022em;
 }
+
 .mx-md .toastui-editor-contents h2 {
-  font-size: 1.25em;
+  margin: 1.85em 0 0.7em;
+  padding-bottom: 0.42em;
+  border-bottom: 0.5px solid var(--mx-hairline);
+  font-family: var(--mx-font-serif);
+  font-size: 1.3125em;
+  font-weight: 660;
+  line-height: 1.34;
+  letter-spacing: -0.016em;
 }
-.mx-md .toastui-editor-contents blockquote {
-  border-left: 1px solid var(--mx-border-strong);
+
+.mx-md .toastui-editor-contents h3 {
+  margin: 1.5em 0 0.55em;
+  font-family: var(--mx-font-sans);
+  font-size: 1.125em;
+  font-weight: 640;
+  line-height: 1.4;
+  letter-spacing: -0.01em;
 }
-.mx-md .toastui-editor-contents blockquote p {
+
+.mx-md .toastui-editor-contents h4 {
+  margin: 1.25em 0 0.45em;
+  font-family: var(--mx-font-sans);
+  font-size: 0.96875em;
+  font-weight: 630;
+  line-height: 1.45;
   color: var(--mx-text-2);
 }
-.mx-md .toastui-editor-contents code,
-.markdown-live-editor .toastui-editor-contents code {
-  border-radius: 4px;
-  background: var(--mx-sunken);
+
+.mx-md .toastui-editor-contents > :first-child {
+  margin-top: 0;
+}
+
+/* ---------- Blockquotes & Live Callout Decorations ---------- */
+.mx-md .toastui-editor-contents blockquote {
+  margin: 1.2em 0;
+  padding: 0.72em 1.125em 0.72em 1.25em;
+  border: 0;
+  border-radius: 0 var(--mx-r-md) var(--mx-r-md) 0;
+  background: color-mix(in srgb, var(--mx-sunken) 58%, var(--mx-surface));
+  color: var(--mx-text-2);
+  font-family: var(--mx-font-serif);
+  box-shadow:
+    inset 3px 0 0 color-mix(in srgb, var(--mx-ink) 32%, transparent),
+    inset 0 1px 0 var(--mx-bezel-top),
+    0 0 0 0.5px var(--mx-hairline);
+}
+
+.mx-md .toastui-editor-contents blockquote p {
+  margin: 0 0 0.5em;
+  color: inherit;
+}
+
+.mx-md .toastui-editor-contents blockquote p:last-child {
+  margin-bottom: 0;
+}
+
+.mx-md .toastui-editor-contents blockquote[data-callout] {
+  border-radius: var(--mx-r-md);
+  font-family: var(--mx-font-sans);
+  color: var(--mx-text);
+  background: var(--mx-info-soft);
+  box-shadow:
+    inset 0 1px 0 var(--mx-bezel-top),
+    inset 3px 0 0 var(--mx-info),
+    0 0 0 0.5px var(--mx-info-line);
+}
+
+.mx-md .toastui-editor-contents blockquote[data-callout='tip'] {
+  background: var(--mx-success-soft);
+  box-shadow:
+    inset 0 1px 0 var(--mx-bezel-top),
+    inset 3px 0 0 var(--mx-success),
+    0 0 0 0.5px var(--mx-success-line);
+}
+
+.mx-md .toastui-editor-contents blockquote[data-callout='important'] {
+  background: var(--mx-accent-plum-soft);
+  box-shadow:
+    inset 0 1px 0 var(--mx-bezel-top),
+    inset 3px 0 0 var(--mx-accent-plum),
+    0 0 0 0.5px var(--mx-accent-plum-line);
+}
+
+.mx-md .toastui-editor-contents blockquote[data-callout='warning'] {
+  background: var(--mx-warning-soft);
+  box-shadow:
+    inset 0 1px 0 var(--mx-bezel-top),
+    inset 3px 0 0 var(--mx-warning),
+    0 0 0 0.5px var(--mx-warning-line);
+}
+
+.mx-md .toastui-editor-contents blockquote[data-callout='caution'] {
+  background: var(--mx-danger-soft);
+  box-shadow:
+    inset 0 1px 0 var(--mx-bezel-top),
+    inset 3px 0 0 var(--mx-danger),
+    0 0 0 0.5px var(--mx-danger-line);
+}
+
+/* ---------- Horizontal Rules ---------- */
+.mx-md .toastui-editor-contents hr {
+  margin: 2em 0;
+  border: 0;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, var(--mx-border-strong) 18%, var(--mx-border-strong) 82%, transparent);
+}
+
+/* ---------- Inline Code ---------- */
+.mx-md .toastui-editor-contents :not(pre) > code,
+.markdown-live-editor .toastui-editor-contents :not(pre) > code {
+  padding: 0.12em 0.38em;
+  border: 0;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--mx-ink) 5.5%, var(--mx-sunken));
+  box-shadow: inset 0 0 0 0.5px var(--mx-hairline);
+  color: var(--mx-text);
+  font-family: var(--mx-font-mono);
+  font-size: 0.855em;
+}
+
+/* ---------- In-Place Obsidian Code & Visual Mermaid/Mindmap NodeView ---------- */
+.markdown-live-editor .toastui-editor-contents .mx-live-code {
+  margin: 1.25em 0;
+  padding: 0;
+  background: transparent;
+}
+
+.markdown-live-editor .toastui-editor-contents .mx-live-code::after {
+  display: none !important;
+}
+
+.markdown-live-editor .toastui-editor-contents .mx-live-visual-host {
+  user-select: none;
+}
+
+.markdown-live-editor .toastui-editor-contents .mx-live-source-wrap {
+  overflow: hidden;
+  border-radius: var(--mx-r-md);
+  background: var(--mx-code-bg);
+  box-shadow:
+    inset 0 1px 0 var(--mx-bezel-top),
+    0 0 0 0.5px var(--mx-hairline-outer),
+    var(--mx-shadow-xs);
+}
+
+.markdown-live-editor .toastui-editor-contents .mx-live-code-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  height: 2.125rem;
+  padding: 0 0.5625rem 0 0.75rem;
+  background: var(--mx-code-bar-bg);
+  border-bottom: 0.5px solid var(--mx-hairline);
+  font-family: var(--mx-font-sans);
+}
+
+.markdown-live-editor .toastui-editor-contents .mx-live-code-lang {
+  width: 7.5rem;
+  height: 1.375rem;
+  padding: 0 0.4375rem;
+  border: 0;
+  border-radius: var(--mx-r-xs);
+  background: color-mix(in srgb, var(--mx-ink) 5.5%, transparent);
+  color: var(--mx-text-2);
+  font-family: var(--mx-font-mono);
+  font-size: 0.6875rem;
+  font-weight: 560;
+  letter-spacing: 0.02em;
+  outline: none;
+  transition: background-color var(--mx-t-fast) var(--mx-ease), box-shadow var(--mx-t-fast) var(--mx-ease);
+}
+
+.markdown-live-editor .toastui-editor-contents .mx-live-code-lang:focus {
+  background: var(--mx-raised);
+  box-shadow: 0 0 0 2px var(--mx-live-soft);
+  color: var(--mx-text);
+}
+
+.markdown-live-editor .toastui-editor-contents .mx-live-code-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3125rem;
+}
+
+.markdown-live-editor .toastui-editor-contents .mx-live-code-done {
+  display: inline-flex;
+  align-items: center;
+  height: 1.5rem;
+  padding: 0 0.625rem;
+  border: 0;
+  border-radius: var(--mx-r-xs);
+  background: var(--mx-btn-ink-bg);
+  color: var(--mx-on-ink);
+  font-family: var(--mx-font-sans);
+  font-size: 0.71875rem;
+  font-weight: 580;
+  cursor: pointer;
+  box-shadow: var(--mx-btn-ink-shadow);
+  transition: transform var(--mx-t-spring-snap) var(--mx-spring-snap);
+}
+
+.markdown-live-editor .toastui-editor-contents .mx-live-code-done:active {
+  transform: scale(0.96);
+}
+
+.markdown-live-editor .toastui-editor-contents .mx-live-code-copy {
+  display: inline-flex;
+  align-items: center;
+  height: 1.5rem;
+  padding: 0 0.5rem;
+  border: 0;
+  border-radius: var(--mx-r-xs);
+  background: transparent;
+  color: var(--mx-text-3);
+  font-family: var(--mx-font-sans);
+  font-size: 0.71875rem;
+  font-weight: 540;
+  cursor: pointer;
+  transition: background-color var(--mx-t-fast) var(--mx-ease), color var(--mx-t-fast) var(--mx-ease);
+}
+
+.markdown-live-editor .toastui-editor-contents .mx-live-code-copy:hover {
+  background: var(--mx-hover);
+  color: var(--mx-text);
+}
+
+.markdown-live-editor .toastui-editor-contents .mx-live-code-copy[data-copied='true'] {
+  background: var(--mx-success-soft);
+  color: var(--mx-success);
+}
+
+.mx-md .toastui-editor-contents .mx-live-source-wrap pre,
+.markdown-live-editor .toastui-editor-contents .mx-live-source-wrap pre {
+  margin: 0;
+  padding: 0.875rem 1rem;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--mx-text);
+  font-family: var(--mx-font-mono);
+  font-size: 0.8125rem;
+  line-height: 1.68;
+  overflow-x: auto;
+}
+
+.mx-md .toastui-editor-contents pre code,
+.markdown-live-editor .toastui-editor-contents pre code {
+  padding: 0;
+  border: 0;
+  box-shadow: none;
+  background: none;
   color: var(--mx-text);
   font-family: var(--mx-font-mono);
 }
-.mx-md .toastui-editor-contents pre,
-.markdown-live-editor .toastui-editor-contents pre {
-  border: 1px solid var(--mx-border);
-  border-radius: 10px;
-  background: var(--mx-sunken);
-  color: var(--mx-text);
-}
-.mx-md .toastui-editor-contents pre code,
-.markdown-live-editor .toastui-editor-contents pre code {
-  background: transparent;
-  color: inherit;
-}
-.mx-md .toastui-editor-contents pre .hljs,
-.markdown-live-editor .toastui-editor-contents pre .hljs {
-  background: transparent;
-  color: var(--mx-text);
-}
+
+/* Fallback syntax tokens */
 .mx-md .toastui-editor-contents .hljs-keyword,
 .mx-md .toastui-editor-contents .hljs-selector-tag,
 .mx-md .toastui-editor-contents .hljs-built_in,
@@ -126,6 +384,7 @@
 .markdown-live-editor .toastui-editor-contents .hljs-built_in {
   color: var(--mx-code-k);
 }
+
 .mx-md .toastui-editor-contents .hljs-string,
 .mx-md .toastui-editor-contents .hljs-attr,
 .mx-md .toastui-editor-contents .hljs-template-tag,
@@ -134,12 +393,14 @@
 .markdown-live-editor .toastui-editor-contents .hljs-template-tag {
   color: var(--mx-success);
 }
+
 .mx-md .toastui-editor-contents .hljs-number,
 .mx-md .toastui-editor-contents .hljs-literal,
 .markdown-live-editor .toastui-editor-contents .hljs-number,
 .markdown-live-editor .toastui-editor-contents .hljs-literal {
   color: var(--mx-evidence);
 }
+
 .mx-md .toastui-editor-contents .hljs-title,
 .mx-md .toastui-editor-contents .hljs-function,
 .mx-md .toastui-editor-contents .hljs-section,
@@ -148,6 +409,7 @@
 .markdown-live-editor .toastui-editor-contents .hljs-section {
   color: var(--mx-warning);
 }
+
 .mx-md .toastui-editor-contents .hljs-comment,
 .mx-md .toastui-editor-contents .hljs-quote,
 .markdown-live-editor .toastui-editor-contents .hljs-comment,
@@ -155,9 +417,17 @@
   color: var(--mx-text-3);
   font-style: italic;
 }
+
+/* ---------- Lists & Task Checkboxes ---------- */
+.mx-md .toastui-editor-contents ul,
+.mx-md .toastui-editor-contents ol {
+  margin: 0.4em 0 1em;
+}
+
 .mx-md .toastui-editor-contents ul > li::before {
   background-color: var(--mx-text-3);
 }
+
 .mx-md .toastui-editor-contents .task-list-item::before,
 .markdown-live-editor .toastui-editor-contents .task-list-item::before {
   box-sizing: border-box;
@@ -166,6 +436,7 @@
   background-color: var(--mx-raised);
   background-image: none;
 }
+
 .mx-md .toastui-editor-contents .task-list-item.checked::before,
 .markdown-live-editor .toastui-editor-contents .task-list-item.checked::before {
   border-color: var(--mx-success);
@@ -175,142 +446,140 @@
   background-position: center;
   background-size: 12px 12px;
 }
+
 :root[data-mx-theme='dark'] .mx-md .toastui-editor-contents .task-list-item.checked::before,
 :root[data-mx-theme='dark'] .markdown-live-editor .toastui-editor-contents .task-list-item.checked::before {
   border-color: var(--mx-success);
   background-color: var(--mx-success);
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='M3.5 8.5L6.5 11.5L12.5 4.8' stroke='%23131210' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 }
+
 .mx-md .placeholder,
 .mx-md .toastui-editor-contents .placeholder {
   color: var(--mx-text-4);
 }
-/* Editor menus are rendered inside the editor, including the narrow-screen
- * overflow toolbar. Skin their contents as well as the containing surface. */
-.mx-md .toastui-editor-popup,
-.mx-md .toastui-editor-context-menu,
-.mx-md .toastui-editor-dropdown-toolbar {
-  border-color: var(--mx-border);
-  border-radius: var(--mx-r-control);
-  background: var(--mx-raised);
-  color: var(--mx-text);
-  box-shadow: var(--mx-shadow-md);
-  font-family: var(--mx-font-sans);
-}
-.mx-md .toastui-editor-popup {
-  max-width: calc(100% - 1.25rem);
-  margin-left: 0;
-}
-.mx-md .toastui-editor-dropdown-toolbar {
-  flex-wrap: wrap;
-  max-width: calc(100% - 1.25rem);
-  height: auto;
-  min-height: 46px;
-}
-.mx-md .toastui-editor-popup-body label,
-.mx-md .toastui-editor-popup-add-table .toastui-editor-table-description {
-  color: var(--mx-text-2);
-}
-.mx-md .toastui-editor-popup-body input[type='text'] {
+
+/* ---------- macOS-Grade Live Tables ---------- */
+.mx-md .toastui-editor-contents table {
   width: 100%;
-  border-color: var(--mx-border);
-  border-radius: var(--mx-r-control);
+  margin: 1.3em 0;
+  border-collapse: separate;
+  border-spacing: 0;
+  border: 0;
+  border-radius: var(--mx-r-md);
+  overflow: hidden;
   background: var(--mx-surface);
+  font-family: var(--mx-font-sans);
+  font-size: 0.875em;
+  line-height: 1.62;
+  font-variant-numeric: tabular-nums;
+  box-shadow:
+    inset 0 1px 0 var(--mx-bezel-top),
+    0 0 0 0.5px var(--mx-hairline-outer),
+    var(--mx-shadow-xs);
+}
+
+.mx-md .toastui-editor-contents table th,
+.mx-md .toastui-editor-contents table td {
+  padding: 0.625rem 0.9375rem;
+  border: 0;
+  border-bottom: 0.5px solid var(--mx-hairline);
+  border-right: 0.5px solid var(--mx-hairline);
   color: var(--mx-text);
+  vertical-align: top;
 }
-.mx-md .toastui-editor-popup-body input[type='text']:focus {
-  outline: 2px solid var(--mx-focus-color);
-  outline-offset: 2px;
-  border-color: var(--mx-ink);
+
+.mx-md .toastui-editor-contents table th:last-child,
+.mx-md .toastui-editor-contents table td:last-child {
+  border-right: 0;
 }
-.mx-md .toastui-editor-popup-body input[type='text'].disabled {
-  border-color: var(--mx-border);
-  background: var(--mx-sunken);
-  color: var(--mx-text-4);
-}
-.mx-md .toastui-editor-defaultUI .toastui-editor-ok-button {
-  border-radius: var(--mx-r-control);
-  background: var(--mx-ink);
-  color: var(--mx-on-ink);
-  outline-color: var(--mx-focus-color);
-}
-.mx-md .toastui-editor-defaultUI .toastui-editor-ok-button:hover {
-  background: var(--mx-ink-hover);
-}
-.mx-md .toastui-editor-defaultUI .toastui-editor-close-button,
-.mx-md .toastui-editor-popup-add-image .toastui-editor-file-select-button {
-  border-color: var(--mx-border);
-  border-radius: var(--mx-r-control);
-  background: var(--mx-surface);
-  color: var(--mx-text);
-  outline-color: var(--mx-focus-color);
-}
-.mx-md .toastui-editor-defaultUI .toastui-editor-close-button:hover,
-.mx-md .toastui-editor-popup-add-image .toastui-editor-file-select-button:hover {
-  border-color: var(--mx-border-strong);
-  background: var(--mx-hover);
-}
-.mx-md .toastui-editor-popup-add-image .toastui-editor-file-name {
-  border-color: var(--mx-border);
-  border-radius: var(--mx-r-control);
-  background: var(--mx-surface);
-  color: var(--mx-text-3);
-}
-.mx-md .toastui-editor-popup-add-image .toastui-editor-file-name.has-file {
-  color: var(--mx-text);
-}
-.mx-md .toastui-editor-popup-add-image .toastui-editor-tabs .tab-item {
-  border-color: var(--mx-border);
+
+.mx-md .toastui-editor-contents table th {
+  background: var(--mx-table-head);
   color: var(--mx-text-2);
+  font-size: 0.78125rem;
+  font-weight: 620;
+  border-bottom: 1px solid var(--mx-hairline);
 }
-.mx-md .toastui-editor-popup-add-image .toastui-editor-tabs .tab-item:hover {
-  border-color: var(--mx-border-strong);
+
+.mx-md .toastui-editor-contents table tbody tr:nth-child(even) td {
+  background: var(--mx-table-stripe);
 }
-.mx-md .toastui-editor-popup-add-image .toastui-editor-tabs .tab-item.active {
-  border-color: var(--mx-ink);
+
+.mx-md .toastui-editor-contents table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.mx-md .toastui-editor-contents table .toastui-editor-cell-selected {
+  background: var(--mx-ink-soft);
+}
+
+/* ---------- Images & Links ---------- */
+.mx-md .toastui-editor-contents img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 1rem auto;
+  border-radius: var(--mx-r-md);
+  box-shadow:
+    inset 0 1px 0 var(--mx-bezel-top),
+    0 0 0 0.5px var(--mx-hairline-outer),
+    var(--mx-shadow-xs);
+}
+
+.mx-md .toastui-editor-contents a {
   color: var(--mx-ink-text);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-decoration-color: var(--mx-ink-line);
+  text-underline-offset: 0.22em;
 }
-.mx-md .toastui-editor-popup-add-heading ul li:hover,
+
+/* ---------- Popups & Context Menus ---------- */
+.mx-md .toastui-editor-popup,
+.mx-md .toastui-editor-context-menu {
+  border: 0.5px solid var(--mx-hairline-outer);
+  border-radius: var(--mx-r-md);
+  background: var(--mx-glass-strong);
+  -webkit-backdrop-filter: var(--mx-glass-blur);
+  backdrop-filter: var(--mx-glass-blur);
+  box-shadow:
+    inset 0 1px 0 var(--mx-glass-rim),
+    var(--mx-glass-shadow);
+  color: var(--mx-text);
+}
+
+.mx-md .toastui-editor-context-menu .menu-item {
+  color: var(--mx-text);
+}
+
 .mx-md .toastui-editor-context-menu .menu-item:hover {
   background: var(--mx-hover);
 }
+
 .mx-md .toastui-editor-context-menu .menu-group {
-  border-color: var(--mx-border);
+  border-color: var(--mx-hairline);
 }
+
 .mx-md .toastui-editor-popup-add-table .toastui-editor-table-cell {
   border-color: var(--mx-border);
   background: var(--mx-surface);
 }
+
 .mx-md .toastui-editor-popup-add-table .toastui-editor-table-cell.header {
   background: var(--mx-sunken);
 }
+
 .mx-md .toastui-editor-popup-add-table .toastui-editor-table-selection-layer {
   border-color: var(--mx-ink);
   background: var(--mx-ink-soft);
 }
-.mx-md .toastui-editor-contents table,
-.mx-md .toastui-editor-contents table th,
-.mx-md .toastui-editor-contents table td {
-  border-color: var(--mx-border);
-  color: var(--mx-text);
-}
-.mx-md .toastui-editor-contents table th {
-  background: var(--mx-sunken);
-  font-weight: 600;
-}
-.mx-md .toastui-editor-contents table .toastui-editor-cell-selected {
-  background: var(--mx-ink-soft);
-}
-.mx-md .toastui-editor-contents a {
-  color: var(--mx-ink-text);
-}
+
 :root[data-mx-theme='dark'] .mx-md .toastui-editor-toolbar-icons,
 :root[data-mx-theme='dark'] .mx-md .toastui-editor-context-menu span::before {
   filter: invert(1) hue-rotate(180deg);
 }
 
-/* Toast UI positions popups using the full-size toolbar. Anchor to the
- * editor when that toolbar collapses, including in a narrow desktop pane. */
 @container (max-width: 28rem) {
   .mx-md .toastui-editor-popup {
     left: 0 !important;

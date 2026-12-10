@@ -1,6 +1,7 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react'
 import ToastUIEditor from '@toast-ui/editor'
 import { toEditorMarkdown, fromEditorMarkdown, taskMarkerRule, taskMarkerDOM } from '../lib/editorTaskMarkers'
+import { createObsidianLivePlugin } from './obsidianLivePlugin'
 import { toast } from './toast'
 import '@toast-ui/editor/dist/toastui-editor.css'
 import './MarkdownLiveEditor.css'
@@ -53,7 +54,9 @@ export interface MarkdownLiveEditorProps {
   placeholder?: string
   height?: string
   compact?: boolean
+  showToolbar?: boolean
   className?: string
+  resolveImageSrc?: (src: string) => string
   onUploadImage?: (file: File) => Promise<MarkdownLiveEditorImageResult | null>
 }
 
@@ -73,7 +76,9 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
       placeholder = '输入 Markdown 内容...',
       height = '420px',
       compact = false,
+      showToolbar = false,
       className,
+      resolveImageSrc,
       onUploadImage,
     },
     ref,
@@ -87,6 +92,7 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
     const lastNormalizedRef = useRef('')
     const onChangeRef = useRef(onChange)
     const onUploadImageRef = useRef(onUploadImage)
+    const resolveImageSrcRef = useRef(resolveImageSrc)
 
     useEffect(() => {
       onChangeRef.current = onChange
@@ -95,6 +101,10 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
     useEffect(() => {
       onUploadImageRef.current = onUploadImage
     }, [onUploadImage])
+
+    useEffect(() => {
+      resolveImageSrcRef.current = resolveImageSrc
+    }, [resolveImageSrc])
 
     useEffect(() => {
       unmountedRef.current = false
@@ -106,25 +116,32 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
         minHeight: height,
         initialValue: toEditorMarkdown(value || ''),
         widgetRules: [{ rule: taskMarkerRule, toDOM: taskMarkerDOM }],
+        plugins: [
+          createObsidianLivePlugin({
+            getResolveImageSrc: () => resolveImageSrcRef.current,
+          }),
+        ],
         initialEditType: 'wysiwyg',
         hideModeSwitch: true,
         previewStyle: 'vertical',
         placeholder,
         usageStatistics: false,
         autofocus: false,
-        toolbarItems: compact
-          ? [
-              ['heading', 'bold', 'italic'],
-              ['ul', 'ol', 'task'],
-              ['image', 'code'],
-            ]
-          : [
-              ['heading', 'bold', 'italic', 'strike'],
-              ['hr', 'quote'],
-              ['ul', 'ol', 'task'],
-              ['table', 'image', 'link'],
-              ['code', 'codeblock'],
-            ],
+        toolbarItems: showToolbar
+          ? compact
+            ? [
+                ['heading', 'bold', 'italic'],
+                ['ul', 'ol', 'task'],
+                ['image', 'code'],
+              ]
+            : [
+                ['heading', 'bold', 'italic', 'strike'],
+                ['hr', 'quote'],
+                ['ul', 'ol', 'task'],
+                ['table', 'image', 'link'],
+                ['code', 'codeblock'],
+              ]
+          : [],
       }
 
       const editor = new ToastUIEditor(options as any) as ToastEditorInstance
@@ -318,6 +335,7 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
       <div
         className={`markdown-live-editor ${className || ''}`}
         data-compact={compact ? 'true' : undefined}
+        data-no-toolbar={!showToolbar ? 'true' : undefined}
         ref={mountRef}
       />
     )

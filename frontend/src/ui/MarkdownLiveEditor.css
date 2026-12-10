@@ -17,6 +17,14 @@
   border-top: 1px solid var(--mx-border);
 }
 
+.markdown-live-editor[data-no-toolbar='true'] .toastui-editor-main-container {
+  border-top: 0;
+}
+
+.markdown-live-editor[data-no-toolbar='true'] .toastui-editor-toolbar {
+  display: none;
+}
+
 .markdown-live-editor .toastui-editor-contents {
   color: var(--mx-text);
 }

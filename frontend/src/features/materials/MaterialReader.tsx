@@ -59,7 +59,6 @@ import { Prose } from '../../ui/Prose'
 import { useReadingPrefs } from '../../ui/useReadingPrefs'
 import { ReadingPrefsPopover } from '../../ui/ReadingPrefsPopover'
 import { CompactOutlinePopover, DocumentOutlineRail, useOutlineScrollSpy } from '../../ui/DocumentOutline'
-import { MarkdownVisualPreviewTray } from '../../ui/MarkdownVisualPreviewTray'
 import { replaceMindmapBlockInMarkdown, sliceMarkdownSafely } from '../../lib/markdownVisuals'
 import { PdfCanvasViewer } from './PdfCanvasViewer'
 import { materialAssetUrl, materialFileUrl, updateMaterialDocRole, type MaterialChapter, type MaterialDocRole, type MaterialItem } from '../../services/materialApi'
@@ -1075,17 +1074,13 @@ export const MaterialReader = memo(function MaterialReader({
             {!editing && readerView !== 'read' ? (
               <MaterialWorkspacePanel materialId={material.id} view={readerView} />
             ) : editing ? (
-              <div className={s.editorHost}>
-                <MarkdownVisualPreviewTray
-                  markdown={draftContent}
-                  onUpdateMarkdown={setDraftContent}
-                  resolveImageSrc={src => materialAssetUrl(material.id, src)}
-                />
+              <div className={`${s.editorHost} mx-md`}>
                 <Suspense fallback={<Skeleton height={320} radius={10} />}>
                   <MarkdownLiveEditor
                     key={material.id}
                     value={draftContent}
                     onChange={setDraftContent}
+                    resolveImageSrc={src => materialAssetUrl(material.id, src)}
                     onUploadImage={uploadForEditor}
                     height="auto"
                     placeholder="开始记录笔记或文档内容…"
