@@ -371,3 +371,32 @@ it('removes duplicate canvas readerEdgeTab, registers right-rail obstruction whe
   await renderPage('/conversations/12')
   expect(mocks.lastComposerProps?.showFooterHint).toBe(false)
 })
+
+it('supports customizable chat column width with drag resize, persistence, and reset', async () => {
+  localStorage.setItem('mx_chat_column_width_px', '960')
+  await renderPage('/')
+
+  const rootEl = host.firstElementChild as HTMLElement
+  expect(rootEl.style.getPropertyValue('--mx-chat-width')).toBe('960px')
+  expect(rootEl.style.getPropertyValue('--mx-chat-composer-width')).toBe('928px')
+  expect(typeof mocks.lastComposerProps?.onStartResizeWidth).toBe('function')
+  expect(typeof mocks.lastComposerProps?.onResetWidth).toBe('function')
+
+  // Simulate dragging right edge outward by +60px (centered column expands by +120px -> 1080px)
+  await act(async () => {
+    mocks.lastComposerProps!.onStartResizeWidth('right', 500)
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 560 }))
+    window.dispatchEvent(new MouseEvent('mouseup', { clientX: 560 }))
+  })
+  await settle()
+  expect(localStorage.getItem('mx_chat_column_width_px')).toBe('1080')
+  expect(rootEl.style.getPropertyValue('--mx-chat-width')).toBe('1080px')
+
+  // Double-click / reset restores default 768px
+  await act(async () => {
+    mocks.lastComposerProps!.onResetWidth()
+  })
+  await settle()
+  expect(localStorage.getItem('mx_chat_column_width_px')).toBe('768')
+  expect(rootEl.style.getPropertyValue('--mx-chat-width')).toBe('768px')
+})
