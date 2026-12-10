@@ -294,6 +294,9 @@ export interface MaterialWorkspace {
   material_id: number
   title: string
   file_type?: string | null
+  doc_role?: 'textbook' | 'notes' | 'exam' | 'reference' | string
+  is_ground_truth_material?: boolean
+  ground_truth_warning?: string | null
   page_count?: number | null
   outline_status: string
   is_scanned: boolean

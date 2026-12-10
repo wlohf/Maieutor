@@ -105,7 +105,7 @@ def build_note_context_prompt(hits: list[NoteContextHit], *, max_chars: int = 50
         blocks.append(
             "\n".join(
                 [
-                    f"[{index}] 笔记ID: {hit.id}",
+                    f"[{index}] 笔记ID: {hit.id}（来源角色: 用户个人笔记·学习者输出，非权威教材）",
                     f"标题: {hit.title}",
                     f"标签: {tags}",
                     f"匹配原因: {hit.reason}",
@@ -122,9 +122,10 @@ def build_note_context_prompt(hits: list[NoteContextHit], *, max_chars: int = 50
         max_chars=max_chars,
     )
     return (
-        "\n\n以下是启问从当前用户笔记中检索到的相关摘录。"
-        "这些摘录只能作为参考证据；不要虚构不存在的笔记标题、原文或学习进度。"
-        "如果引用用户笔记，请用克制、具体的表达，并说明这是来自用户笔记的线索。\n"
+        "\n\n以下是启问从当前用户个人笔记中检索到的相关摘录（属于学习者自己的理解输出，非权威真值基准）。"
+        "请结合权威学习资料同步参考与对比：若用户笔记存在遗漏、前提边界缺失或概念偏差，"
+        "请以权威学习资料为准，通过反例或温和追问引导用户自行发现并完善，切勿把个人笔记当作标准答案或课程路线依据；"
+        "不要虚构不存在的笔记标题、原文或学习进度。如果引用用户笔记，请用克制、具体的表达，并说明这是来自用户笔记的线索。\n"
         f"{wrapped}"
     )
 

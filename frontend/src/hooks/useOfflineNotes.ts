@@ -18,6 +18,7 @@ export interface OfflineNoteItem {
   title: string
   content: string
   note_type: string | null
+  folder_path: string | null
   material_id: number | null
   chapter_id: number | null
   tags: string[]
@@ -34,6 +35,7 @@ function toOfflineItem(local: LocalNote): OfflineNoteItem {
     title: local.title,
     content: local.content,
     note_type: local.note_type,
+    folder_path: local.folder_path ?? null,
     material_id: local.material_id,
     chapter_id: local.chapter_id,
     tags: safeParse(local.tags, []),
@@ -55,7 +57,7 @@ function safeParse<T>(json: string | null | undefined, fallback: T): T {
 export function useOfflineNotes(params?: { q?: string; tag?: string }) {
   const db = activeDb
   const allNotes = useLiveQuery(
-    () => db.notes.where('_syncStatus').notEqual('pending_delete').toArray(),
+    () => db.notes.where('_syncStatus').notEqual('pending_delete').toArray().catch(() => [] as LocalNote[]),
     [db],
     [] as LocalNote[],
   )
@@ -79,6 +81,7 @@ export function useOfflineNotes(params?: { q?: string; tag?: string }) {
     title: string
     content: string
     note_type?: string
+    folder_path?: string | null
     material_id?: number | null
     chapter_id?: number | null
     tags?: string[]
@@ -97,6 +100,7 @@ export function useOfflineNotes(params?: { q?: string; tag?: string }) {
       title: data.title,
       content: data.content,
       note_type: data.note_type ?? 'general',
+      folder_path: data.folder_path ?? null,
       material_id: data.material_id ?? null,
       chapter_id: data.chapter_id ?? null,
       tags: JSON.stringify(data.tags ?? []),
@@ -116,6 +120,7 @@ export function useOfflineNotes(params?: { q?: string; tag?: string }) {
     if (data.title !== undefined) updates.title = data.title
     if (data.content !== undefined) updates.content = data.content
     if (data.note_type !== undefined) updates.note_type = data.note_type
+    if (data.folder_path !== undefined) updates.folder_path = data.folder_path
     if (data.material_id !== undefined) updates.material_id = data.material_id
     if (data.chapter_id !== undefined) updates.chapter_id = data.chapter_id
     if (data.tags !== undefined) updates.tags = JSON.stringify(data.tags)

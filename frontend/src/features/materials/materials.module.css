@@ -2488,3 +2488,186 @@
   font-size: var(--mx-type-xs);
   line-height: 1.45;
 }
+
+/* ==========================================================================
+   Unified Knowledge Library (Materials + Personal Notes tree & editor)
+   ========================================================================== */
+.librarySeg {
+  display: flex;
+}
+.librarySeg > * {
+  width: 100%;
+}
+.libraryGroupHead {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.55rem 0.5rem 0.3rem;
+}
+.libraryGroupTitle {
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-caption);
+  font-weight: 640;
+  letter-spacing: 0.03em;
+}
+.libraryRoleHint {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.04rem 0.4rem;
+  border: 0.5px solid var(--mx-hairline);
+  border-radius: var(--mx-r-full);
+  background: var(--mx-raised);
+  box-shadow: inset 0 1px 0 var(--mx-sheen);
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-xs);
+  line-height: 1.35;
+}
+.libraryRoleHint[data-role='note'] {
+  background: var(--mx-ink-soft);
+  color: var(--mx-ink-text);
+}
+.libraryGroupActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.125rem;
+  margin-left: auto;
+}
+.notesTreeGroup {
+  margin-top: 0.625rem;
+  padding-top: 0.375rem;
+  border-top: 1px solid var(--mx-hairline);
+}
+.notesTreeEmpty {
+  margin: 0.25rem 0.5rem 0.5rem;
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-caption);
+  line-height: 1.55;
+}
+.treeNoteGlyph {
+  flex: none;
+  width: 0.875rem;
+  height: 0.875rem;
+  color: var(--mx-text-3);
+  stroke-width: 1.5;
+}
+
+/* Embedded Personal Note Editor in Unified Library right pane */
+.embeddedNotePane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  background: var(--mx-canvas);
+}
+.embeddedNoteBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.5rem 1.25rem;
+  border-bottom: 1px solid var(--mx-hairline);
+  background: var(--mx-surface);
+  box-shadow: inset 0 1px 0 var(--mx-sheen);
+}
+.embeddedNoteLeft {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+.learnerNoteBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.18rem 0.55rem;
+  border: 0.5px solid var(--mx-hairline);
+  border-radius: var(--mx-r-full);
+  background: var(--mx-ink-soft);
+  box-shadow: inset 0 1px 0 var(--mx-sheen);
+  color: var(--mx-ink-text);
+  font-size: var(--mx-type-caption);
+  font-weight: 540;
+  white-space: nowrap;
+}
+.learnerNoteBadge svg {
+  width: 0.75rem;
+  height: 0.75rem;
+  stroke-width: 1.6;
+}
+.embeddedFolderPick {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  color: var(--mx-text-3);
+}
+.embeddedFolderPick svg {
+  width: 0.875rem;
+  height: 0.875rem;
+  stroke-width: 1.5;
+}
+.embeddedNoteActions {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  flex: none;
+}
+.embeddedNoteScroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 1.75rem 2rem 5rem;
+}
+.embeddedNotePage {
+  width: 100%;
+  max-width: 48rem;
+  margin: 0 auto;
+}
+.embeddedNoteTitle {
+  width: 100%;
+  margin: 0 0 0.75rem;
+  padding: 0;
+  border: 0;
+  resize: none;
+  overflow: hidden;
+  background: transparent;
+  color: var(--mx-text);
+  font-family: var(--mx-font-serif);
+  font-size: var(--mx-type-page);
+  font-weight: 660;
+  line-height: 1.25;
+  letter-spacing: -0.015em;
+}
+.embeddedNoteTitle:focus {
+  outline: none;
+}
+.embeddedNoteTags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+  margin-bottom: 1.25rem;
+  padding-bottom: 0.875rem;
+  border-bottom: 1px solid var(--mx-hairline);
+}
+.embeddedTagInput {
+  min-width: 8rem;
+  border: 0;
+  background: transparent;
+  color: var(--mx-text-2);
+  font: inherit;
+  font-size: var(--mx-type-meta);
+}
+.embeddedTagInput:focus {
+  outline: none;
+  color: var(--mx-text);
+}
+.embeddedEditorHost {
+  min-height: 22rem;
+}
+.embeddedLoading {
+  padding: 2rem 0;
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-meta);
+}

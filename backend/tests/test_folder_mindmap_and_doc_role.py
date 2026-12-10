@@ -341,7 +341,7 @@ async def test_folder_mindmap_full_lifecycle(tmp_path):
             transport=httpx.ASGITransport(app=app),
             base_url="http://testserver",
         ) as client:
-            # 1. GET folder mindmap: auto-includes textbook + notes, auto-skips exam + reference
+            # 1. GET folder mindmap: auto-includes authoritative textbook only; auto-skips notes, exam & reference
             res = await client.get(
                 "/api/materials/folders/mindmap",
                 params={"folder": "高等数学"},
@@ -352,9 +352,9 @@ async def test_folder_mindmap_full_lifecycle(tmp_path):
             assert data["folder_path"] == "高等数学"
             assert data["folder_name"] == "高等数学"
             assert data["is_custom_edited"] is False
-            assert data["included_count"] == 4  # m01, m02, m10, m_sub
+            assert data["included_count"] == 3  # m01, m10, m_sub (m02 notes excluded by default for ground-truth isolation)
             assert data["skipped_exam_count"] == 2  # m_exam1, m_exam2
-            assert data["skipped_other_count"] == 1  # m_ref
+            assert data["skipped_other_count"] == 2  # m02 (notes) + m_ref (reference)
             assert data["updated_at"].endswith("Z")
 
             # Verify natural numeric sorting & cross-user isolation
@@ -368,6 +368,7 @@ async def test_folder_mindmap_full_lifecycle(tmp_path):
             assert file_map[m01.id]["chapter_count"] == 2
             assert file_map[m01.id]["page_count"] == 48
             assert file_map[m01.id]["included"] is True
+            assert file_map[m02.id]["included"] is False
             assert file_map[m_sub.id]["sub_folder"] == "微积分"
             assert file_map[m_exam1.id]["included"] is False
             assert file_map[m_ref.id]["included"] is False
@@ -379,12 +380,12 @@ async def test_folder_mindmap_full_lifecycle(tmp_path):
             assert "单调有界必有极限" in mm
             assert "第2节 函数连续性" in mm
             assert "常数项级数" in mm
-            assert "求导法则" in mm
+            assert "求导法则" not in mm  # personal notes excluded by default
             assert "微积分" in mm
             assert "牛顿-莱布尼茨公式" in mm
             assert "2024期末真题" not in mm
             assert "常用公式表" not in mm
-            assert mm.index("01-函数与极限") < mm.index("02-导数笔记") < mm.index("10-无穷级数")
+            assert mm.index("01-函数与极限") < mm.index("10-无穷级数")
 
             # Nested subfolder query works with both "/" and " / "
             sub_res = await client.get(

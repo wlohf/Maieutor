@@ -1,7 +1,11 @@
 import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { FilePlus2, FolderSync, Import, Save, Search, Trash2, Undo2, X } from 'lucide-react'
-import { Button, Chip, Confirm, Empty, IconButton, Input, Menu, Skeleton, toast } from '../../ui'
+import { FilePlus2, FolderPlus, FolderSync, Import, Save, Search, Trash2, Undo2, X } from 'lucide-react'
+import { Button, Chip, Confirm, Dialog, Empty, IconButton, Input, Menu, Skeleton, toast } from '../../ui'
+import { useAuthStore } from '../../stores/authStore'
+import { FOLDER_SEP, normalizeFolderPath } from '../materials/folderDrop'
+import { NoteTreeSection } from '../materials/NoteTreeSection'
+import { renameNoteFolder } from '../../services/noteApi'
 import { useReadingPrefs } from '../../ui/useReadingPrefs'
 import { ReadingPrefsPopover } from '../../ui/ReadingPrefsPopover'
 import { CompactOutlinePopover, DocumentOutlineRail, useOutlineScrollSpy } from '../../ui/DocumentOutline'
@@ -30,6 +34,7 @@ function when(iso: string | null | undefined) {
 
 export function NotesPage() {
   const ed = useNotesEditor()
+  const userId = useAuthStore(st => st.user?.id ?? null)
   const [params, setParams] = useSearchParams()
   const [tagDraft, setTagDraft] = useState('')
   const [deleting, setDeleting] = useState(false)
@@ -37,6 +42,94 @@ export function NotesPage() {
   const [vaultOpen, setVaultOpen] = useState(false)
   const [vaultSupported, setVaultSupported] = useState(false)
   const [vaultSchedules, setVaultSchedules] = useState(false)
+  const noteCustomFolderKey = `maieutor:note-custom-folders:${userId ?? 'guest'}`
+  const [customFolders, setCustomFolders] = useState<string[]>(() => {
+    try {
+      const raw = window.localStorage.getItem(noteCustomFolderKey)
+      const parsed = raw ? JSON.parse(raw) : []
+      return Array.isArray(parsed) ? parsed.map(x => normalizeFolderPath(String(x))).filter(Boolean) : []
+    } catch {
+      return []
+    }
+  })
+  const [expandedFolders, setExpandedFolders] = useState<Set<string>>(() => new Set())
+  const [newFolderOpen, setNewFolderOpen] = useState(false)
+  const [newFolderParent, setNewFolderParent] = useState('')
+  const [newFolderName, setNewFolderName] = useState('')
+  const [renamingFolder, setRenamingFolder] = useState<string | null>(null)
+  const [renameFolderName, setRenameFolderName] = useState('')
+
+  const saveCustomFolders = (next: string[]) => {
+    const unique = Array.from(new Set(next.map(normalizeFolderPath).filter(Boolean)))
+    setCustomFolders(unique)
+    try {
+      window.localStorage.setItem(noteCustomFolderKey, JSON.stringify(unique))
+    } catch {
+      // Ignore storage errors.
+    }
+  }
+
+  const toggleFolder = (path: string) => {
+    setExpandedFolders(prev => {
+      const next = new Set(prev)
+      if (next.has(path)) next.delete(path)
+      else next.add(path)
+      return next
+    })
+  }
+
+  const expandFolderAncestors = (path: string) => {
+    const segs = normalizeFolderPath(path).split(FOLDER_SEP).filter(Boolean)
+    if (segs.length === 0) return
+    setExpandedFolders(prev => {
+      const next = new Set(prev)
+      for (let i = 1; i <= segs.length; i++) next.add(segs.slice(0, i).join(FOLDER_SEP))
+      return next
+    })
+  }
+
+  const createFolder = () => {
+    const cleanInput = normalizeFolderPath(newFolderName)
+    if (!cleanInput) return
+    const fullPath = normalizeFolderPath(newFolderParent ? `${newFolderParent}/${cleanInput}` : cleanInput)
+    if (!fullPath) return
+    saveCustomFolders([...customFolders, fullPath])
+    expandFolderAncestors(fullPath)
+    setNewFolderParent('')
+    setNewFolderName('')
+    setNewFolderOpen(false)
+    toast.success(`已新建笔记文件夹「${fullPath}」`)
+  }
+
+  const submitRenameFolder = async () => {
+    if (!renamingFolder) return
+    const nextLeaf = normalizeFolderPath(renameFolderName)
+    if (!nextLeaf) return
+    const parentSegs = renamingFolder.split(FOLDER_SEP).slice(0, -1)
+    const nextPath = normalizeFolderPath([...parentSegs, nextLeaf].join(FOLDER_SEP))
+    if (!nextPath || nextPath === renamingFolder) {
+      setRenamingFolder(null)
+      return
+    }
+    const prefix = `${renamingFolder}${FOLDER_SEP}`
+    const affected = ed.notes.filter(
+      n => n.folder_path === renamingFolder || (n.folder_path ?? '').startsWith(prefix),
+    )
+    for (const n of affected) {
+      const cur = n.folder_path ?? ''
+      const updatedPath = cur === renamingFolder ? nextPath : `${nextPath}${FOLDER_SEP}${cur.slice(prefix.length)}`
+      await ed.updateNote(n._localId, { folder_path: updatedPath })
+    }
+    void renameNoteFolder(renamingFolder, nextPath)
+    saveCustomFolders(
+      customFolders.map(fp =>
+        fp === renamingFolder ? nextPath : fp.startsWith(prefix) ? `${nextPath}${FOLDER_SEP}${fp.slice(prefix.length)}` : fp,
+      ),
+    )
+    expandFolderAncestors(nextPath)
+    setRenamingFolder(null)
+    toast.success(`已重命名为「${nextPath}」`)
+  }
   useEffect(() => {
     let cancelled = false
     getObsidianCapabilities().then(caps => {
@@ -254,6 +347,16 @@ export function NotesPage() {
         <div className={s.listHead}>
           <div className={s.listTools}>
             <Input size="sm" prefix={<Search />} placeholder="搜索标题或正文" value={ed.query} onChange={e => ed.setQuery(e.target.value)} aria-label="搜索笔记" wrapperClassName="" />
+            <IconButton
+              label="新建文件夹"
+              onClick={() => {
+                setNewFolderParent('')
+                setNewFolderName('')
+                setNewFolderOpen(true)
+              }}
+            >
+              <FolderPlus />
+            </IconButton>
             <IconButton label="新建笔记" onClick={() => void ed.create().then(() => setListOpen(false))}>
               <FilePlus2 />
             </IconButton>
@@ -267,7 +370,7 @@ export function NotesPage() {
           </div>
         </div>
         <div className={s.listScroll}>
-          {ed.visible.length === 0 ? (
+          {ed.visible.length === 0 && (ed.folder !== 'all' || ed.query.trim() || customFolders.length === 0) ? (
             <Empty
               title={ed.query ? '没有找到' : '还没有笔记'}
               body={ed.query ? '换个关键词试试。' : '记下今天讲不顺的地方，教练回答时会引用它们。'}
@@ -278,6 +381,44 @@ export function NotesPage() {
                   </Button>
                 )
               }
+            />
+          ) : ed.folder === 'all' && !ed.query.trim() && (customFolders.length > 0 || ed.visible.some(n => n.folder_path)) ? (
+            <NoteTreeSection
+              notes={ed.visible}
+              customFolders={customFolders}
+              expandedFolders={expandedFolders}
+              selectedLocalId={ed.active?._localId ?? null}
+              onToggleFolder={toggleFolder}
+              onSelectNote={n => {
+                ed.open(n)
+                setListOpen(false)
+              }}
+              onCreateNoteInFolder={fp => {
+                void ed.create(fp).then(() => {
+                  if (fp) expandFolderAncestors(fp)
+                  setListOpen(false)
+                })
+              }}
+              onCreateSubfolder={parentPath => {
+                setNewFolderParent(parentPath)
+                setNewFolderName('')
+                setNewFolderOpen(true)
+              }}
+              onRenameFolder={folderPath => {
+                const leaf = folderPath.split(FOLDER_SEP).filter(Boolean).pop() ?? folderPath
+                setRenamingFolder(folderPath)
+                setRenameFolderName(leaf)
+              }}
+              onMoveNoteToFolder={(n, fp) => {
+                void ed.updateNote(n._localId, { folder_path: fp || null }).then(() => {
+                  if (fp) expandFolderAncestors(fp)
+                  toast.success(fp ? `已移入「${fp}」` : '已移至笔记根目录')
+                })
+              }}
+              onDeleteNote={n => {
+                if (ed.active?._localId === n._localId) setDeleting(true)
+                else void ed.deleteNote(n._localId).then(() => toast.success('已删除笔记'))
+              }}
             />
           ) : (
             ed.visible.map(n => (
@@ -473,6 +614,70 @@ export function NotesPage() {
           toast.success('已删除')
         }}
       />
+      <Dialog
+        open={newFolderOpen}
+        onOpenChange={open => {
+          setNewFolderOpen(open)
+          if (!open) {
+            setNewFolderParent('')
+            setNewFolderName('')
+          }
+        }}
+        title={newFolderParent ? `在「${newFolderParent}」下新建笔记文件夹` : '新建笔记文件夹'}
+        width={28}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setNewFolderOpen(false)}>
+              取消
+            </Button>
+            <Button variant="primary" disabled={!normalizeFolderPath(newFolderName)} onClick={createFolder}>
+              创建文件夹
+            </Button>
+          </>
+        }
+      >
+        <Input
+          autoFocus
+          placeholder="例如：Agent工程 / 第3章复盘"
+          aria-label="笔记文件夹名称"
+          value={newFolderName}
+          onChange={e => setNewFolderName(e.target.value)}
+          onKeyDown={e => {
+            if (e.key === 'Enter') createFolder()
+          }}
+        />
+      </Dialog>
+
+      <Dialog
+        open={Boolean(renamingFolder)}
+        onOpenChange={open => {
+          if (!open) setRenamingFolder(null)
+        }}
+        title="重命名笔记文件夹"
+        width={28}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setRenamingFolder(null)}>
+              取消
+            </Button>
+            <Button variant="primary" disabled={!normalizeFolderPath(renameFolderName)} onClick={() => void submitRenameFolder()}>
+              保存名称
+            </Button>
+          </>
+        }
+      >
+        <Input
+          autoFocus
+          placeholder="输入新文件夹名"
+          aria-label="新笔记文件夹名称"
+          value={renameFolderName}
+          onChange={e => setRenameFolderName(e.target.value)}
+          onKeyDown={e => {
+            if (e.key === 'Enter') void submitRenameFolder()
+          }}
+        />
+      </Dialog>
+
       <ImportDialog
         open={importOpen}
         onOpenChange={setImportOpen}

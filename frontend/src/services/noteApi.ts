@@ -22,6 +22,7 @@ export interface NoteItem {
   title: string
   content: string
   note_type?: string | null
+  folder_path?: string | null
   material_id?: number | null
   chapter_id?: number | null
   tags?: string[]
@@ -33,6 +34,7 @@ export interface NoteItem {
 export async function listNotes(params?: {
   q?: string
   note_type?: string
+  folder_path?: string
   link_type?: string
   link_id?: number
   tag?: string
@@ -40,6 +42,7 @@ export async function listNotes(params?: {
   const query = new URLSearchParams()
   if (params?.q) query.set('q', params.q)
   if (params?.note_type) query.set('note_type', params.note_type)
+  if (params?.folder_path !== undefined) query.set('folder_path', params.folder_path)
   if (params?.link_type) query.set('link_type', params.link_type)
   if (params?.link_id !== undefined) query.set('link_id', String(params.link_id))
   if (params?.tag) query.set('tag', params.tag)
@@ -55,6 +58,7 @@ export async function createNote(data: {
   title: string
   content: string
   note_type?: string
+  folder_path?: string | null
   material_id?: number | null
   chapter_id?: number | null
   tags?: string[]
@@ -89,6 +93,18 @@ export async function deleteNote(id: number): Promise<boolean> {
     return true
   } catch {
     return false
+  }
+}
+
+export async function renameNoteFolder(oldPath: string, newPath: string): Promise<{ ok: boolean; updated: number } | null> {
+  try {
+    return await apiFetch<{ ok: boolean; updated: number }>('/api/notes/folders/rename', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ old_path: oldPath, new_path: newPath }),
+    })
+  } catch {
+    return null
   }
 }
 

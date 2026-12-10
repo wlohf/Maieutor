@@ -5,8 +5,10 @@ Features:
     across both direct files and nested subfolders.
   - Natural numeric/Chinese chapter-order sorting (e.g. ``00-前言``, ``01-第01章``,
     ``第2章`` before ``第10章``).
-  - Smart role-based inclusion: auto-includes ``textbook`` & ``notes``, auto-skips
-    ``exam`` & ``reference``, while respecting explicit include/exclude overrides
+  - Smart role-based inclusion: auto-includes authoritative ``textbook`` study
+    materials while auto-skipping personal ``notes``, ``exam``, and ``reference``
+    files (preventing incomplete learner notes from polluting authoritative
+    knowledge maps), while respecting explicit include/exclude overrides
     so future newly uploaded textbooks still auto-join.
   - Deterministic zero-LLM programmatic merger that splices saved chapter mindmaps,
     falls back to chapter outlines, and extracts Markdown headings for plain docs.
@@ -43,7 +45,7 @@ from app.utils.utc import to_utc_iso, utc_now_db, utc_now_iso
 logger = logging.getLogger(__name__)
 
 FOLDER_SEP = " / "
-DEFAULT_INCLUDED_ROLES: frozenset[str] = frozenset({"textbook", "notes"})
+DEFAULT_INCLUDED_ROLES: frozenset[str] = frozenset({"textbook"})
 MAX_MERGED_LINES = 180
 
 _URL_RE = re.compile(r"^https?://", re.IGNORECASE)
@@ -150,8 +152,8 @@ def resolve_folder_inclusion(
     Rules:
       1. Explicitly excluded IDs -> ``False``
       2. Explicitly included IDs -> ``True``
-      3. Otherwise default by ``doc_role``: ``textbook`` and ``notes`` -> ``True``;
-         ``exam`` and ``reference`` -> ``False``.
+      3. Otherwise default by ``doc_role``: authoritative ``textbook`` -> ``True``;
+         personal ``notes``, ``exam`` and ``reference`` -> ``False``.
     """
     included_set = {int(mid) for mid in (record.included_material_ids or [])} if record else set()
     excluded_set = {int(mid) for mid in (record.excluded_material_ids or [])} if record else set()

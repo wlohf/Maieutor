@@ -253,6 +253,77 @@ export function buildMaterialTree<T extends { id: number; title: string }>(
   return { folders, files: rootFiles, allFolders }
 }
 
+/**
+ * Build an identical recursive Obsidian-style folder tree for personal Notes
+ * backed by ``folder_path`` ("Folder / Sub"), reusing the exact same tree shape
+ * as ``buildMaterialTree`` so Materials & Notes share one unified file tree.
+ */
+export function buildNoteTree<T extends { _localId: string; title: string; folder_path?: string | null }>(
+  notes: T[],
+  customFolders: string[] = [],
+): MaterialTreeResult<T> {
+  const rootChildren = new Map<string, MutableTreeNode<T>>()
+  const rootFiles: T[] = []
+  const customSet = new Set<string>()
+  const allFolderSet = new Set<string>()
+
+  const ensureFolder = (segments: string[]): MutableTreeNode<T> => {
+    let siblings = rootChildren
+    let currentPath = ''
+    let node!: MutableTreeNode<T>
+    for (const seg of segments) {
+      currentPath = currentPath ? `${currentPath}${FOLDER_SEP}${seg}` : seg
+      allFolderSet.add(currentPath)
+      let existing = siblings.get(seg)
+      if (!existing) {
+        existing = { name: seg, path: currentPath, childrenMap: new Map(), files: [] }
+        siblings.set(seg, existing)
+      }
+      node = existing
+      siblings = existing.childrenMap
+    }
+    return node
+  }
+
+  for (const cf of customFolders) {
+    const normalized = normalizeFolderPath(cf)
+    if (!normalized) continue
+    customSet.add(normalized)
+    ensureFolder(normalized.split(FOLDER_SEP))
+  }
+
+  for (const n of notes) {
+    const normalized = normalizeFolderPath(n.folder_path ?? '')
+    if (!normalized) {
+      rootFiles.push(n)
+      continue
+    }
+    const target = ensureFolder(normalized.split(FOLDER_SEP))
+    target.files.push(n)
+  }
+
+  const finalize = (map: Map<string, MutableTreeNode<T>>): MaterialTreeNode<T>[] =>
+    [...map.values()]
+      .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN', { numeric: true }))
+      .map(raw => {
+        const children = finalize(raw.childrenMap)
+        const totalCount =
+          raw.files.length + children.reduce((acc, child) => acc + child.totalCount, 0)
+        return {
+          name: raw.name,
+          path: raw.path,
+          totalCount,
+          isCustom: totalCount === 0 && customSet.has(raw.path),
+          children,
+          files: raw.files,
+        }
+      })
+
+  const folders = finalize(rootChildren)
+  const allFolders = [...allFolderSet].sort((a, b) => a.localeCompare(b, 'zh-CN', { numeric: true }))
+  return { folders, files: rootFiles, allFolders }
+}
+
 function readAllDirectoryEntries(
   reader: NonNullable<EntryLike['createReader']> extends () => infer R ? R : never,
 ): Promise<EntryLike[]> {

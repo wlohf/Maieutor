@@ -118,3 +118,13 @@ def classify_doc_role(title: str, content_preview: str | None = None) -> str:
 
     # 4. Default: textbook / chapter / lecture / general study material
     return DEFAULT_DOC_ROLE
+
+
+def is_authoritative_study_material(doc_role: str | None) -> bool:
+    """Return True for authoritative learning materials (non-personal-notes)."""
+    return normalize_doc_role(doc_role) != "notes"
+
+
+def is_ground_truth_curriculum_material(doc_role: str | None) -> bool:
+    """Return True for canonical textbook/lecture sources used for roadmaps & mindmaps."""
+    return normalize_doc_role(doc_role) == "textbook"

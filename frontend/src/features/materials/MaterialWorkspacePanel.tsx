@@ -186,6 +186,12 @@ export function MaterialWorkspacePanel({
         </Notice>
       )}
 
+      {workspace.ground_truth_warning && (
+        <Notice tone="ink" title={tr('个人笔记与权威资料隔离提示')}>
+          <p>{workspace.ground_truth_warning}</p>
+        </Notice>
+      )}
+
       {view === 'mindmap' ? (
         <section className={s.section} aria-label={tr('全书知识导图')}>
           <div className={s.sectionHead}>

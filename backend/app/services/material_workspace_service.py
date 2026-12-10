@@ -461,11 +461,23 @@ async def _serialize_workspace(
     ) if chapters else {}
     book_mindmap = material.book_mindmap_source or build_book_outline_mindmap(material.title, chapters)
     merged = merge_material_mindmaps(material.title, chapters)
+    from app.services.doc_role_service import is_authoritative_study_material, normalize_doc_role
+
+    doc_role = normalize_doc_role(getattr(material, "doc_role", None))
+    is_ground_truth = is_authoritative_study_material(doc_role)
+    ground_truth_warning = (
+        None
+        if is_ground_truth
+        else "当前文档标记为「个人笔记」，AI 学习路线与知识框架建议优先基于权威学习资料（教材/讲义）生成；个人笔记更适合在教练对话和夜间复盘中用于查漏补缺。"
+    )
 
     return {
         "material_id": int(material.id),
         "title": material.title,
         "file_type": material.file_type,
+        "doc_role": doc_role,
+        "is_ground_truth_material": is_ground_truth,
+        "ground_truth_warning": ground_truth_warning,
         "page_count": material.page_count,
         "outline_status": material.outline_status or "pending",
         "is_scanned": (material.outline_status == "scanned"),

@@ -6,7 +6,7 @@ import { tr, trf } from '../../i18n'
 import { useAuthStore } from '../../stores/authStore'
 import { qk } from '../../app/queryClient'
 import { renameBoundProjectFolders, type ChatProject } from '../../services/conversationApi'
-import { Button, Confirm, Dialog, Empty, Field, IconButton, Input, Menu, Notice, Select, Skeleton, toast } from '../../ui'
+import { Button, Confirm, Dialog, Empty, Field, IconButton, Input, Menu, Notice, Segmented, Select, Skeleton, toast } from '../../ui'
 import { getApiErrorMessage } from '../../services/apiClient'
 import type { MaterialItem } from '../../services/materialApi'
 import { usePageChrome } from '../../app/shell/shellStore'
@@ -25,12 +25,18 @@ import {
 import {
   FOLDER_SEP,
   buildMaterialTree,
+  buildNoteTree,
   extractDroppedFilesWithMeta,
   normalizeFolderPath,
   parseMaterialPath,
   type CollectedUploadFile,
   type MaterialTreeNode,
 } from './folderDrop'
+import { useOfflineNotes, type OfflineNoteItem } from '../../hooks/useOfflineNotes'
+import { renameNoteFolder } from '../../services/noteApi'
+import { syncEngine } from '../../sync/SyncEngine'
+import { NoteTreeSection } from './NoteTreeSection'
+import { EmbeddedNoteEditor } from './EmbeddedNoteEditor'
 import { MATERIAL_LIMIT, useContentSearch, useMaterialsLibrary, type UploadJob } from './useMaterials'
 import { useMaterialUploadStore } from './materialUploadStore'
 import { MaterialReader } from './MaterialReader'
@@ -40,6 +46,7 @@ import { FolderProjectDialog } from './FolderProjectDialog'
 import s from './materials.module.css'
 
 type ProjectFilter = 'all' | 'none' | number
+type LibraryScope = 'all' | 'materials' | 'notes'
 
 export function MaterialsPage() {
   const navigate = useNavigate()
@@ -85,6 +92,35 @@ export function MaterialsPage() {
   const [draggingMaterialId, setDraggingMaterialId] = useState<number | null>(null)
   const [dropFolderPath, setDropFolderPath] = useState<string | null>(null)
   const [urlImporting, setUrlImporting] = useState(false)
+  const [libraryScope, setLibraryScope] = useState<LibraryScope>('all')
+  const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null)
+  const offlineNotes = useOfflineNotes()
+  const noteCustomFolderKey = `maieutor:note-custom-folders:${userId ?? 'guest'}`
+  const [customNoteFolders, setCustomNoteFolders] = useState<string[]>(() => {
+    try {
+      const raw = window.localStorage.getItem(noteCustomFolderKey)
+      const parsed = raw ? JSON.parse(raw) : []
+      return Array.isArray(parsed) ? parsed.map(x => normalizeFolderPath(String(x))).filter(Boolean) : []
+    } catch {
+      return []
+    }
+  })
+  const [expandedNoteFolders, setExpandedNoteFolders] = useState<Set<string>>(() => new Set())
+  const [newNoteFolderOpen, setNewNoteFolderOpen] = useState(false)
+  const [newNoteFolderParent, setNewNoteFolderParent] = useState('')
+  const [newNoteFolderName, setNewNoteFolderName] = useState('')
+  const [renamingNoteFolder, setRenamingNoteFolder] = useState<string | null>(null)
+  const [renameNoteFolderName, setRenameNoteFolderName] = useState('')
+
+  const saveCustomNoteFolders = (next: string[]) => {
+    const unique = Array.from(new Set(next.map(normalizeFolderPath).filter(Boolean)))
+    setCustomNoteFolders(unique)
+    try {
+      window.localStorage.setItem(noteCustomFolderKey, JSON.stringify(unique))
+    } catch {
+      // Ignore storage errors.
+    }
+  }
 
   const saveCustomFolders = (next: string[]) => {
     const unique = Array.from(new Set(next.map(normalizeFolderPath).filter(Boolean)))
@@ -122,6 +158,7 @@ export function MaterialsPage() {
   const activeFolderMindmap = params.get('folder_mindmap') || null
 
   const openFolderMindmap = (folderPath: string) => {
+    setSelectedNoteId(null)
     const next = new URLSearchParams(params)
     next.set('folder_mindmap', folderPath)
     setParams(next)
@@ -134,6 +171,7 @@ export function MaterialsPage() {
   }
 
   const select = (id: number | null) => {
+    if (id != null) setSelectedNoteId(null)
     const next = new URLSearchParams(params)
     next.delete('folder_mindmap')
     if (id !== selectedId) {
@@ -146,14 +184,22 @@ export function MaterialsPage() {
     setParams(next, { replace: id != null && selectedId != null })
   }
 
+  const selectNote = (note: OfflineNoteItem) => {
+    setSelectedNoteId(note._localId)
+    const next = new URLSearchParams(params)
+    next.delete('folder_mindmap')
+    next.delete('id')
+    setParams(next, { replace: true })
+  }
+
   // Desktop: open the newest material by default so the reader is never blank.
   useEffect(() => {
-    if (!activeFolderMindmap && selectedId == null && items.length > 0 && window.matchMedia('(min-width: 821px)').matches) {
+    if (!activeFolderMindmap && !selectedNoteId && selectedId == null && items.length > 0 && window.matchMedia('(min-width: 821px)').matches) {
       const next = new URLSearchParams(params)
       next.set('id', String(sortMaterials(items, 'recent')[0].id))
       setParams(next, { replace: true })
     }
-  }, [items.length, selectedId, activeFolderMindmap])
+  }, [items.length, selectedId, activeFolderMindmap, selectedNoteId])
 
   // /materials?upload=1 (from 今天 / onboarding) opens the file picker.
   useEffect(() => {
@@ -168,6 +214,117 @@ export function MaterialsPage() {
     () => sortMaterials(filterMaterials(items, { query: mode === 'title' ? query : '', kind: 'all', projectId: project }), 'recent'),
     [items, query, mode, project],
   )
+  const filteredNotes = useMemo(() => {
+    const q = mode === 'title' ? query.trim().toLowerCase() : ''
+    if (!q) return offlineNotes.notes
+    return offlineNotes.notes.filter(
+      n =>
+        (n.title || '').toLowerCase().includes(q)
+        || (n.folder_path || '').toLowerCase().includes(q)
+        || (n.tags || []).some(t => t.toLowerCase().includes(q)),
+    )
+  }, [offlineNotes.notes, query, mode])
+  const noteTreeMeta = useMemo(
+    () => buildNoteTree(filteredNotes, customNoteFolders),
+    [filteredNotes, customNoteFolders],
+  )
+  const selectedNote = useMemo(
+    () => offlineNotes.notes.find(n => n._localId === selectedNoteId) ?? null,
+    [offlineNotes.notes, selectedNoteId],
+  )
+
+  const toggleNoteFolder = (path: string) => {
+    setExpandedNoteFolders(prev => {
+      const next = new Set(prev)
+      if (next.has(path)) next.delete(path)
+      else next.add(path)
+      return next
+    })
+  }
+
+  const expandNoteFolderAncestors = (path: string) => {
+    const segs = normalizeFolderPath(path).split(FOLDER_SEP).filter(Boolean)
+    if (segs.length === 0) return
+    setExpandedNoteFolders(prev => {
+      const next = new Set(prev)
+      for (let i = 1; i <= segs.length; i++) next.add(segs.slice(0, i).join(FOLDER_SEP))
+      return next
+    })
+  }
+
+  const handleCreateNoteInFolder = async (folderPath = '') => {
+    const clean = normalizeFolderPath(folderPath)
+    try {
+      const created = await offlineNotes.createNote({
+        title: '新笔记',
+        content: '',
+        note_type: 'general',
+        folder_path: clean || null,
+        tags: [],
+      })
+      if (clean) expandNoteFolderAncestors(clean)
+      selectNote(created)
+      toast.success(clean ? `已在「${clean}」下新建笔记` : '已新建个人笔记')
+    } catch {
+      toast.error('新建笔记失败')
+    }
+  }
+
+  const handleMoveNoteToFolder = async (note: OfflineNoteItem, targetFolderPath: string) => {
+    const clean = normalizeFolderPath(targetFolderPath)
+    await offlineNotes.updateNote(note._localId, { folder_path: clean || null })
+    if (clean) expandNoteFolderAncestors(clean)
+    toast.success(clean ? `已移入「${clean}」` : '已移至笔记根目录')
+  }
+
+  const handleDeleteNote = async (note: OfflineNoteItem) => {
+    await offlineNotes.deleteNote(note._localId)
+    if (selectedNoteId === note._localId) setSelectedNoteId(null)
+    toast.success('已删除笔记')
+  }
+
+  const createNoteFolder = () => {
+    const cleanInput = normalizeFolderPath(newNoteFolderName)
+    if (!cleanInput) return
+    const fullPath = normalizeFolderPath(newNoteFolderParent ? `${newNoteFolderParent}/${cleanInput}` : cleanInput)
+    if (!fullPath) return
+    saveCustomNoteFolders([...customNoteFolders, fullPath])
+    expandNoteFolderAncestors(fullPath)
+    setNewNoteFolderParent('')
+    setNewNoteFolderName('')
+    setNewNoteFolderOpen(false)
+    toast.success(`已新建笔记文件夹「${fullPath}」`)
+  }
+
+  const submitRenameNoteFolder = async () => {
+    if (!renamingNoteFolder) return
+    const nextLeaf = normalizeFolderPath(renameNoteFolderName)
+    if (!nextLeaf) return
+    const parentSegs = renamingNoteFolder.split(FOLDER_SEP).slice(0, -1)
+    const nextPath = normalizeFolderPath([...parentSegs, nextLeaf].join(FOLDER_SEP))
+    if (!nextPath || nextPath === renamingNoteFolder) {
+      setRenamingNoteFolder(null)
+      return
+    }
+    const prefix = `${renamingNoteFolder}${FOLDER_SEP}`
+    const affected = offlineNotes.notes.filter(
+      n => n.folder_path === renamingNoteFolder || (n.folder_path ?? '').startsWith(prefix),
+    )
+    for (const n of affected) {
+      const cur = n.folder_path ?? ''
+      const updatedPath = cur === renamingNoteFolder ? nextPath : `${nextPath}${FOLDER_SEP}${cur.slice(prefix.length)}`
+      await offlineNotes.updateNote(n._localId, { folder_path: updatedPath })
+    }
+    void renameNoteFolder(renamingNoteFolder, nextPath)
+    saveCustomNoteFolders(
+      customNoteFolders.map(fp =>
+        fp === renamingNoteFolder ? nextPath : fp.startsWith(prefix) ? `${nextPath}${FOLDER_SEP}${fp.slice(prefix.length)}` : fp,
+      ),
+    )
+    expandNoteFolderAncestors(nextPath)
+    setRenamingNoteFolder(null)
+    toast.success(`已重命名为「${nextPath}」`)
+  }
   const search = useContentSearch(query, mode === 'content')
   const toggleBulkSelected = (id: number, checked: boolean) => {
     setBulkSelected(current => {
@@ -470,13 +627,28 @@ export function MaterialsPage() {
         <div className={s.shelfHead}>
           <div className={s.shelfTitleRow}>
             <h1 className={s.shelfTitle}>资料库</h1>
-            <span className={s.shelfCount}>{items.length}</span>
+            <span className={s.shelfCount}>{items.length + offlineNotes.notes.length}</span>
             <span className={s.shelfTitleEnd}>
               <IconButton label={mode === 'title' ? '改为搜正文' : '改为搜标题'} size="sm" active={mode === 'content'} onClick={() => setMode(m => (m === 'title' ? 'content' : 'title'))}>
                 {mode === 'content' ? <TextSearch /> : <FileSearch />}
               </IconButton>
             </span>
           </div>
+          {mode === 'title' && (
+            <div className={s.librarySeg}>
+              <Segmented
+                ariaLabel="切换知识库视图"
+                size="sm"
+                value={libraryScope}
+                onChange={v => setLibraryScope(v as LibraryScope)}
+                options={[
+                  { value: 'all', label: '全部' },
+                  { value: 'materials', label: `资料 ${items.length}` },
+                  { value: 'notes', label: `笔记 ${offlineNotes.notes.length}` },
+                ]}
+              />
+            </div>
+          )}
           <Input
             size="sm"
             prefix={<Search />}
@@ -586,7 +758,22 @@ export function MaterialsPage() {
 
           {mode === 'content' ? (
             <ContentResults query={query} search={search} onOpen={id => select(id)} />
-          ) : lib.list.isLoading ? (
+          ) : (
+            <>
+              {libraryScope !== 'notes' && (
+                <>
+                  {libraryScope === 'all' && (
+                    <div className={s.libraryGroupHead}>
+                      <span className={s.libraryGroupTitle}>学习资料</span>
+                      <span
+                        className={s.libraryRoleHint}
+                        title="AI 学习路线、知识框架导图与测验出题严格基于学习资料生成"
+                      >
+                        权威基准
+                      </span>
+                    </div>
+                  )}
+                  {lib.list.isLoading ? (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '4px 8px' }} aria-busy="true" aria-label="正在加载资料">
               {[0, 1, 2, 3].map(i => (
                 <div key={i} style={{ display: 'grid', gridTemplateColumns: '36px 1fr', gap: 12 }}>
@@ -865,6 +1052,72 @@ export function MaterialsPage() {
               ))}
             </ul>
           )}
+                </>
+              )}
+
+              {libraryScope !== 'materials' && (
+                <section className={s.notesTreeGroup} aria-label="我的笔记">
+                  <div className={s.libraryGroupHead}>
+                    <span className={s.libraryGroupTitle}>我的笔记</span>
+                    <span
+                      className={s.libraryRoleHint}
+                      data-role="note"
+                      title="个人输出记录；不作为学习路线真值，教练对话与夜间复盘会结合权威资料帮你查漏"
+                    >
+                      个人输出
+                    </span>
+                    <span className={s.libraryGroupActions}>
+                      <IconButton
+                        label="新建个人笔记"
+                        size="sm"
+                        onClick={() => void handleCreateNoteInFolder('')}
+                      >
+                        <FilePlus2 />
+                      </IconButton>
+                      <IconButton
+                        label="新建笔记文件夹"
+                        size="sm"
+                        onClick={() => {
+                          setNewNoteFolderParent('')
+                          setNewNoteFolderName('')
+                          setNewNoteFolderOpen(true)
+                        }}
+                      >
+                        <FolderPlus />
+                      </IconButton>
+                    </span>
+                  </div>
+                  {filteredNotes.length === 0 && customNoteFolders.length === 0 ? (
+                    <p className={s.notesTreeEmpty}>
+                      还没有个人笔记，点击右上角新建，支持与资料库一致的嵌套文件夹管理。
+                    </p>
+                  ) : (
+                    <NoteTreeSection
+                      notes={filteredNotes}
+                      customFolders={customNoteFolders}
+                      expandedFolders={expandedNoteFolders}
+                      selectedLocalId={selectedNoteId}
+                      onToggleFolder={toggleNoteFolder}
+                      onSelectNote={selectNote}
+                      onCreateNoteInFolder={fp => void handleCreateNoteInFolder(fp)}
+                      onCreateSubfolder={parentPath => {
+                        setNewNoteFolderParent(parentPath)
+                        setNewNoteFolderName('')
+                        setNewNoteFolderOpen(true)
+                      }}
+                      onRenameFolder={folderPath => {
+                        const leaf = folderPath.split(FOLDER_SEP).filter(Boolean).pop() ?? folderPath
+                        setRenamingNoteFolder(folderPath)
+                        setRenameNoteFolderName(leaf)
+                      }}
+                      onMoveNoteToFolder={(n, fp) => void handleMoveNoteToFolder(n, fp)}
+                      onDeleteNote={n => void handleDeleteNote(n)}
+                    />
+                  )}
+                </section>
+              )}
+            </>
+          )}
           {items.length >= MATERIAL_LIMIT && mode === 'title' && <p className={s.shelfNote}>只显示最近加入的 {MATERIAL_LIMIT} 份资料。</p>}
           {items.length === 0 && mode === 'title' && !lib.list.isLoading && !lib.list.isError && (
             <p className={s.shelfNote}>支持拖入 PDF、Word（.docx）、PPT、EPUB、Markdown、TXT、图片（PNG/JPG/GIF/WebP/SVG）、代码文件或 ZIP 压缩包。图片可直接预览，也可被 Markdown 相对路径链接引用。</p>
@@ -910,6 +1163,17 @@ export function MaterialsPage() {
           folderPath={activeFolderMindmap}
           onBack={closeFolderMindmap}
           onOpenMaterial={id => select(id)}
+        />
+      ) : selectedNote ? (
+        <EmbeddedNoteEditor
+          key={selectedNote._localId}
+          note={selectedNote}
+          allFolders={noteTreeMeta.allFolders}
+          onSave={async (localId, data) => {
+            await offlineNotes.updateNote(localId, data)
+            void syncEngine.syncAll()
+          }}
+          onDelete={handleDeleteNote}
         />
       ) : selected ? (
         <MaterialReader
@@ -1298,6 +1562,70 @@ export function MaterialsPage() {
         projects={lib.projects.data ?? []}
         onClose={() => setProjectLinkingFolder(null)}
       />
+
+      <Dialog
+        open={newNoteFolderOpen}
+        onOpenChange={open => {
+          setNewNoteFolderOpen(open)
+          if (!open) {
+            setNewNoteFolderParent('')
+            setNewNoteFolderName('')
+          }
+        }}
+        title={newNoteFolderParent ? `在「${newNoteFolderParent}」下新建笔记文件夹` : '新建笔记文件夹'}
+        width={28}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setNewNoteFolderOpen(false)}>
+              取消
+            </Button>
+            <Button variant="primary" disabled={!normalizeFolderPath(newNoteFolderName)} onClick={createNoteFolder}>
+              创建文件夹
+            </Button>
+          </>
+        }
+      >
+        <Input
+          autoFocus
+          placeholder="例如：Agent工程 / 第3章复盘"
+          aria-label="笔记文件夹名称"
+          value={newNoteFolderName}
+          onChange={e => setNewNoteFolderName(e.target.value)}
+          onKeyDown={e => {
+            if (e.key === 'Enter') createNoteFolder()
+          }}
+        />
+      </Dialog>
+
+      <Dialog
+        open={Boolean(renamingNoteFolder)}
+        onOpenChange={open => {
+          if (!open) setRenamingNoteFolder(null)
+        }}
+        title="重命名笔记文件夹"
+        width={28}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setRenamingNoteFolder(null)}>
+              取消
+            </Button>
+            <Button variant="primary" disabled={!normalizeFolderPath(renameNoteFolderName)} onClick={() => void submitRenameNoteFolder()}>
+              保存名称
+            </Button>
+          </>
+        }
+      >
+        <Input
+          autoFocus
+          placeholder="输入新文件夹名"
+          aria-label="新笔记文件夹名称"
+          value={renameNoteFolderName}
+          onChange={e => setRenameNoteFolderName(e.target.value)}
+          onKeyDown={e => {
+            if (e.key === 'Enter') void submitRenameNoteFolder()
+          }}
+        />
+      </Dialog>
 
       <Dialog
         open={urlDialogOpen}

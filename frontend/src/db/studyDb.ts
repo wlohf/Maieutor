@@ -23,6 +23,7 @@ export interface LocalNote extends SyncMeta {
   title: string
   content: string
   note_type: string | null
+  folder_path?: string | null
   material_id: number | null
   chapter_id: number | null
   tags: string   // JSON-encoded string[]

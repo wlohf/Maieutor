@@ -17,6 +17,7 @@ class Note(Base):
     content = Column(Text, comment="Markdown 内容")
     tags = Column(Text, comment="JSON 标签数组")
     note_type = Column(String(20), comment="笔记类型: general, summary, review")
+    folder_path = Column(String(500), nullable=True, index=True, comment="笔记虚拟目录路径（与资料库一致，使用 ' / ' 分隔）")
     source_path = Column(String(500), nullable=True, index=True, comment="外部来源路径（Obsidian vault 相对路径，用于增量同步幂等键）")
     source_vault_id = Column(String(160), nullable=True, index=True, comment="外部 vault 的稳定文件系统标识")
     source_file_id = Column(String(160), nullable=True, index=True, comment="vault 内文件的稳定文件系统标识")

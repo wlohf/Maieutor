@@ -298,9 +298,15 @@ export function useNotesEditor() {
     }
   }, [active, clearDraftTimer, content, tags, title, updateNote])
 
-  const create = useCallback(async () => {
+  const create = useCallback(async (folderPath?: string | null) => {
     const tag = folder.startsWith('tag:') ? folder.slice(4) : ''
-    const created = await createNote({ title: '新笔记', content: '', note_type: 'general', tags: tag ? [tag] : [] })
+    const created = await createNote({
+      title: '新笔记',
+      content: '',
+      note_type: 'general',
+      folder_path: folderPath ? folderPath.trim() || null : null,
+      tags: tag ? [tag] : [],
+    })
     openCreated(created)
     return created
   }, [createNote, folder, openCreated])
@@ -353,5 +359,7 @@ export function useNotesEditor() {
     remove,
     discardDraft,
     createNote,
+    updateNote,
+    deleteNote,
   }
 }
