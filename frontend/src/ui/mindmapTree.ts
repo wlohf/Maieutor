@@ -1,13 +1,21 @@
 import type { MindmapNode, MindmapRelation } from './MindmapCanvas'
 
-/** Sanitize a node label so serialized Mermaid mindmap source always parses cleanly. */
+/** Sanitize a node label while preserving explicit multi-line breaks (`\n`). */
 export function sanitizeNodeLabel(raw: string): string {
-  const compact = String(raw || '')
-    .replace(/[\r\n\t`]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-  if (!compact) return '未命名节点'
-  return compact
+  const lines = String(raw || '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .split('\n')
+    .map(line =>
+      line
+        .replace(/[\t`]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim(),
+    )
+    .filter(Boolean)
+  if (lines.length === 0) return '未命名节点'
+  return lines
+    .join('\n')
     .replace(/\(/g, '（')
     .replace(/\)/g, '）')
     .replace(/\[/g, '【')
@@ -15,7 +23,11 @@ export function sanitizeNodeLabel(raw: string): string {
     .replace(/\{/g, '｛')
     .replace(/\}/g, '｝')
     .replace(/"/g, "'")
-    .slice(0, 80)
+    .slice(0, 160)
+}
+
+function encodeMermaidLabel(label: string): string {
+  return sanitizeNodeLabel(label).replace(/\n+/g, '<br/>')
 }
 
 function sanitizeMetaSegment(raw: string, maxLen = 280): string {
@@ -231,7 +243,7 @@ export function serializeMindmapToMermaid(
 ): string {
   const lines: string[] = [
     'mindmap',
-    `  root((${sanitizeNodeLabel(root.label)}))`,
+    `  root((${encodeMermaidLabel(root.label)}))`,
   ]
   const imgLines: string[] = []
   const noteLines: string[] = []
@@ -250,10 +262,10 @@ export function serializeMindmapToMermaid(
     }
   }
 
-  recordMeta(root, sanitizeNodeLabel(root.label))
+  recordMeta(root, encodeMermaidLabel(root.label))
 
   const walk = (node: MindmapNode, indent: number) => {
-    const clean = sanitizeNodeLabel(node.label)
+    const clean = encodeMermaidLabel(node.label)
     lines.push(`${' '.repeat(indent)}${clean}`)
     recordMeta(node, clean)
     for (const child of node.children) {

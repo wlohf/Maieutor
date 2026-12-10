@@ -407,52 +407,61 @@ export function wrapTextLines(
   fontSize: number,
   fontWeight: number,
 ): { lines: string[]; maxWidth: number } {
-  const cleaned = text.replace(/\s+/g, ' ').trim()
-  if (!cleaned) return { lines: [''], maxWidth: 0 }
-  const singleWidth = measureTextPx(cleaned, fontSize, fontWeight)
-  if (singleWidth <= maxLinePx) {
-    return { lines: [cleaned], maxWidth: singleWidth }
-  }
+  const paragraphs = text
+    .replace(/\r\n?/g, '\n')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .split('\n')
+    .map(p => p.replace(/\s+/g, ' ').trim())
+    .filter(Boolean)
+  if (paragraphs.length === 0) return { lines: [''], maxWidth: 0 }
 
-  const tokens = tokenizeForWrap(cleaned)
   const lines: string[] = []
-  let current = ''
-
-  const pushCurrent = () => {
-    const trimmed = current.trim()
-    if (trimmed) lines.push(trimmed)
-    current = ''
-  }
-
-  for (const rawTok of tokens) {
-    const candidate = current ? `${current}${rawTok}` : rawTok
-    if (measureTextPx(candidate.trimEnd(), fontSize, fontWeight) <= maxLinePx) {
-      current = candidate
+  for (const para of paragraphs) {
+    const singleWidth = measureTextPx(para, fontSize, fontWeight)
+    if (singleWidth <= maxLinePx) {
+      lines.push(para)
       continue
     }
-    if (current.trim()) {
-      pushCurrent()
+
+    const tokens = tokenizeForWrap(para)
+    let current = ''
+
+    const pushCurrent = () => {
+      const trimmed = current.trim()
+      if (trimmed) lines.push(trimmed)
+      current = ''
     }
-    const piece = rawTok.trimStart()
-    if (measureTextPx(piece.trimEnd(), fontSize, fontWeight) <= maxLinePx) {
-      current = piece
-      continue
-    }
-    // Single token wider than maxLinePx (e.g. long identifier): split safely by character.
-    let chunk = ''
-    for (const ch of piece) {
-      if (chunk && measureTextPx(chunk + ch, fontSize, fontWeight) > maxLinePx) {
-        lines.push(chunk)
-        chunk = ch
-      } else {
-        chunk += ch
+
+    for (const rawTok of tokens) {
+      const candidate = current ? `${current}${rawTok}` : rawTok
+      if (measureTextPx(candidate.trimEnd(), fontSize, fontWeight) <= maxLinePx) {
+        current = candidate
+        continue
       }
+      if (current.trim()) {
+        pushCurrent()
+      }
+      const piece = rawTok.trimStart()
+      if (measureTextPx(piece.trimEnd(), fontSize, fontWeight) <= maxLinePx) {
+        current = piece
+        continue
+      }
+      // Single token wider than maxLinePx (e.g. long identifier): split safely by character.
+      let chunk = ''
+      for (const ch of piece) {
+        if (chunk && measureTextPx(chunk + ch, fontSize, fontWeight) > maxLinePx) {
+          lines.push(chunk)
+          chunk = ch
+        } else {
+          chunk += ch
+        }
+      }
+      current = chunk
     }
-    current = chunk
+    pushCurrent()
   }
-  pushCurrent()
 
-  if (lines.length === 0) lines.push(cleaned)
+  if (lines.length === 0) lines.push(paragraphs[0])
   let maxWidth = 0
   for (const line of lines) {
     maxWidth = Math.max(maxWidth, measureTextPx(line, fontSize, fontWeight))
@@ -1115,7 +1124,7 @@ export const MindmapCanvas = forwardRef<
   const [draftDetail, setDraftDetail] = useState('')
   const [selectAllOnFocus, setSelectAllOnFocus] = useState(false)
   const [lightboxOpen, setLightboxOpen] = useState(false)
-  const labelInputRef = useRef<HTMLInputElement | null>(null)
+  const labelInputRef = useRef<HTMLTextAreaElement | null>(null)
   const detailInputRef = useRef<HTMLTextAreaElement | null>(null)
   const cancelEditRef = useRef(false)
   const pendingEditNodeIdRef = useRef<string | null>(null)
@@ -1202,6 +1211,16 @@ export const MindmapCanvas = forwardRef<
       setSelectAllOnFocus(false)
     }
   }, [editingNodeId, selectAllOnFocus])
+
+  useLayoutEffect(() => {
+    const el = labelInputRef.current
+    if (!editingNodeId || !el) return
+    const minH = Number(el.dataset.minHeight || 34)
+    const maxH = Number(el.dataset.maxHeight || 200)
+    el.style.height = 'auto'
+    const nextH = Math.max(minH, Math.min(maxH, el.scrollHeight + 4))
+    el.style.height = `${nextH}px`
+  }, [editingNodeId, draftLabel])
 
   useEffect(() => {
     if (!editingDetailNodeId) return
@@ -2011,31 +2030,36 @@ export const MindmapCanvas = forwardRef<
         const vpH = viewportRef.current?.clientHeight || 440
         const screenX = transform.x + editingLayoutItem.x * transform.scale
         const screenY = transform.y + editingLayoutItem.y * transform.scale
-        const boxW = Math.max(editingLayoutItem.w * transform.scale + 16, 136)
-        const boxH = Math.max(editingLayoutItem.h * transform.scale, 30)
+        const maxBoxW = Math.max(180, Math.min(340, vpW - 20))
+        const boxW = Math.min(maxBoxW, Math.max(editingLayoutItem.w * transform.scale + 36, 200))
+        const minBoxH = Math.max(Math.round(editingLayoutItem.h * transform.scale), 34)
         const left = Math.max(8, Math.min(vpW - boxW - 8, screenX - 4))
-        const top = Math.max(8, Math.min(vpH - boxH - 8, screenY))
-        const fs = Math.max(12, Math.min(18, Math.round(editingLayoutItem.fontSize * transform.scale)))
+        const top = Math.max(8, Math.min(vpH - minBoxH - 16, screenY))
+        const maxBoxH = Math.max(minBoxH + 24, Math.min(220, vpH - top - 14))
+        const fs = Math.max(12.5, Math.min(18, Math.round(editingLayoutItem.fontSize * transform.scale)))
         return (
-          <input
+          <textarea
             ref={labelInputRef}
-            type="text"
+            rows={1}
             className={s.inlineNodeInput}
             style={{
               left: `${Math.round(left)}px`,
               top: `${Math.round(top)}px`,
               width: `${Math.round(boxW)}px`,
-              height: `${Math.round(boxH)}px`,
+              minHeight: `${minBoxH}px`,
+              maxHeight: `${Math.round(maxBoxH)}px`,
               fontSize: `${fs}px`,
               fontWeight: editingLayoutItem.fontWeight,
             }}
+            data-min-height={minBoxH}
+            data-max-height={Math.round(maxBoxH)}
             data-mm-interactive="true"
             aria-label="编辑节点文字"
             value={draftLabel}
             onChange={e => setDraftLabel(e.target.value)}
             onBlur={() => commitInlineEdit(false)}
             onKeyDown={e => {
-              if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault()
                 commitInlineEdit(true)
               } else if (e.key === 'Tab' && !e.nativeEvent.isComposing) {

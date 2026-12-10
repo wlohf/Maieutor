@@ -120,17 +120,18 @@ describe('Graphical mindmap editing inside RichVisualBlock & MindmapBlockCard', 
       findBtn('子节点')!.click()
     })
     expect(host.querySelector('[role="dialog"]')).toBeNull()
-    const input = host.querySelector<HTMLInputElement>('input[aria-label="编辑节点文字"]')!
+    const input = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="编辑节点文字"]')!
     expect(input).not.toBeNull()
-    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
     await act(async () => {
-      setter.call(input, '雅可比矩阵')
+      setter.call(input, '雅可比矩阵\n链式求导规则')
       input.dispatchEvent(new Event('input', { bubbles: true }))
     })
     await act(async () => {
       input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
     })
     expect(host.textContent).toContain('雅可比矩阵')
+    expect(host.textContent).toContain('链式求导规则')
 
     // Delete the newly added node via micro-pill trash icon, then Undo it back
     const delBtn = host.querySelector<HTMLButtonElement>('button[aria-label="删除"]')!
@@ -186,8 +187,8 @@ describe('Graphical mindmap editing inside RichVisualBlock & MindmapBlockCard', 
     await act(async () => {
       findBtn('同级')!.click()
     })
-    const input = host.querySelector<HTMLInputElement>('input[aria-label="编辑节点文字"]')!
-    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    const input = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="编辑节点文字"]')!
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
     await act(async () => {
       setter.call(input, '上下文裁剪')
       input.dispatchEvent(new Event('input', { bubbles: true }))
@@ -243,7 +244,7 @@ describe('Graphical mindmap editing inside RichVisualBlock & MindmapBlockCard', 
     // setPointerCapture must NOT be called on a non-drag click/dblclick
     expect(setCap).not.toHaveBeenCalled()
     // Double-clicking a node even before clicking "编辑导图" opens the inline node editor directly
-    const input = host.querySelector<HTMLInputElement>('input[aria-label="编辑节点文字"]')
+    const input = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="编辑节点文字"]')
     expect(input).not.toBeNull()
     expect(input!.value).toBe('因果掩码')
   })
