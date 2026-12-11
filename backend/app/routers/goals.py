@@ -229,6 +229,17 @@ async def create_goal(
         goal_id=int(goal.id),
         dedupe_key=f"goal.created:{goal.id}",
     )
+    try:
+        from app.services.anchor_case_service import ensure_anchor_case_for_goal
+
+        await ensure_anchor_case_for_goal(
+            db,
+            user_id=int(current_user.id),
+            goal=goal,
+            material_title=material_title,
+        )
+    except Exception:
+        pass
     item = _goal_item(goal, material_title=material_title)
     await complete_idempotent_operation(db, operation, item)
     return item
@@ -703,6 +714,14 @@ async def delete_goal(
 
     # ReviewSchedule belongs to the user's chapter, not to a goal referencing it.
     # Preserve FSRS and archive state even when this is the last referencing goal.
+    from app.models.anchor_case import AnchorCase
+    await db.execute(
+        delete(AnchorCase).where(
+            AnchorCase.user_id == int(current_user.id),
+            AnchorCase.owner_type == "goal",
+            AnchorCase.owner_id == int(goal.id),
+        )
+    )
 
     await db.delete(goal)
     await flush_sync_mutation(db)

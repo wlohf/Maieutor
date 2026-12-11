@@ -1161,7 +1161,10 @@ async def chat_send(
             material_id=(int(conv_obj.material_id) if (conv_obj and conv_obj.material_id) else (body.material_id or (manual_ids[0] if manual_ids else None))),
             chapter_id=(int(conv_obj.chapter_id) if (conv_obj and conv_obj.chapter_id) else None),
             query=body.message or "",
+            allow_auto_create=True,
         )
+        if anchor_card and anchor_card.get("auto_created"):
+            await db.commit()
         if anchor_card and anchor_card.get("prompt_block"):
             system_prompt += "\n" + anchor_card["prompt_block"]
     except Exception:
@@ -1795,7 +1798,10 @@ async def chat_send_sync(
             material_id=(int(conv_obj_sync.material_id) if (conv_obj_sync and conv_obj_sync.material_id) else body.material_id),
             chapter_id=(int(conv_obj_sync.chapter_id) if (conv_obj_sync and conv_obj_sync.chapter_id) else None),
             query=body.message or "",
+            allow_auto_create=True,
         )
+        if anchor_card_sync and anchor_card_sync.get("auto_created"):
+            await db.commit()
         if anchor_card_sync and anchor_card_sync.get("prompt_block"):
             system_prompt += "\n" + anchor_card_sync["prompt_block"]
     except Exception:

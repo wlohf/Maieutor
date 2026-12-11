@@ -6271,5 +6271,18 @@
   "我的理解总结": "My summary",
   "用自己的话总结这轮对系统或底层原理的认知变化": "Summarize in your own words what changed in your mental model",
   "主线演进案例不存在": "Evolving anchor case not found.",
-  "主线案例已被其他操作更新，请刷新后重试": "Anchor case was updated elsewhere. Please refresh and try again."
+  "主线案例已被其他操作更新，请刷新后重试": "Anchor case was updated elsewhere. Please refresh and try again.",
+  "主线案例设置已更新": "Anchor case preferences updated",
+  "更新主线案例设置失败": "Failed to update anchor case preferences",
+  "已暂停本目标的主线案例自动跟随": "Auto-following paused for this goal",
+  "已恢复主线案例自动跟随": "Auto-following resumed for this goal",
+  "更新主线案例状态失败": "Failed to update anchor case status",
+  "本目标的主线演进案例已暂停自动跟随": "Evolving anchor case auto-following is paused for this goal",
+  "恢复自动跟随": "Resume auto-follow",
+  "暂停自动跟随": "Pause auto-follow",
+  "自动路由": "Auto-routed",
+  "调整主线模式": "Adjust anchor mode",
+  "调整主线模式与偏好": "Adjust Anchor Mode & Preferences",
+  "默认由系统与教练根据目标和对话自动路由，仅在你想手动覆盖时调整。": "Automatically routed by the system and coach based on your goal and dialogue. Adjust only if you want to override.",
+  "教练默认按全局知识框架与概念关联组织讲解，不强行编造案例；若后续对话适合演进系统、问题链或场景复盘，教练会自动切换。": "The coach teaches along your global knowledge framework and concept links without forcing artificial cases, and will automatically upgrade if an evolving system, problem chain, or scenario fits better."
 }

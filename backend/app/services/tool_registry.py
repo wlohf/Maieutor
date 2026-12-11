@@ -340,7 +340,7 @@ class AnchorModuleUpdateArg(ToolArguments):
 
 
 class UpdateAnchorCaseArguments(ToolArguments):
-    action: Literal["init", "evolve", "refactor", "no_case_change"] = "evolve"
+    action: Literal["init", "evolve", "refactor", "no_case_change", "reconfigure"] = "evolve"
     goal_id: int | None = Field(default=None, gt=0)
     case_id: int | None = Field(default=None, gt=0)
     title: str | None = Field(default=None, max_length=200)
@@ -358,7 +358,7 @@ class UpdateAnchorCaseArguments(ToolArguments):
 
 COACH_READ_TOOLS['get_anchor_case'] = ToolSpec(
     'get_anchor_case',
-    '读取当前目标的主线演进案例蓝图（含各模块的案例状态、用户真实掌握投影、关键设计决策、备选方案与待解隐患）；'
+    '读取（或在活跃目标尚未建立时自动路由初始化）当前目标的主线演进案例蓝图（含各模块的案例状态、用户真实掌握投影、关键设计决策、备选方案与待解隐患）；'
     '传 include_history=true 可按需查看历史演进 Diff（不默认塞进上下文）。',
     GetAnchorCaseArguments,
     permission='owner_read',
@@ -370,8 +370,8 @@ COACH_READ_TOOLS['get_anchor_case'] = ToolSpec(
 
 COACH_READ_TOOLS['update_anchor_case'] = ToolSpec(
     'update_anchor_case',
-    '推进或记录当前目标的主线演进案例（支持 init 初始化、evolve 演进、refactor 推翻重构、以及一等合法结果 no_case_change 原理深化保持版本不变）。'
-    '涉及关键架构决策或重构、或触及用户锁定模块时自动进入待确认草案，绝不静默覆盖用户决策，也不会把案例状态伪造成用户已掌握。',
+    '推进、动态路由切换或记录当前目标的主线演进案例（支持 reconfigure 自动切换模式/骨架、evolve 演进、refactor 推翻重构、no_case_change 原理深化保持版本不变、以及 init 初始化）。'
+    '不要让用户手动选择教学模式；涉及关键架构重构或触及用户锁定模块时自动进入待确认草案，绝不静默覆盖用户决策，也不会把案例状态伪造成用户已掌握。',
     UpdateAnchorCaseArguments,
     permission='owner_write_explicit',
     risk_level='bounded_write',

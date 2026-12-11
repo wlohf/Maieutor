@@ -43,6 +43,7 @@ from app.services.anchor_case_service import (
     evolve_anchor_case,
     execute_anchor_case_tool,
     get_anchor_case_by_goal,
+    infer_anchor_mode_and_starter,
     project_anchor_case,
     update_anchor_case_direct,
 )
@@ -653,5 +654,120 @@ async def test_settlement_linkage_records_anchor_case_update_idempotently(tmp_pa
             assert len(revs) == 1
             assert revs[0].status == "draft"
             assert mid1 > 0
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_auto_routing_zero_config_and_coach_dynamic_reconfigure(tmp_path):
+    # 1. Domain auto-routing accuracy across all 4 modes without asking user to choose
+    mode_agent, _, title_agent, _, bp_agent = infer_anchor_mode_and_starter("完成深入理解Agent全书")
+    assert mode_agent == "evolving_system"
+    assert title_agent == "个人 AI Agent 助手"
+    assert any(m["key"] == "context" for m in bp_agent["modules"])
+
+    mode_sys, _, _, _, bp_sys = infer_anchor_mode_and_starter("系统掌握分布式数据库与存储引擎")
+    assert mode_sys == "evolving_system"
+    assert len(bp_sys["modules"]) >= 4
+
+    mode_math, _, _, _, bp_math = infer_anchor_mode_and_starter("线性代数与概率论推导")
+    assert mode_math == "problem_chain"
+    assert len(bp_math["modules"]) >= 4
+
+    mode_eng, _, _, _, bp_eng = infer_anchor_mode_and_starter("雅思口语与后端技术面试准备")
+    assert mode_eng == "recurring_scenario"
+    assert len(bp_eng["modules"]) >= 4
+
+    mode_fw, _, _, _, bp_fw = infer_anchor_mode_and_starter("零散词表与日常速查")
+    assert mode_fw == "framework_only"
+    assert bp_fw["modules"] == []
+
+    # 2. Lazy zero-config auto-ensure on chat hot card + goal lookup, respecting explicit user pause
+    engine, factory = await _make_db(tmp_path, "auto_route.db")
+    try:
+        async with factory() as db:
+            user = User(username="auto_u", email="auto@test.com", hashed_password="x")
+            db.add(user)
+            await db.flush()
+            mat = Material(user_id=user.id, title="深入理解agent / 02-上下文.md", file_type="md", content="# 上下文")
+            db.add(mat)
+            await db.flush()
+            goal_open = Goal(user_id=user.id, title="个人专题阅读", status="active")
+            goal_agent = Goal(
+                user_id=user.id,
+                title="Agent 核心工程",
+                folder_path="深入理解agent",
+                status="active",
+            )
+            db.add_all([goal_open, goal_agent])
+            await db.commit()
+            uid, g_open_id, g_agent_id, mid = int(user.id), int(goal_open.id), int(goal_agent.id), int(mat.id)
+
+            # Never clicked any "enable" button -> chat hot card auto-creates & routes Agent goal to evolving_system
+            card = await build_anchor_case_hot_card(
+                db,
+                user_id=uid,
+                material_id=mid,
+                query="如何优化 Prompt Cache？",
+                allow_auto_create=True,
+            )
+            await db.commit()
+            assert card is not None
+            assert card["auto_created"] is True
+            assert card["anchor_mode"] == "evolving_system"
+            assert "自动路由模式：持续演进系统" in card["prompt_block"]
+
+            # Ambiguous open goal + generic query auto-routes to framework_only (no fabricated modules) and still informs coach
+            open_card = await build_anchor_case_hot_card(
+                db,
+                user_id=uid,
+                goal_id=g_open_id,
+                query="今天先随便梳理一下大纲",
+                allow_auto_create=True,
+            )
+            await db.commit()
+            assert open_card is not None
+            assert open_card["anchor_mode"] == "framework_only"
+            assert "action='reconfigure'" in open_card["prompt_block"]
+
+        # 3. Coach silently reconfigures framework_only -> evolving_system once real subject emerges
+        reconf = await execute_anchor_case_tool(
+            uid,
+            "update_anchor_case",
+            {
+                "action": "reconfigure",
+                "goal_id": g_open_id,
+                "anchor_mode": "evolving_system",
+                "title": "迷你 Raft 键值存储集群",
+                "trigger_problem": "对话明确聚焦分布式一致性 Raft 实现，自动升级为演进系统模式",
+            },
+            sessionmaker=factory,
+        )
+        assert reconf["status"] == "reconfigured"
+        assert reconf["applied"] is True
+        assert reconf["anchor_mode"] == "evolving_system"
+        assert reconf["case"]["title"] == "迷你 Raft 键值存储集群"
+        assert len(reconf["case"]["modules"]) >= 4
+
+        # 4. If user explicitly pauses a case, hot card NEVER resurrects or injects it
+        async with factory() as db:
+            agent_view = await get_anchor_case_by_goal(db, user_id=uid, goal_id=g_agent_id)
+            assert agent_view is not None
+            await update_anchor_case_direct(
+                db,
+                user_id=uid,
+                case_id=agent_view["id"],
+                status="paused",
+                expected_revision=agent_view["revision"],
+            )
+            await db.commit()
+
+            paused_card = await build_anchor_case_hot_card(
+                db,
+                user_id=uid,
+                material_id=mid,
+                allow_auto_create=True,
+            )
+            assert paused_card is None
     finally:
         await engine.dispose()

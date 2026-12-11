@@ -17,7 +17,7 @@ from app.services.anchor_case_service import (
     create_anchor_case,
     discard_anchor_case_revision,
     evolve_anchor_case,
-    get_anchor_case_by_goal,
+    get_anchor_case_by_goal_with_meta,
     project_anchor_case,
     update_anchor_case_direct,
 )
@@ -30,7 +30,7 @@ class AnchorCaseCreateBody(BaseModel):
     owner_id: int = Field(gt=0)
     title: Optional[str] = Field(default=None, max_length=200)
     goal_summary: Optional[str] = Field(default=None, max_length=1000)
-    anchor_mode: Literal["evolving_system", "problem_chain", "recurring_scenario", "framework_only"] = "evolving_system"
+    anchor_mode: Optional[Literal["evolving_system", "problem_chain", "recurring_scenario", "framework_only"]] = None
     origin: Literal["pedagogical_sandbox", "user_real_project"] = "pedagogical_sandbox"
     blueprint: Optional[dict[str, Any]] = None
 
@@ -87,12 +87,15 @@ async def get_goal_anchor_case(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    view = await get_anchor_case_by_goal(
+    view, created_now = await get_anchor_case_by_goal_with_meta(
         db,
         user_id=int(current_user.id),
         goal_id=goal_id,
         include_history=include_history,
+        auto_ensure=True,
     )
+    if created_now:
+        await db.commit()
     return {"case": view}
 
 

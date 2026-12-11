@@ -5,7 +5,6 @@ import { AnchorCaseCard } from './AnchorCaseCard'
 import type { AnchorCaseView } from '../../services/anchorCaseApi'
 
 const mockGetGoalAnchorCase = vi.fn()
-const mockCreateAnchorCase = vi.fn()
 const mockUpdateAnchorCase = vi.fn()
 const mockConfirmAnchorCaseRevision = vi.fn()
 const mockDiscardAnchorCaseRevision = vi.fn()
@@ -13,7 +12,6 @@ const mockEvolveAnchorCase = vi.fn()
 
 vi.mock('../../services/anchorCaseApi', () => ({
   getGoalAnchorCase: (...args: unknown[]) => mockGetGoalAnchorCase(...args),
-  createAnchorCase: (...args: unknown[]) => mockCreateAnchorCase(...args),
   updateAnchorCase: (...args: unknown[]) => mockUpdateAnchorCase(...args),
   confirmAnchorCaseRevision: (...args: unknown[]) => mockConfirmAnchorCaseRevision(...args),
   discardAnchorCaseRevision: (...args: unknown[]) => mockDiscardAnchorCaseRevision(...args),
@@ -139,31 +137,64 @@ async function flush() {
 }
 
 describe('AnchorCaseCard', () => {
-  it('renders empty opt-in state and enables anchor case on 1-click', async () => {
+  it('renders nothing without nagging opt-in button when backend returns null', async () => {
     mockGetGoalAnchorCase.mockResolvedValue(null)
-    mockCreateAnchorCase.mockResolvedValue(SAMPLE_CASE)
 
     await act(async () => {
-      root.render(<AnchorCaseCard goalId={3} goalTitle="深入理解Agent" />)
+      root.render(<AnchorCaseCard goalId={3} goalTitle="已完成目标" />)
     })
     await flush()
 
-    expect(host.textContent).toContain('主线演进案例（可选）')
-    const enableBtn = Array.from(host.querySelectorAll('button')).find(btn =>
-      btn.textContent?.includes('开启主线案例'),
+    expect(host.textContent).toBe('')
+  })
+
+  it('renders slim framework_only bar without empty module table when auto-routed to framework_only', async () => {
+    mockGetGoalAnchorCase.mockResolvedValue({
+      ...SAMPLE_CASE,
+      anchor_mode: 'framework_only',
+      anchor_mode_label: '仅全局知识框架',
+      title: '高频词汇速查 · 全局知识框架',
+      modules: [],
+      pending_drafts: [],
+      open_tensions: [],
+    })
+
+    await act(async () => {
+      root.render(<AnchorCaseCard goalId={3} />)
+    })
+    await flush()
+
+    expect(host.textContent).toContain('自动路由')
+    expect(host.textContent).toContain('仅全局知识框架')
+    expect(host.textContent).toContain('不强行编造案例')
+    expect(host.querySelector('table')).toBeNull()
+  })
+
+  it('renders paused bar and resumes with optimistic revision when clicked', async () => {
+    mockGetGoalAnchorCase.mockResolvedValue({ ...SAMPLE_CASE, status: 'paused' })
+    mockUpdateAnchorCase.mockResolvedValue({ ...SAMPLE_CASE, status: 'active', revision: 4 })
+
+    await act(async () => {
+      root.render(<AnchorCaseCard goalId={3} />)
+    })
+    await flush()
+
+    expect(host.textContent).toContain('已暂停自动跟随')
+    const resumeBtn = Array.from(host.querySelectorAll('button')).find(btn =>
+      btn.textContent?.includes('恢复自动跟随'),
     )
-    expect(enableBtn).toBeTruthy()
+    expect(resumeBtn).toBeTruthy()
 
     await act(async () => {
-      enableBtn!.click()
+      resumeBtn!.click()
     })
     await flush()
 
-    expect(mockCreateAnchorCase).toHaveBeenCalledWith(
-      expect.objectContaining({ owner_type: 'goal', owner_id: 3, origin: 'pedagogical_sandbox' }),
+    expect(mockUpdateAnchorCase).toHaveBeenCalledWith(
+      7,
+      expect.objectContaining({ status: 'active', expected_revision: 3 }),
     )
     expect(host.textContent).toContain('个人 AI Agent 助手')
-    expect(host.textContent).toContain('教学沙盘 · 非真实项目')
   })
 
   it('renders orthogonal Layer-2 case status vs Layer-3 mastery and confirms pending draft', async () => {
@@ -183,6 +214,7 @@ describe('AnchorCaseCard', () => {
     const text = host.textContent ?? ''
     expect(text).toContain('个人 AI Agent 助手')
     expect(text).toContain('V2.0')
+    expect(text).toContain('自动路由')
     expect(text).toContain('教学沙盘 · 非真实项目')
     expect(text).toContain('案例预设/已推演 ≠ 本人已独立掌握')
     expect(text).toContain('工具调用 (Tool Calling)')

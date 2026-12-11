@@ -54,10 +54,10 @@ MASTERY_LABELS: dict[str, str] = {
 }
 
 MODE_LABELS: dict[str, str] = {
-    "evolving_system": "演进系统",
-    "problem_chain": "母问题推进",
-    "recurring_scenario": "持续情境",
-    "framework_only": "纯框架导图",
+    "evolving_system": "持续演进系统",
+    "problem_chain": "核心问题演进链",
+    "recurring_scenario": "核心场景复盘",
+    "framework_only": "仅全局知识框架",
 }
 
 ORIGIN_LABELS: dict[str, str] = {
@@ -65,7 +65,30 @@ ORIGIN_LABELS: dict[str, str] = {
     "user_real_project": "真实项目",
 }
 
-_AGENT_KEYWORDS = ("agent", "智能体", "llm", "大模型", "rag", "ai应用", "ai 应用", "上下文工程")
+_AGENT_KEYWORDS = (
+    "agent", "智能体", "llm", "大模型", "rag", "mcp", "ai应用", "ai 应用",
+    "上下文工程", "prompt", "提示工程", "多智能体", "workflow", "langgraph",
+)
+_SYSTEM_ENGINEERING_KEYWORDS = (
+    "操作系统", "os", "计算机组成", "计组", "体系结构", "cpu", "计算机网络", "网络协议", "tcp",
+    "数据库", "mysql", "postgres", "redis", "分布式", "微服务", "编译原理", "编译器", "后端",
+    "前端", "react", "vue", "全栈", "系统设计", "架构", "docker", "kubernetes", "k8s", "linux",
+    "pytorch", "深度学习", "机器学习", "模型训练", "推理引擎", "cuda", "rust", "golang", "java",
+    "python工程", "工程实战", "开发", "项目实战", "中间件", "消息队列", "缓存系统",
+)
+_PROBLEM_CHAIN_KEYWORDS = (
+    "数学", "线性代数", "线代", "微积分", "高数", "概率", "统计", "离散数学", "信息论",
+    "优化理论", "算法", "数据结构", "动态规划", "图论", "leetcode", "力扣", "刷题",
+    "物理", "力学", "电磁", "量子", "电路", "信号与系统", "自动控制", "证明", "推导", "考研数学",
+)
+_RECURRING_SCENARIO_KEYWORDS = (
+    "英语", "口语", "雅思", "托福", "ielts", "toefl", "日语", "外语", "写作", "表达", "沟通",
+    "面试", "八股", "求职", "简历", "产品经理", "产品设计", "运营", "管理", "领导力", "演讲",
+    "法考", "法律", "医学", "临床", "病例", "诊断", "心理学", "咨询", "商业分析", "投资", "金融",
+)
+_FRAMEWORK_ONLY_KEYWORDS = (
+    "单词", "词汇", "背诵", "词表", "速查", "闪卡", "常识", "杂记", "碎片", "百科", "清单",
+)
 
 
 def _norm_key(text: str | None) -> str:
@@ -83,13 +106,53 @@ def _format_version_label(version_num: int) -> str:
     return f"V{max(1, int(version_num))}.0"
 
 
-def starter_blueprint_for_goal(goal_title: str, folder_path: str | None = None) -> tuple[str, str, dict[str, Any]]:
-    """Create a sensible, editable initial blueprint tailored to the goal title/folder."""
-    hay = f"{goal_title or ''} {folder_path or ''}".casefold()
-    if any(kw in hay for kw in _AGENT_KEYWORDS):
+def infer_anchor_mode_and_starter(
+    goal_title: str,
+    *,
+    description: str | None = None,
+    folder_path: str | None = None,
+    material_title: str | None = None,
+    query: str | None = None,
+    forced_mode: str | None = None,
+) -> tuple[str, str, str, str, dict[str, Any]]:
+    """Auto-route the best AnchorCase mode & starter blueprint without asking the user to choose.
+
+    Returns ``(anchor_mode, routing_reason, title, goal_summary, blueprint)``.
+    """
+    clean_title = " ".join((goal_title or "").split()).strip() or "当前学习目标"
+    hay = " ".join(
+        part for part in (goal_title, description, folder_path, material_title, query) if part
+    ).casefold()
+
+    is_agent = any(kw in hay for kw in _AGENT_KEYWORDS)
+    if forced_mode in VALID_ANCHOR_MODES:
+        mode = forced_mode
+        reason = f"按指定模式路由为「{MODE_LABELS[mode]}」"
+    elif any(kw in hay for kw in _FRAMEWORK_ONLY_KEYWORDS) and not is_agent:
+        mode = "framework_only"
+        reason = "检测到碎片/词表速查型目标，默认采用纯全局知识框架，不强行编造系统案例"
+    elif is_agent:
+        mode = "evolving_system"
+        reason = "检测到 Agent / LLM 工程体系目标，自动路由为持续演进系统沙盘"
+    elif any(kw in hay for kw in _PROBLEM_CHAIN_KEYWORDS):
+        mode = "problem_chain"
+        reason = "检测到数理/算法/原理推导型目标，自动路由为核心问题演进链"
+    elif any(kw in hay for kw in _RECURRING_SCENARIO_KEYWORDS):
+        mode = "recurring_scenario"
+        reason = "检测到语言/面试/实务场景型目标，自动路由为核心场景复盘"
+    elif any(kw in hay for kw in _SYSTEM_ENGINEERING_KEYWORDS):
+        mode = "evolving_system"
+        reason = "检测到系统与工程架构类目标，自动路由为持续演进系统沙盘"
+    else:
+        mode = "framework_only"
+        reason = "暂未限定单一工程系统，先以全局知识框架启动；教练将在后续对话中按真实内容自动升级模式"
+
+    if mode == "evolving_system" and is_agent:
         return (
+            mode,
+            reason,
             "个人 AI Agent 助手",
-            f"围绕「{goal_title}」从 0 到 1 持续推演、重构并验真一套个人 AI Agent 架构。",
+            f"围绕「{clean_title}」从 0 到 1 持续推演、重构并验真一套个人 AI Agent 架构。",
             {
                 "modules": [
                     {
@@ -160,10 +223,136 @@ def starter_blueprint_for_goal(goal_title: str, folder_path: str | None = None) 
             },
         )
 
-    short_title = (goal_title or "主线演进案例").strip()[:80]
+    if mode == "problem_chain":
+        return (
+            mode,
+            reason,
+            f"{clean_title[:48]} · 问题演进链",
+            f"围绕「{clean_title}」沿着核心母问题逐步推导、辨析反例并打通跨题型迁移。",
+            {
+                "modules": [
+                    {
+                        "key": "intuition_motivation",
+                        "name": "核心定义与直觉动机",
+                        "case_status": "unbuilt",
+                        "concept_names": [],
+                        "concept_ids": [],
+                        "design_decision": "",
+                        "considered_alternatives": [],
+                        "user_locked": False,
+                    },
+                    {
+                        "key": "derivation_chain",
+                        "name": "主定理与推导链条",
+                        "case_status": "unbuilt",
+                        "concept_names": [],
+                        "concept_ids": [],
+                        "design_decision": "",
+                        "considered_alternatives": [],
+                        "user_locked": False,
+                    },
+                    {
+                        "key": "boundary_counterexamples",
+                        "name": "适用前提与反例边界",
+                        "case_status": "unbuilt",
+                        "concept_names": [],
+                        "concept_ids": [],
+                        "design_decision": "",
+                        "considered_alternatives": [],
+                        "user_locked": False,
+                    },
+                    {
+                        "key": "synthesis_transfer",
+                        "name": "跨题型综合与迁移",
+                        "case_status": "unbuilt",
+                        "concept_names": [],
+                        "concept_ids": [],
+                        "design_decision": "",
+                        "considered_alternatives": [],
+                        "user_locked": False,
+                    },
+                ],
+                "open_tensions": [
+                    "先从最原始的母问题出发，明确为什么需要引入第一个核心概念与工具。"
+                ],
+                "refactored_decisions": [],
+            },
+        )
+
+    if mode == "recurring_scenario":
+        return (
+            mode,
+            reason,
+            f"{clean_title[:48]} · 场景复盘沙盘",
+            f"围绕「{clean_title}」在持续演进的高频真实场景中反复演练、纠偏与迁移。",
+            {
+                "modules": [
+                    {
+                        "key": "scenario_frame",
+                        "name": "高频核心场景结构",
+                        "case_status": "unbuilt",
+                        "concept_names": [],
+                        "concept_ids": [],
+                        "design_decision": "",
+                        "considered_alternatives": [],
+                        "user_locked": False,
+                    },
+                    {
+                        "key": "decision_criteria",
+                        "name": "关键表达与判断准则",
+                        "case_status": "unbuilt",
+                        "concept_names": [],
+                        "concept_ids": [],
+                        "design_decision": "",
+                        "considered_alternatives": [],
+                        "user_locked": False,
+                    },
+                    {
+                        "key": "pitfalls_recovery",
+                        "name": "常见失误与应对策略",
+                        "case_status": "unbuilt",
+                        "concept_names": [],
+                        "concept_ids": [],
+                        "design_decision": "",
+                        "considered_alternatives": [],
+                        "user_locked": False,
+                    },
+                    {
+                        "key": "novel_transfer",
+                        "name": "陌生高压场景迁移",
+                        "case_status": "unbuilt",
+                        "concept_names": [],
+                        "concept_ids": [],
+                        "design_decision": "",
+                        "considered_alternatives": [],
+                        "user_locked": False,
+                    },
+                ],
+                "open_tensions": [
+                    "先选定一个最贴近目标的高频主场景，逐步加入约束与变体。"
+                ],
+                "refactored_decisions": [],
+            },
+        )
+
+    if mode == "framework_only":
+        return (
+            mode,
+            reason,
+            f"{clean_title[:48]} · 全局知识框架",
+            f"围绕「{clean_title}」先建立全局知识地图与概念关联，不强行编造虚构系统案例；教练会在对话中按需自动升级为演进案例。",
+            {
+                "modules": [],
+                "open_tensions": [],
+                "refactored_decisions": [],
+            },
+        )
+
     return (
-        f"{short_title} · 主线演进案例",
-        f"围绕「{short_title}」建立一套贯穿各章节的核心推演案例，随学习不断演进与重构。",
+        "evolving_system",
+        reason,
+        f"{clean_title[:48]} · 演进系统沙盘",
+        f"围绕「{clean_title}」建立一套贯穿各章节的核心推演案例，随学习不断演进与重构。",
         {
             "modules": [
                 {
@@ -213,6 +402,16 @@ def starter_blueprint_for_goal(goal_title: str, folder_path: str | None = None) 
             "refactored_decisions": [],
         },
     )
+
+
+def starter_blueprint_for_goal(goal_title: str, folder_path: str | None = None) -> tuple[str, str, dict[str, Any]]:
+    """Backwards-compatible wrapper returning ``(title, goal_summary, blueprint)``."""
+    _, _, title, summary, bp = infer_anchor_mode_and_starter(
+        goal_title,
+        folder_path=folder_path,
+        forced_mode="evolving_system",
+    )
+    return title, summary, bp
 
 
 def normalize_blueprint(raw: dict[str, Any] | None) -> dict[str, Any]:
@@ -601,6 +800,100 @@ async def _ensure_owned_scope(db: AsyncSession, user_id: int, owner_type: str, o
     return goal
 
 
+async def ensure_anchor_case_for_goal(
+    db: AsyncSession,
+    *,
+    user_id: int,
+    goal: Goal,
+    material_title: str | None = None,
+    query: str = "",
+) -> tuple[AnchorCase | None, bool]:
+    """Ensure an active Goal has an auto-routed AnchorCase without ever resurrecting paused/archived cases."""
+    existing = await db.scalar(
+        select(AnchorCase).where(
+            AnchorCase.user_id == int(user_id),
+            AnchorCase.owner_type == "goal",
+            AnchorCase.owner_id == int(goal.id),
+        )
+    )
+    if existing is not None:
+        return existing, False
+    if str(goal.status or "active") != "active":
+        return None, False
+
+    await lock_user_mutation(db, user_id)
+    existing_locked = await db.scalar(
+        select(AnchorCase).where(
+            AnchorCase.user_id == int(user_id),
+            AnchorCase.owner_type == "goal",
+            AnchorCase.owner_id == int(goal.id),
+        )
+    )
+    if existing_locked is not None:
+        return existing_locked, False
+
+    eff_mat_title = material_title
+    if not eff_mat_title and goal.material_id:
+        eff_mat_title = await db.scalar(
+            select(Material.title).where(
+                Material.id == int(goal.material_id),
+                Material.user_id == int(user_id),
+            )
+        )
+
+    mode, reason, preset_title, preset_summary, preset_bp = infer_anchor_mode_and_starter(
+        goal.title,
+        description=getattr(goal, "description", None),
+        folder_path=getattr(goal, "folder_path", None),
+        material_title=eff_mat_title,
+        query=query,
+    )
+    final_bp = normalize_blueprint(preset_bp)
+    now = utc_now_db()
+    row = AnchorCase(
+        user_id=int(user_id),
+        owner_type="goal",
+        owner_id=int(goal.id),
+        anchor_mode=mode,
+        origin="pedagogical_sandbox",
+        title=preset_title[:200],
+        goal_summary=preset_summary[:1000],
+        current_version=1,
+        version_label="V1.0",
+        blueprint_json=final_bp,
+        status="active",
+        revision=1,
+        created_at=now,
+        updated_at=now,
+    )
+    db.add(row)
+    await db.flush()
+
+    init_rev = AnchorCaseRevision(
+        user_id=int(user_id),
+        case_id=int(row.id),
+        from_version=1,
+        to_version=1,
+        to_version_label="V1.0",
+        change_kind="init",
+        status="confirmed",
+        trigger_problem=reason[:600],
+        changes_json={
+            "auto_routed": True,
+            "anchor_mode": mode,
+            "modules_initialized": [m["key"] for m in final_bp["modules"]],
+        },
+        proposed_blueprint_json=final_bp,
+        user_summary=f"系统自动匹配「{MODE_LABELS[mode]}」并初始化 {preset_title[:120]}（V1.0）",
+        source="auto_route",
+        created_at=now,
+        confirmed_at=now,
+    )
+    db.add(init_rev)
+    await db.flush()
+    return row, True
+
+
 async def create_anchor_case(
     db: AsyncSession,
     *,
@@ -609,13 +902,13 @@ async def create_anchor_case(
     owner_id: int,
     title: str | None = None,
     goal_summary: str | None = None,
-    anchor_mode: str = "evolving_system",
+    anchor_mode: str | None = None,
     origin: str = "pedagogical_sandbox",
     blueprint: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     if owner_type not in VALID_OWNER_TYPES:
         raise HTTPException(422, "无效的归属作用域类型")
-    if anchor_mode not in VALID_ANCHOR_MODES:
+    if anchor_mode is not None and anchor_mode not in VALID_ANCHOR_MODES:
         raise HTTPException(422, "无效的主线锚点模式")
     if origin not in VALID_ORIGINS:
         raise HTTPException(422, "无效的案例来源类型")
@@ -633,8 +926,17 @@ async def create_anchor_case(
     if existing is not None:
         return await project_anchor_case(db, user_id, existing, include_history=True)
 
-    preset_title, preset_summary, preset_bp = starter_blueprint_for_goal(
-        goal.title, getattr(goal, "folder_path", None)
+    mat_title = None
+    if goal.material_id:
+        mat_title = await db.scalar(
+            select(Material.title).where(Material.id == int(goal.material_id), Material.user_id == int(user_id))
+        )
+    eff_mode, reason, preset_title, preset_summary, preset_bp = infer_anchor_mode_and_starter(
+        goal.title,
+        description=getattr(goal, "description", None),
+        folder_path=getattr(goal, "folder_path", None),
+        material_title=mat_title,
+        forced_mode=anchor_mode,
     )
     final_title = (" ".join((title or "").split()).strip() or preset_title)[:200]
     final_summary = (" ".join((goal_summary or "").split()).strip() or preset_summary)[:1000]
@@ -645,7 +947,7 @@ async def create_anchor_case(
         user_id=int(user_id),
         owner_type=owner_type,
         owner_id=int(owner_id),
-        anchor_mode=anchor_mode,
+        anchor_mode=eff_mode,
         origin=origin,
         title=final_title,
         goal_summary=final_summary,
@@ -668,8 +970,8 @@ async def create_anchor_case(
         to_version_label="V1.0",
         change_kind="init",
         status="confirmed",
-        trigger_problem="初始化主线演进案例",
-        changes_json={"modules_initialized": [m["key"] for m in final_bp["modules"]]},
+        trigger_problem=reason[:600],
+        changes_json={"modules_initialized": [m["key"] for m in final_bp["modules"]], "anchor_mode": eff_mode},
         proposed_blueprint_json=final_bp,
         user_summary=f"建立 {final_title}（V1.0）",
         source="user",
@@ -681,14 +983,15 @@ async def create_anchor_case(
     return await project_anchor_case(db, user_id, row, include_history=True)
 
 
-async def get_anchor_case_by_goal(
+async def get_anchor_case_by_goal_with_meta(
     db: AsyncSession,
     *,
     user_id: int,
     goal_id: int,
     include_history: bool = True,
-) -> dict[str, Any] | None:
-    await _ensure_owned_scope(db, user_id, "goal", goal_id)
+    auto_ensure: bool = True,
+) -> tuple[dict[str, Any] | None, bool]:
+    goal = await _ensure_owned_scope(db, user_id, "goal", goal_id)
     case = await db.scalar(
         select(AnchorCase).where(
             AnchorCase.user_id == int(user_id),
@@ -696,9 +999,30 @@ async def get_anchor_case_by_goal(
             AnchorCase.owner_id == int(goal_id),
         )
     )
-    if case is None:
-        return None
-    return await project_anchor_case(db, user_id, case, include_history=include_history)
+    created_now = False
+    if case is None and auto_ensure and str(goal.status or "active") == "active":
+        case, created_now = await ensure_anchor_case_for_goal(db, user_id=user_id, goal=goal)
+    if case is None or case.status == "archived":
+        return None, created_now
+    return await project_anchor_case(db, user_id, case, include_history=include_history), created_now
+
+
+async def get_anchor_case_by_goal(
+    db: AsyncSession,
+    *,
+    user_id: int,
+    goal_id: int,
+    include_history: bool = True,
+    auto_ensure: bool = True,
+) -> dict[str, Any] | None:
+    view, _ = await get_anchor_case_by_goal_with_meta(
+        db,
+        user_id=user_id,
+        goal_id=goal_id,
+        include_history=include_history,
+        auto_ensure=auto_ensure,
+    )
+    return view
 
 
 def _apply_evolution_patch(
@@ -982,7 +1306,24 @@ async def update_anchor_case_direct(
     if anchor_mode is not None:
         if anchor_mode not in VALID_ANCHOR_MODES:
             raise HTTPException(422, "无效的主线锚点模式")
+        old_mode = case.anchor_mode
         case.anchor_mode = anchor_mode
+        if (
+            blueprint is None
+            and old_mode != anchor_mode
+            and anchor_mode != "framework_only"
+            and not normalize_blueprint(case.blueprint_json)["modules"]
+        ):
+            goal = await db.scalar(
+                select(Goal).where(Goal.id == int(case.owner_id), Goal.user_id == int(user_id))
+            )
+            _, _, _, _, preset_bp = infer_anchor_mode_and_starter(
+                (goal.title if goal else case.title),
+                description=(getattr(goal, "description", None) if goal else None),
+                folder_path=(getattr(goal, "folder_path", None) if goal else None),
+                forced_mode=anchor_mode,
+            )
+            case.blueprint_json = normalize_blueprint(preset_bp)
     if origin is not None:
         if origin not in VALID_ORIGINS:
             raise HTTPException(422, "无效的案例来源类型")
@@ -1075,24 +1416,156 @@ async def discard_anchor_case_revision(
     return await project_anchor_case(db, user_id, case, include_history=True)
 
 
-async def resolve_anchor_case_for_context(
+async def reconfigure_anchor_case(
+    db: AsyncSession,
+    *,
+    user_id: int,
+    case_id: int,
+    anchor_mode: str | None = None,
+    title: str | None = None,
+    goal_summary: str | None = None,
+    module_updates: list[dict[str, Any]] | None = None,
+    open_tensions: list[str] | None = None,
+    trigger_problem: str = "",
+    user_summary: str = "",
+    source: str = "coach_auto_route",
+    linked_conversation_id: int | None = None,
+) -> dict[str, Any]:
+    """Allow the Coach to dynamically switch anchor mode/skeleton without nagging the user.
+
+    Respects `user_locked` modules: if locked modules exist, preserves them and never
+    silently discards user decisions.
+    """
+    if anchor_mode is not None and anchor_mode not in VALID_ANCHOR_MODES:
+        raise HTTPException(422, "无效的主线锚点模式")
+
+    await lock_user_mutation(db, user_id)
+    case = await db.scalar(
+        select(AnchorCase).where(AnchorCase.id == int(case_id), AnchorCase.user_id == int(user_id))
+    )
+    if case is None:
+        raise HTTPException(404, "主线演进案例不存在")
+
+    old_mode = case.anchor_mode
+    new_mode = anchor_mode or old_mode
+    bp = normalize_blueprint(case.blueprint_json)
+    locked_modules = [m for m in bp["modules"] if m.get("user_locked")]
+    has_designed = any(
+        m.get("case_status") in ("designed", "in_progress", "needs_refactor") or (m.get("design_decision") or "").strip()
+        for m in bp["modules"]
+    )
+
+    if new_mode != old_mode and new_mode != "framework_only" and (
+        not bp["modules"] or (not locked_modules and not has_designed and not module_updates)
+    ):
+        goal = await db.scalar(
+            select(Goal).where(Goal.id == int(case.owner_id), Goal.user_id == int(user_id))
+        )
+        _, _, preset_title, preset_summary, preset_bp = infer_anchor_mode_and_starter(
+            (goal.title if goal else case.title),
+            description=(getattr(goal, "description", None) if goal else None),
+            folder_path=(getattr(goal, "folder_path", None) if goal else None),
+            forced_mode=new_mode,
+        )
+        bp = normalize_blueprint(preset_bp)
+        if not title:
+            title = preset_title
+        if not goal_summary:
+            goal_summary = preset_summary
+
+    touched_locked: list[str] = []
+    if module_updates or open_tensions is not None:
+        bp, touched_locked, _ = _apply_evolution_patch(
+            bp,
+            module_updates=module_updates,
+            open_tensions=open_tensions,
+            next_version_label=case.version_label,
+        )
+
+    now = utc_now_db()
+    must_draft = bool(source != "user" and touched_locked)
+
+    rev = AnchorCaseRevision(
+        user_id=int(user_id),
+        case_id=int(case.id),
+        from_version=int(case.current_version),
+        to_version=int(case.current_version),
+        to_version_label=case.version_label,
+        change_kind="evolve",
+        status="draft" if must_draft else "confirmed",
+        trigger_problem=(
+            trigger_problem or f"教练根据当前学习内容自动路由模式：{MODE_LABELS.get(old_mode, old_mode)} → {MODE_LABELS.get(new_mode, new_mode)}"
+        )[:600],
+        changes_json={
+            "reconfigured": True,
+            "from_mode": old_mode,
+            "to_mode": new_mode,
+            "touched_locked_modules": touched_locked,
+        },
+        proposed_blueprint_json=bp,
+        user_summary=(
+            user_summary
+            or f"已自动切换为「{MODE_LABELS.get(new_mode, new_mode)}」以更贴合当前学习主题。"
+        )[:800],
+        source=source[:30],
+        linked_conversation_id=linked_conversation_id,
+        created_at=now,
+        confirmed_at=None if must_draft else now,
+    )
+    db.add(rev)
+
+    if not must_draft:
+        case.anchor_mode = new_mode
+        if title is not None and title.strip():
+            case.title = " ".join(title.split()).strip()[:200]
+        if goal_summary is not None and goal_summary.strip():
+            case.goal_summary = " ".join(goal_summary.split()).strip()[:1000]
+        case.blueprint_json = bp
+        case.revision = int(case.revision) + 1
+        case.updated_at = now
+
+    await db.flush()
+    return {
+        "case": await project_anchor_case(db, user_id, case, include_history=True),
+        "revision_record": _serialize_revision(rev),
+        "applied": not must_draft,
+    }
+
+
+async def resolve_or_ensure_anchor_case_for_context(
     db: AsyncSession,
     *,
     user_id: int,
     goal_id: int | None = None,
     material_id: int | None = None,
     chapter_id: int | None = None,
-) -> AnchorCase | None:
-    """Resolve the active AnchorCase matching the current goal, material/folder, chapter, or primary active goal."""
+    query: str = "",
+    auto_ensure: bool = False,
+) -> tuple[AnchorCase | None, bool]:
+    """Resolve the active AnchorCase matching context, auto-creating one for active goals when enabled."""
     if goal_id is not None:
-        return await db.scalar(
+        existing = await db.scalar(
             select(AnchorCase).where(
                 AnchorCase.user_id == int(user_id),
                 AnchorCase.owner_type == "goal",
                 AnchorCase.owner_id == int(goal_id),
-                AnchorCase.status == "active",
             )
         )
+        if existing is not None:
+            return (existing if existing.status == "active" else None), False
+        if not auto_ensure:
+            return None, False
+        goal = await db.scalar(
+            select(Goal).where(
+                Goal.id == int(goal_id),
+                Goal.user_id == int(user_id),
+                Goal.status == "active",
+            )
+        )
+        if goal is None:
+            return None, False
+        created, created_now = await ensure_anchor_case_for_goal(db, user_id=user_id, goal=goal, query=query)
+        return (created if (created and created.status == "active") else None), created_now
 
     eff_material_id = material_id
     if eff_material_id is None and chapter_id is not None:
@@ -1101,6 +1574,60 @@ async def resolve_anchor_case_for_context(
             .join(Material, Chapter.material_id == Material.id)
             .where(Chapter.id == int(chapter_id), Material.user_id == int(user_id))
         )
+
+    goals = list(
+        (
+            await db.scalars(
+                select(Goal)
+                .where(Goal.user_id == int(user_id), Goal.status == "active")
+                .order_by(desc(Goal.created_at), desc(Goal.id))
+                .limit(20)
+            )
+        ).all()
+    )
+
+    matched_goal: Goal | None = None
+    mat_title: str | None = None
+    if eff_material_id is not None and goals:
+        for g in goals:
+            if g.material_id and int(g.material_id) == int(eff_material_id):
+                matched_goal = g
+                break
+        mat_title = await db.scalar(
+            select(Material.title).where(Material.id == int(eff_material_id), Material.user_id == int(user_id))
+        )
+        if matched_goal is None and mat_title:
+            from app.services.project_folder_service import material_matches_folder
+
+            for g in goals:
+                fp = getattr(g, "folder_path", None)
+                if fp and material_matches_folder(mat_title, fp, include_subfolders=True):
+                    matched_goal = g
+                    break
+
+    if matched_goal is None and len(goals) == 1:
+        matched_goal = goals[0]
+
+    if matched_goal is not None:
+        existing = await db.scalar(
+            select(AnchorCase).where(
+                AnchorCase.user_id == int(user_id),
+                AnchorCase.owner_type == "goal",
+                AnchorCase.owner_id == int(matched_goal.id),
+            )
+        )
+        if existing is not None:
+            return (existing if existing.status == "active" else None), False
+        if auto_ensure:
+            created, created_now = await ensure_anchor_case_for_goal(
+                db,
+                user_id=user_id,
+                goal=matched_goal,
+                material_title=mat_title,
+                query=query,
+            )
+            return (created if (created and created.status == "active") else None), created_now
+        return None, False
 
     active_cases = list(
         (
@@ -1112,49 +1639,34 @@ async def resolve_anchor_case_for_context(
                     AnchorCase.status == "active",
                 )
                 .order_by(desc(AnchorCase.updated_at), desc(AnchorCase.id))
-                .limit(12)
+                .limit(2)
             )
         ).all()
     )
-    if not active_cases:
-        return None
-
-    case_by_goal = {int(c.owner_id): c for c in active_cases}
-    goals = list(
-        (
-            await db.scalars(
-                select(Goal).where(
-                    Goal.user_id == int(user_id),
-                    Goal.id.in_(list(case_by_goal.keys())),
-                    Goal.status == "active",
-                )
-            )
-        ).all()
-    )
-
-    if eff_material_id is not None:
-        # 1) Direct material_id match
-        for g in goals:
-            if g.material_id and int(g.material_id) == int(eff_material_id):
-                return case_by_goal[int(g.id)]
-        # 2) Bound folder_path match
-        mat_title = await db.scalar(
-            select(Material.title).where(Material.id == int(eff_material_id), Material.user_id == int(user_id))
-        )
-        if mat_title:
-            from app.services.project_folder_service import material_matches_folder
-
-            for g in goals:
-                fp = getattr(g, "folder_path", None)
-                if fp and material_matches_folder(mat_title, fp, include_subfolders=True):
-                    return case_by_goal[int(g.id)]
-
-    # 3) If user has a single active goal anchor case, reuse it cleanly in main coach chat
-    if len(goals) == 1:
-        return case_by_goal[int(goals[0].id)]
     if len(active_cases) == 1:
-        return active_cases[0]
-    return None
+        return active_cases[0], False
+    return None, False
+
+
+async def resolve_anchor_case_for_context(
+    db: AsyncSession,
+    *,
+    user_id: int,
+    goal_id: int | None = None,
+    material_id: int | None = None,
+    chapter_id: int | None = None,
+    auto_ensure: bool = False,
+) -> AnchorCase | None:
+    """Resolve the active AnchorCase matching the current goal, material/folder, chapter, or primary active goal."""
+    case, _ = await resolve_or_ensure_anchor_case_for_context(
+        db,
+        user_id=user_id,
+        goal_id=goal_id,
+        material_id=material_id,
+        chapter_id=chapter_id,
+        auto_ensure=auto_ensure,
+    )
+    return case
 
 
 async def build_anchor_case_hot_card(
@@ -1166,16 +1678,19 @@ async def build_anchor_case_hot_card(
     chapter_id: int | None = None,
     query: str = "",
     max_chars: int = 900,
+    allow_auto_create: bool = False,
 ) -> dict[str, Any] | None:
     """Build a compact, relevance-prioritized hot card for Coach system prompt / MCP context."""
-    case = await resolve_anchor_case_for_context(
+    case, created_now = await resolve_or_ensure_anchor_case_for_context(
         db,
         user_id=user_id,
         goal_id=goal_id,
         material_id=material_id,
         chapter_id=chapter_id,
+        query=query,
+        auto_ensure=allow_auto_create,
     )
-    if case is None or case.anchor_mode == "framework_only":
+    if case is None:
         return None
 
     view = await project_anchor_case(db, user_id, case, include_history=False)
@@ -1184,6 +1699,27 @@ async def build_anchor_case_hot_card(
         if view["is_hypothetical_sandbox"]
         else "用户真实项目（以已核实事实为准）"
     )
+
+    if view["anchor_mode"] == "framework_only":
+        lines = [
+            f"【框架驱动学习上下文 · {view['title']}（case_id={view['id']}, goal_id={view['owner_id']}）】",
+            f"当前自动路由模式：{view['anchor_mode_label']}｜边界：{origin_banner}",
+            "教学策略：按全局知识框架与概念关联组织讲解，不强行编造冗余系统案例。",
+            "动态路由授权：若你在对话中判断当前内容更适合「持续演进系统(evolving_system) / 核心问题演进链(problem_chain) / 核心场景复盘(recurring_scenario)」，"
+            "请直接调用 update_anchor_case(action='reconfigure', anchor_mode=..., title=..., module_updates=...) 静默切换，不要让用户手动去界面选模式。",
+        ]
+        prompt_block = "\n".join(lines)[:max_chars]
+        return {
+            "case_id": view["id"],
+            "goal_id": view["owner_id"],
+            "title": view["title"],
+            "version_label": view["version_label"],
+            "origin": view["origin"],
+            "anchor_mode": view["anchor_mode"],
+            "auto_created": created_now,
+            "prompt_block": prompt_block,
+        }
+
     q_norm = _norm_key(query)
 
     def _module_relevance(mod: dict[str, Any]) -> tuple[int, int]:
@@ -1206,11 +1742,11 @@ async def build_anchor_case_hot_card(
 
     lines = [
         f"【主线演进案例热卡 · {view['title']} {view['version_label']}（case_id={view['id']}, goal_id={view['owner_id']}）】",
-        f"来源与边界：{origin_banner}｜模式：{view['anchor_mode_label']}",
+        f"来源与边界：{origin_banner}｜自动路由模式：{view['anchor_mode_label']}",
         "模块状态（案例状态与用户掌握严格分离）：",
         *mod_lines,
         f"当前暴露痛点/下步钩子：{tension_text}",
-        "用法：讲解与出题优先复用本案例；允许深化原理而保持版本不变（no_case_change）；若需查看历史演进或推进案例，调用 get_anchor_case / update_anchor_case。",
+        "用法：默认围绕本主线案例组织讲解与出题，不要让用户手动开启或选模式；允许深化原理而保持版本不变（no_case_change）；若判断其他模式更贴合，直接调用 update_anchor_case(action='reconfigure') 自动切换。",
     ]
     prompt_block = "\n".join(lines)[:max_chars]
     return {
@@ -1219,6 +1755,8 @@ async def build_anchor_case_hot_card(
         "title": view["title"],
         "version_label": view["version_label"],
         "origin": view["origin"],
+        "anchor_mode": view["anchor_mode"],
+        "auto_created": created_now,
         "prompt_block": prompt_block,
     }
 
@@ -1228,9 +1766,15 @@ async def build_anchor_case_quiz_snapshot(
     *,
     user_id: int,
     chapter_id: int,
+    allow_auto_create: bool = False,
 ) -> dict[str, Any] | None:
     """Compact Layer-2 snapshot injected into chapter_quiz_ai for continuous + transfer questions."""
-    case = await resolve_anchor_case_for_context(db, user_id=user_id, chapter_id=chapter_id)
+    case, _ = await resolve_or_ensure_anchor_case_for_context(
+        db,
+        user_id=user_id,
+        chapter_id=chapter_id,
+        auto_ensure=allow_auto_create,
+    )
     if case is None or case.anchor_mode == "framework_only":
         return None
     view = await project_anchor_case(db, user_id, case, include_history=False)
@@ -1238,6 +1782,7 @@ async def build_anchor_case_quiz_snapshot(
         "title": view["title"],
         "version": view["version_label"],
         "origin": view["origin"],
+        "anchor_mode": view["anchor_mode"],
         "modules": [
             {
                 "name": m["name"],
@@ -1267,9 +1812,14 @@ async def execute_anchor_case_tool(
         if name == "get_anchor_case":
             goal_id = args.get("goal_id")
             include_history = bool(args.get("include_history", False))
-            case = await resolve_anchor_case_for_context(
-                db, user_id=user_id, goal_id=int(goal_id) if goal_id else None
+            case, created_now = await resolve_or_ensure_anchor_case_for_context(
+                db,
+                user_id=user_id,
+                goal_id=int(goal_id) if goal_id else None,
+                auto_ensure=True,
             )
+            if created_now:
+                await db.commit()
             if case is None:
                 goals = list(
                     (
@@ -1283,11 +1833,12 @@ async def execute_anchor_case_tool(
                 )
                 return {
                     "status": "not_initialized",
-                    "message": "当前目标尚未开启主线演进案例；可先调用 update_anchor_case(action='init', goal_id=...) 或请用户在路线图/目标页一键开启。",
+                    "message": "当前对话未匹配到单一活跃学习目标，请结合 active_goals 传入 goal_id 或直接按全局框架引导。",
                     "active_goals": [{"id": int(g.id), "title": g.title} for g in goals],
                 }
             return {
                 "status": "ok",
+                "auto_created": created_now,
                 "case": await project_anchor_case(db, user_id, case, include_history=include_history),
             }
 
@@ -1313,7 +1864,7 @@ async def execute_anchor_case_tool(
                     owner_id=int(goal_id),
                     title=args.get("title"),
                     goal_summary=args.get("goal_summary"),
-                    anchor_mode=args.get("anchor_mode") or "evolving_system",
+                    anchor_mode=args.get("anchor_mode"),
                     origin=args.get("origin") or "pedagogical_sandbox",
                 )
                 await db.commit()
@@ -1325,11 +1876,42 @@ async def execute_anchor_case_tool(
                     select(AnchorCase).where(AnchorCase.id == int(case_id), AnchorCase.user_id == int(user_id))
                 )
             else:
-                target_case = await resolve_anchor_case_for_context(
-                    db, user_id=user_id, goal_id=int(goal_id) if goal_id else None
+                target_case, _ = await resolve_or_ensure_anchor_case_for_context(
+                    db,
+                    user_id=user_id,
+                    goal_id=int(goal_id) if goal_id else None,
+                    auto_ensure=True,
                 )
             if target_case is None:
-                return {"status": "not_found", "message": "未找到对应的主线演进案例，请先调用 get_anchor_case 确认。"}
+                return {"status": "not_found", "message": "未找到对应的主线演进案例，请先确认目标是否存在或未被暂停。"}
+
+            if action == "reconfigure":
+                res = await reconfigure_anchor_case(
+                    db,
+                    user_id=user_id,
+                    case_id=int(target_case.id),
+                    anchor_mode=args.get("anchor_mode"),
+                    title=args.get("title"),
+                    goal_summary=args.get("goal_summary"),
+                    module_updates=args.get("module_updates"),
+                    open_tensions=args.get("open_tensions"),
+                    trigger_problem=str(args.get("trigger_problem") or ""),
+                    user_summary=str(args.get("user_summary") or ""),
+                    source="coach_auto_route",
+                    linked_conversation_id=conversation_id,
+                )
+                await db.commit()
+                return {
+                    "status": "reconfigured" if res["applied"] else "draft_created",
+                    "applied": res["applied"],
+                    "anchor_mode": res["case"]["anchor_mode"],
+                    "case": res["case"],
+                    "message": (
+                        f"已自动路由切换为「{res['case']['anchor_mode_label']}」。"
+                        if res["applied"]
+                        else "模式调整涉及用户已锁定的模块，已保存为待确认草案。"
+                    ),
+                }
 
             change_kind = action if action in VALID_CHANGE_KINDS else "evolve"
             res = await evolve_anchor_case(
