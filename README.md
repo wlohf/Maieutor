@@ -8,7 +8,7 @@
 
 **不替你学，教你会学。** · *Learn how to learn*
 
-**面向真实掌握的开源 AI 学习教练：自带大资料自动拆章、单章精读与测漏、表单题卡交互、无损防误判沉淀、跨窗口零失真续接、48h 知识脉络+变式复测与「今天」单主行动驾驶舱。**
+**面向真实掌握的开源 AI 学习教练：内置大 PDF 章节优先队列与懒视觉 OCR、统一资料/笔记文件树与无工具栏实时 Markdown 编辑、XMind 风格画布导图、月/周/日习惯感知三层计划、无损防误判沉淀、夜间笔记反例诊断、跨窗口零失真续接、48h 知识脉络+变式复测与 PostgreSQL 单一存储收敛架构。**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-2f6f4e.svg)](LICENSE)
 [![Docker](https://img.shields.io/badge/Docker-GHCR%20Prebuilt-2496ed.svg)](#5-分钟部署直接复制给-ai-agent)
@@ -34,7 +34,7 @@
 3. **大资料失焦、长对话失真、AI 误判污染记录**：几百页 PDF 丢给普通聊天窗容易超上下文或抓不住重点；聊到几十轮一压缩，前面的具体案例和卡点就丢了；AI 中途误解用户意思，还会把「假错题」写进复习库和长期记忆。
 4. **只背孤立卡片，无法真正迁移**：脱离上下文脉络死背零散 Anki 卡，很容易只记得原题措辞，换个真实场景照样不会。
 
-**启问的核心思路只有一句话**：把认知科学里真正有效的机制（苏格拉底追问、费曼复述、主动回忆、FSRS 间隔重复、变式迁移）全部隐藏在交互背后——**你只需要决定「我想学什么」，拆章、排路线、出题、防误判沉淀、跨窗口接续与 48 小时后换情境复测，全部交给系统闭环完成。**
+**启问的核心思路只有一句话**：把认知科学里真正有效的机制（苏格拉底追问、费曼复述、主动回忆、FSRS 间隔重复、变式迁移）全部隐藏在交互背后——**你只需要决定「我想学什么」，拆章、排路线、做计划、出题、防误判沉淀、跨窗口接续与 48 小时后换情境复测，全部交给系统闭环完成。**
 
 ---
 
@@ -42,75 +42,73 @@
 
 | 维度 | 传统 AI 聊天 / 普通笔记工具 | 启问 Maieutor |
 |---|---|---|
-| **超大资料学习** | 通读整本书易超上下文、响应慢、失焦 | **PDF 目录秒级自动拆章 + 按章懒提取页码正文**，精读时仅加载当前章 + 300 字全书定位锚点 |
-| **路线与导图** | 路线死板照搬目录，导图空泛不可改 | 区分 **全书静态大纲导图** 与 **AI 按前置依赖重排的动态路线**；单章细粒度导图可在线编辑并**程序化零幻觉合并全书** |
-| **交互与输入成本** | 满屏方法论按钮 + 长篇大论纯打字 | 隐藏方法论术语，底层自动驱动大白话举例+反问+测漏；AI 主动下发 **交互式表单题卡**，勾选提交免手打 |
-| **错题与记忆沉淀** | 边聊边写易受 AI 误判污染；压缩后漏记 | **30 分钟无损全会话结算**：直读原始消息、终态覆写防误判、支持**午后澄清自动撤回上午误判卡**，每条强制溯源原话 |
-| **跨窗口续学** | 开新对话要重新交代背景，细节全丢 | 进度绑定章节而非单个窗口；新窗口自动注入 **章节交接卡 + 末尾 4~6 轮原话尾巴 + 带坐标自感知摘要** |
-| **跨日复习检验** | 孤立卡片重考原题，看提示答对也算学会 | **48h 自动延迟复测**：顶部嵌入**知识脉络定位条** + **换情境变式题**；严守诚实状态，提示后答对绝不冒充独立掌握 |
-| **日常打开体验** | 多页面来回翻找今天该学什么 | **「今天」单主行动驾驶舱** + **默认 4 入口极简侧边栏**，系统自动生成 1 句交接语，3 秒直接开练 |
+| **超大与扫描 PDF** | 通读整本书易超上下文、扫描版无法读 | **P0/P1/P2 章节优先异步预处理 + 跳章抢占 + 按章增量检索**；扫描版内置**懒视觉 OCR、阅读页即时截取与视觉降级链** |
+| **资料与笔记管理** | 原文与个人笔记混杂，编辑割裂 | **统一资料库与笔记文件树**（权威原文与个人笔记隔离）+ **Obsidian 风格无工具栏实时 Markdown 编辑器**（手打 `- [ ] ` 勾选、原位 Mermaid/导图、静默自动保存） |
+| **路线与导图** | 导图静态空泛不可改 | **XMind 风格零弹窗画布思维导图编辑**（原位增删改撤销、多行节点、`present_mindmap` 主动呈现）、**文件夹级导图** + 全书零幻觉合并 |
+| **学习计划与节律** | 手工填表脱离真实习惯 | **月 / 周 / 日三层计划 + 习惯感知 AI 分层规划器**：结合上游月/周重点、番茄钟节律、完成率与到期复习生成计划 |
+| **错题与记忆沉淀** | 边聊边写易受误判污染；人工分类繁琐 | **30 分钟无损全会话结算**（终态覆写/跨时段撤回/原话溯源）+ **AI 静默自动分类打标** + **夜间笔记诊断次日反例追问** |
+| **长期记忆与续学** | 开新窗丢上下文；记忆库越积越乱 | **三层零失真跨窗口续接** + **主动元认知雷达 / 可逆记忆压缩 / 跨学科迁移 / 每日决策上限与单层 AI 旁观者洞察** |
+| **跨日复习与部署** | 孤立背题；依赖多套外置向量/图库 | **48h 知识脉络 + 换情境变式复测**；**PostgreSQL / SQL 单一存储收敛架构**，零外置向量/图数据库，自部署更轻更稳 |
 
 ---
 
-### 1. 超大资料自动拆章、全书导图与 AI 动态路线
+### 1. 统一资料库与笔记文件树、大 PDF 优先预处理与扫描版懒 OCR
 
-- **100MB+ 大文件秒级拆章与按需懒提取**：上传大型 PDF 时仅解析书签/TOC 秒级建章节树，学习某一章时再实时按页码提取正文并二次切分超长小节，彻底告别通读等待与失焦；自动识别纯图片扫描版 PDF。
-- **多源批量导入 & 文件夹动态绑定项目**：支持拖拽上传单个文件、嵌套文件夹与 `.zip`（覆盖 **PDF / DOCX / PPTX / EPUB / Markdown / HTML / TXT / 常见代码文件**）以及安全网页剪藏；支持把整个文件夹**一次性加入**或**动态绑定**到多个项目，后续往文件夹里新增的资料会自动归入对应项目。
-- **「全书静态导图」与「AI 动态路线」分离**：导入即生成全书大纲导图建立全局观，同时由 AI 按知识点前置依赖与学习目标生成推荐学习路线，跳过冗长审批墙直接开始。
-- **单章精读隔离 + 零基础/测漏双入口**：进入新章节时仅加载本章原文与 300 字全书定位锚点，提供 **「从头带我学（零基础）」** 与 **「我学过，直接测漏」** 二选一入口，兼顾系统学习与查漏补缺。
+- **权威资料与个人笔记统一树 & 严格隔离**：在同一文件树下分栏管理「学习资料」与「我的笔记」，既能把整夹资料一次性或动态绑定到多个项目，又确保个人笔记绝不污染权威原文检索；桌面端支持系统资源管理器直开文件与一键复制路径。
+- **Obsidian 风格无工具栏实时 Markdown 编辑器**：去掉冗余工具栏，提供原位所见即所得写作体验——手打 `- [ ] ` 自动转为可点击任务勾选框，原位渲染 Mermaid 图表与交互式思维导图，支持图片粘贴拖拽上传、静默后台自动保存与秒开切换。
+- **长 PDF 章节优先异步预处理队列（P0/P1/P2）**：上传大型 PDF 秒建目录树后，后台按章节优先队列增量切分检索分片与提取插图；学习者跳转任意章节时触发 **P0 跳章抢占**，无需等待整本书解析即可边读边搜；同步内置后台零 LLM 费用护栏。
+- **扫描版 PDF 懒视觉 OCR 与视觉降级链**：自动识别无文本层扫描版 PDF，按阅读页懒触发视觉 OCR 与阅读页即时截图精讲；未配视觉模型或失败时平滑降级，零静默卡死。
+- **多源导入与文件夹级导图**：覆盖 **PDF / DOCX / PPTX / EPUB / Markdown / HTML / TXT / 代码文件**、嵌套文件夹、`.zip` 压缩包与 SSRF 安全网页剪藏，并支持生成「全书静态导图」「文件夹级聚合导图」与「AI 动态学习路线」。
 
 <p align="center">
-  <img src="docs/assets/maieutor-materials.png" alt="启问私有资料库、章节目录、全书导图与学习路线" width="96%" />
+  <img src="docs/assets/maieutor-materials.png" alt="启问统一资料库与笔记文件树、目录精读与知识点掌握进展" width="96%" />
 </p>
 
-### 2. 隐式教学闭环、交互表单题卡、细粒度导图与图文笔记
+### 2. 隐式教学教练、XMind 风格画布导图与可调宽沉浸工作台
 
-- **隐藏方法论，保留好节奏**：默认折叠复杂方法论按钮，底层教学策略按「大白话与实际例子 → 追问引发思考 → 划词支线小窗澄清生僻术语 → 费曼输出验收」自然推进；高级 `/mindmap`、`/diagram` 等工具与自定义 `.md/.json` Skill 依然可在收纳菜单按需调用。
-- **AI 结构化表单题卡（QuestionSetCard）**：自测或摸底时，AI 可主动下发包含单选、判断与简答的交互题卡，用户点选提交后自动整理进输入框（支持继续补充再发送），大幅降低思考时的打字摩擦。
-- **细粒度章节导图在线编辑 & 全书零幻觉拼接**：章节思维导图聚焦核心细节与重难点，支持在画布中直接修改并回写到章节，学完多章后可一键程序化合并为完整的全书思维导图并导出为笔记。
-- **侧边栏 Markdown 图文随手笔记**：全局随手记升级为所见即所得 Markdown 编辑器，支持直接复制粘贴/拖拽截图自动上传、对话结论与导图一键追加，默认入库笔记并自动关联当前资料与章节。
+- **隐藏方法论，保留好节奏**：默认自动激活你在设置中配置的提示词模板，按「大白话与实例 → 苏格拉底追问 → 划词临时追问小窗 → 费曼输出验收」推进；内置 `/mindmap`、`/diagram` 等 Skill 与自定义 `.md/.json` Skill 随时按需调用。
+- **XMind 风格零弹窗画布思维导图编辑**：教练可通过 `present_mindmap` 主动呈现带跨分支关联线的交互导图；在对话、章节、笔记等全部导图视图中均支持**原位双击编辑、增删节点、撤销/重做、`Shift+Enter` 自动增高多行节点**与全书零幻觉拼接。
+- **AI 结构化表单题卡（QuestionSetCard）与可调宽对话栏**：自测时 AI 主动下发单选/判断/简答交互题卡，点选即整理进输入框；支持自由拖拽调节对话栏宽度与可调宽右侧精读分栏。
+- **会话摘要流式架构与模型体验增强**：采用三段流式超时、30 分钟缓存模型前测 + 失败后反测分诊机制，完整兼容推理/思考模型；支持在模型供应商创建后随时修改自定义显示名称。
 
 <p align="center">
-  <img src="docs/assets/maieutor-coach.png" alt="启问学习教练对话、交互式思维导图与划词追问小窗" width="96%" />
+  <img src="docs/assets/maieutor-coach.png" alt="启问学习教练对话、XMind 风格可编辑交互导图与临时概念追问" width="96%" />
 </p>
 
-### 3. 30 分钟无损全会话结算（防 AI 误判 + 溯源原话 + 跨时段撤回）
+### 3. 月 / 周 / 日三层学习计划与习惯感知 AI 分层规划器
 
-- **直接扫描无损原文，不受上下文压缩影响**：结算器维护独立水位线（`settled_until_message_id`），通过滑动重叠窗口直接读取数据库中的原始未压缩聊天记录；即便对话长达 60 轮且已触发摘要压缩，压缩区间内的核心错点依然完整提取。
-- **终态覆写 + 跨时段自动撤回**：通读完整对话终态后才做裁决——前文 AI 误判、后文用户澄清且 AI 认可的点 **0 入卡**；如果午饭前空闲结算写入了某张误判卡、饭后回来澄清了误解，再次结算时系统自动撤回上午的误判卡且不再重复生成。
-- **Tier-1 自述优先 + 零弹窗微确认**：用户明确自述“我弄错了/我忘了/之前一直以为”时优先提炼为「常见直觉误区 vs 正确本质」对比型 Anki 卡；单次最多沉淀 3 条，默认直接生效并在对话末尾展示轻量 **「本节沉淀条」**（也可随时点 **「本节学完了 · 生成小结」** 主动触发），每条均带 **`[溯源原话]`**（直跳高亮对应消息）与 **`[× 误判，移出]`**。
-- **长期记忆防单次失误污染**：单次做题偶然失误不会直接写成永久弱项画像，由错题与跨日复测追踪真实稳定度。
-
-### 4. 多窗口学同一章 + 三层零失真续接架构
-
-- **进度跟着章节走，长对话随时换清爽窗口**：从章节进入学习默认回到最近活跃对话；当单对话超过 40 轮或跨天时，顶部温和提示 **「开启清爽新窗口继续学本章」**。
-- **三层零失真续接**：开启新窗口后，AI 自动获得三层上下文，用户直接说「接着刚才那个例子往下讲」或追问上一窗口第 3 轮细节也无需复述：
-  1. **第 1 层 · 结构化章节交接卡**（`chapter_learning_states`，永不压缩）：记录已掌握要点、当前停点、未解疑惑（含原话坐标）、待验证点与偏好的例子风格；
-  2. **第 2 层 · 末尾原话热回放**：自动拉取上一窗口最后 4~6 轮未压缩原始问答；
-  3. **第 3 层 · 带引用坐标的自感知摘要**：压缩摘要强制保留 `[conv#ID msg#start-end]` 坐标，追问早期细节时自动调用 `read_conversation` 回查原话，不编造记忆。
-
-### 5. 48 小时自动化脉络 + 换情境变式复测
-
-- **默认自动排期，真实跳过不骚扰**：练习出错、仅靠提示答对、以及对话沉淀的核心错因卡，默认自动排入 48 小时延迟复测队列；用户点击 **「跳过」** 后永久跳过，绝不偷偷重排。
-- **两步迁移复测（脉络串联 → 换情境变式）**：
-  - 复测卡片顶部嵌入轻量 **「知识脉络定位条」**（`前置概念 → [当前概念] → 下游/易混概念`），点击任意节点立即展开一句话关联解释；
-  - **Step 1** 先用一句话说清上下游/易混概念联系；**Step 2** 做一道换了全新情境的变式题（不重考原题措辞），内置 **「我卡住了，给我一点提示」** 开关。
-- **严守诚实掌握态**：移除误导性的百分比掌握度展示；看提示答对只记为 **`提示后答对`** 并保留后续 48h 独立复测，独立答对并说清原因才升级为 **`已独立掌握`**。
+- **三层联动计划体系**：在「计划与目标」页提供 **月 / 周 / 日三段式切换**，联动月历与可折叠周带，在写「日计划」时自动承接「本周聚焦」与「本月目标」上游语境，与目标任务卡、今日页清单双向实时同步。
+- **习惯感知 AI 分层规划器**：规划器不只机械拆目标，还会自动读取你的**月/周上游计划、近期番茄钟专注节律、任务完成率与到期 FSRS 复习压力**，生成符合个人节奏的可执行清单，一键勾选复盘。
 
 <p align="center">
-  <img src="docs/assets/maieutor-cards.png" alt="启问 FSRS 间隔记忆卡与错因沉淀" width="49%" />
-  <img src="docs/assets/maieutor-graph.png" alt="启问多领域知识星图与概念脉络" width="49%" />
+  <img src="docs/assets/maieutor-plans.png" alt="启问月周日三层学习计划、习惯感知 AI 规划器与实时勾选清单" width="96%" />
 </p>
 
-### 6. 「今天」单主行动驾驶舱、极简 4 入口与隐私可控生态
+### 4. 无损全会话结算、AI 静默分类打标与夜间笔记诊断
 
-- **「今天」页唯一主行动卡**：系统按 **`到期脉络变式复测 > 继续上次未完章节 > AI 路线下一节`** 只裁决出 **1 个主行动**，自动附上 1 句交接语（无需手写交接卡），打开 3 秒直接接着学；待办清单、专注热力图与项目进度收敛到次级折叠区。
-- **默认 4 入口极简侧边栏**：仅保留 **`今天` / `学习` / `资料` / `复习`** 四个核心入口，将 `番茄钟`、`计划与目标`、`知识星图`、`学习报告`、`长期记忆` 收纳进底部 **「更多工具」**（所有原深链与 `Ctrl+K` 命令面板直达，设置 → 外观可随时切换「显示全部菜单」）。
-- **私有混合 RAG + 离线优先 + BYOK & MCP 生态**：PostgreSQL `pg_trgm` + ChromaDB 向量 + RRF + 重排；IndexedDB 离线同步；支持 OpenAI / Claude / Gemini / DeepSeek / 硅基流动 / 本地 **Ollama & LM Studio** 分场景模型路由；支持 **ChatGPT MCP / OAuth** 与 **Obsidian** 同步；MIT 开源，所有学习数据只留在你自己的服务器与存储卷中。
+- **30 分钟无损全会话结算（防误判 + 原话溯源 + 跨时段撤回）**：独立水位线（`settled_until_message_id`）直接扫描原始未压缩消息，终态覆写确保前文误判 **0 入卡**；午后澄清自动撤回上午误判卡；每条沉淀附 **`[溯源原话]`** 与 **`[× 误判，移出]`**。
+- **AI 静默自动分类打标**：新沉淀与导入的 Anki 记忆卡、错题由后台静默完成学科/主题归类与标签补全，告别手工整理错题本的繁琐负担。
+- **夜间笔记后台诊断 + 次日反例追问**：夜间在后台静默诊断你当天写下的学习笔记，识别潜在概念盲区或逻辑跳跃，次日在「今天」页柔和注入 1 个**苏格拉底反例追问**，把写笔记从「记完就忘」变成真正的主动检验。
 
 <p align="center">
-  <img src="docs/assets/maieutor-today.png" alt="启问今日单主行动与学习进展" width="49%" />
-  <img src="docs/assets/maieutor-roadmap.png" alt="启问自适应学习路线与节点进度" width="49%" />
+  <img src="docs/assets/maieutor-cards.png" alt="启问 FSRS 间隔记忆卡、自动分类标签与错因沉淀" width="49%" />
+  <img src="docs/assets/maieutor-graph.png" alt="启问多领域知识星图与跨学科概念脉络" width="49%" />
+</p>
+
+### 5. 多窗口三层零失真续接、长期记忆治理与教练自主调优
+
+- **多窗口学同一章 + 三层零失真续接**：进度绑定章节而非单个聊天窗；超过 40 轮或跨天时可一键开启清爽新窗，自动注入 **① 永不压缩的结构化章节交接卡 + ② 末尾 4~6 轮原话热回放 + ③ 带 `[conv#ID msg#range]` 坐标的自感知摘要与 `read_conversation` 回查**。
+- **长期记忆治理与主动元认知**：内置**主动元认知雷达、可逆记忆压缩、跨学科结构迁移**；通过**每日需决策条目上限**与**单层 AI 旁观者洞察面板**避免记忆审核疲劳；提供 **5-Tab 统一多选批量删除与可折叠分类分组**；支持 Agent 内部自适应调优记忆提炼策略。
+
+### 6. 48h 脉络变式复测、「今天」单主行动驾驶舱与单库轻量化生态
+
+- **48 小时自动化脉络 + 换情境变式复测**：到期复测顶部嵌入 **`前置概念 → [当前概念] → 下游/易混概念`** 脉络定位条，先串联关系再做换情境变式题；看提示答对记为 **`提示后答对`** 保留独立复测，绝不拿虚假百分比糊弄自己。
+- **「今天」页唯一主行动卡 + 折叠次级详情**：按 **`到期脉络变式复测 > 继续上次未完章节 > AI 路线下一节`** 只裁决 1 个主行动，打开 3 秒直接开练；待办清单、月度方形专注热力图与项目进度整齐收纳在次级折叠区。
+- **PostgreSQL 单一存储收敛 + 离线优先 + BYOK & MCP 生态**：RAG（`pg_trgm` 稀疏词法 + SQL 检索投影 + RRF + 可选重排）、概念图谱与时态记忆全面收敛至 **PostgreSQL 16 / SQLite** 单库，自部署内存占用大幅降低；支持 Dexie IndexedDB 离线同步、多场景 BYOK 路由（OpenAI / Claude / Gemini / DeepSeek / 硅基流动 / 本地 **Ollama & LM Studio**）、**ChatGPT MCP / OAuth** 与 **Obsidian** 同步；MIT 开源，数据完全私有。
+
+<p align="center">
+  <img src="docs/assets/maieutor-today.png" alt="启问今日单主行动驾驶舱、任务同步与专注热力图" width="49%" />
+  <img src="docs/assets/maieutor-roadmap.png" alt="启问自适应学习路线与节点掌握进度" width="49%" />
 </p>
 
 ---
@@ -184,7 +182,7 @@
 | **必填 `.env` 密钥** | `DB_PASSWORD`（强随机密码）、`SECRET_KEY`（≥32 位随机串，如 `python -c "import secrets; print(secrets.token_urlsafe(48))"`） |
 | **公网反代必配** | `CORS_ORIGINS`、`PUBLIC_BASE_URL`、`TRUST_PROXY_HEADERS=true`、`TRUSTED_PROXY_HOPS=2` |
 | **本地模型穿透** | `ALLOW_PRIVATE_AI_ENDPOINTS=true`，网页内填 `http://host.docker.internal:11434/v1`（Ollama） |
-| **模型 Key 配置位置** | 登录网页后在 **「设置 → AI 模型」** 按场景配置（主对话 / 结算与摘要 / Embedding / 重排），**无需**在 `.env` 里写个人 API Key |
+| **模型 Key 配置位置** | 登录网页后在 **「设置 → AI 模型」** 按场景配置（主对话 / 结算与摘要 / 视觉 OCR / 重排），**无需**在 `.env` 里写个人 API Key |
 | **详细运维文档** | [部署指南](docs/deployment.md) · [备份与恢复](docs/daily-backup.md) · [安全说明](docs/security.md) |
 
 </details>
@@ -199,7 +197,7 @@
 2. **Docker 里连不上本机 Ollama / LM Studio**：容器里的 `localhost` 是容器自身，地址必须填 `http://host.docker.internal:11434/v1`（LM Studio 为 `1234`），**同时**必须在 `.env` 开启 `ALLOW_PRIVATE_AI_ENDPOINTS=true`（默认出于 SSRF 防护会拦截内网地址）。
 3. **公网挂了 Nginx / Caddy 反代后登录异常或流式输出卡顿**：必须设置 `CORS_ORIGINS`、`PUBLIC_BASE_URL`、`TRUST_PROXY_HEADERS=true` 和 `TRUSTED_PROXY_HOPS=2`；反代层需关闭响应缓冲（如 Nginx `proxy_buffering off;`）以保证 SSE 流式回复实时输出。
 4. **管理员权限与密码重置**：仅全新空库时首位注册用户会自动成为管理员；已有用户的实例不会自动提权，需在服务器执行 `docker compose exec backend python -m app.cli.accounts promote <用户名>`。忘记密码且未配 SMTP 时，可直接执行 `reset-link <用户名>` 或 `set-password <用户名>`。
-5. **纯图片扫描版 PDF 无法直接提取文字**：系统会自动检测并提示；遇到扫描版教材时，直接把当前学习页截图粘贴进对话输入框或侧边栏随手笔记，配合支持视觉的模型即可正常精讲。
+5. **纯图片扫描版 PDF 的阅读与视觉 OCR**：现已内置**扫描版 PDF 懒视觉 OCR、阅读页即时截取与视觉降级链**（并在后台默认启用零 LLM 费用护栏，避免整本扫描书在后台误烧额度）。在 **「设置 → AI 模型」** 配置支持视觉的模型后，翻阅或精读扫描页即可按需触发识别；若暂未配置视觉模型，也可随时将当前学习页截图粘贴进对话或随手笔记继续精讲。
 
 ---
 
@@ -211,33 +209,32 @@
 flowchart TB
     subgraph Client["客户端与外部入口层"]
         Web["Web 工作台<br/>React 18 · TypeScript · Vite · 4 入口极简导航 · 常驻右侧工具栏 · IndexedDB 离线同步"]
-        Desktop["Windows 桌面端<br/>Electron · 启动画面 · 自动更新 · 本地后端托管"]
+        Desktop["Windows 桌面端<br/>Electron · 启动画面 · 自动更新 · 资源管理器直开 · 本地后端托管"]
         Ext["外部协同生态<br/>ChatGPT MCP / OAuth · Obsidian 定时同步"]
     end
 
-    subgraph Gateway["API 与协议网关层 (FastAPI · Uvicorn)"]
-        REST["REST API & SSE 流式引擎<br/>JWT 认证 · 速率限制 · 流式中途转向"]
+    subgraph Gateway["API 与协议网关层 (FastAPI · Uvicorn · 纯 ASGI 中间件)"]
+        REST["REST API & SSE 流式引擎<br/>JWT 认证 · 速率限制 · 流式中途转向 · 三段流式摘要超时"]
         MCP["Streamable HTTP MCP Server<br/>OAuth 2.0 / PAT · 外部学习记忆桥接"]
     end
 
     subgraph Core["核心智能与教学引擎 (app/services & app/agents)"]
-        Coach["主动学习教练 Agent<br/>teaching-v2 策略 · 无感方法路由 (自动加载设置模板) · 表单题卡 · 红线护栏"]
-        Continuity["无损结算与跨窗续接引擎<br/>30 分钟静默滑窗结算 · 原文溯源/纠错撤回 · 三层章节交接 · 跨会话回溯"]
-        RAG["大资料与混合 RAG 引擎<br/>大 PDF 懒拆章 · 文件夹动态绑定 · pg_trgm + 向量召回 · RRF · 重排"]
-        Loop["学习闭环与复测调度引擎<br/>静态导图 / AI 动态路线 · FSRS 调度 · 48h 自动脉络+变式复测 · 今日主行动"]
+        Coach["主动学习教练 Agent<br/>teaching-v2 策略 · 自动加载设置模板 · 表单题卡 · present_mindmap · 视觉降级链"]
+        Continuity["无损结算与记忆治理引擎<br/>30 分钟静默结算 · 夜间笔记诊断 · 三层章节续接 · 元认知雷达 · 可逆记忆压缩"]
+        RAG["大资料队列与统一检索引擎<br/>P0/P1/P2 章节预处理 · 扫描版懒视觉 OCR · 统一资料/笔记树 · pg_trgm + SQL 投影 + RRF"]
+        Loop["学习闭环与分层规划引擎<br/>月/周/日习惯感知 AI 规划器 · 文件夹/全书导图 · FSRS · 48h 脉络变式复测 · 今日主行动"]
     end
 
     subgraph AI["AI 模型与工具路由层 (app/ai)"]
-        Router["多场景模型路由<br/>主对话 / 结算与摘要快模型 / 向量化 / 重排独立配置"]
-        Providers["多协议 Provider 适配<br/>OpenAI · Claude · Gemini · DeepSeek · 硅基流动 · Ollama / LM Studio"]
+        Router["多场景模型路由与探测<br/>主对话 / 摘要结算 / 视觉 OCR / 重排 · 30 分钟缓存前测 + 失败反测分诊"]
+        Providers["多协议 Provider 适配<br/>OpenAI · Claude · Gemini · DeepSeek · 硅基流动 · Ollama / LM Studio（支持自定义名称）"]
         WebTools["安全外部工具<br/>多源联网搜索 · 缓存 · SSRF 安全网页剪藏"]
     end
 
-    subgraph Storage["规范存储与异步投影层"]
-        SQL[("Canonical SQL 数据库<br/>SQLite (本地) / PostgreSQL 16 (生产)<br/>92 版 Alembic 迁移")]
-        Vector[("向量与文件存储<br/>ChromaDB · 本地加密上传卷")]
-        Outbox["Projection Outbox & 后台 Worker<br/>检索投影 · 记忆巩固 · 会话结算 · 外部事件收件箱"]
-        Graph[("可选图扩展后端<br/>Neo4j 路径查询 · Graphiti 时态切片")]
+    subgraph Storage["PostgreSQL / SQL 单一规范存储与异步投影层"]
+        SQL[("Canonical SQL 单一真相库<br/>SQLite (本地/桌面) / PostgreSQL 16 + pg_trgm (生产)<br/>102 版 Alembic 迁移 · 承载 RAG 投影 / 概念图谱 / 时态记忆")]
+        Files[("本地上传与媒体存储卷<br/>原文档 · 按页插图 · 笔记截图 · OCR 缓存")]
+        Outbox["Projection Outbox & 后台 Worker<br/>章节优先队列 · 检索投影 · 夜间笔记诊断 · 会话结算 · 自动分类打标 · 记忆巩固"]
     end
 
     Web -->|REST / SSE| REST
@@ -254,6 +251,7 @@ flowchart TB
     Coach --> Router
     Continuity --> Router
     RAG --> Router
+    Loop --> Router
     Router --> Providers
     Coach --> WebTools
 
@@ -261,45 +259,45 @@ flowchart TB
     Continuity --> SQL
     Loop --> SQL
     RAG --> SQL
-    RAG --> Vector
+    RAG --> Files
     SQL --> Outbox
-    Outbox --> Vector
-    Outbox -.->|可选灰度| Graph
+    Outbox --> SQL
+    Outbox --> Files
 ```
 
 ### 核心学习闭环与数据流
 
 ```mermaid
 flowchart LR
-    A["1. 资料输入与懒拆章<br/>PDF / Office / ZIP / 文件夹动态绑定 / 网页剪藏"] --> B["2. 全局导图与动态路线<br/>静态书目导图 · AI 学习顺序规划 · 混合 RAG"]
-    B --> C["3. 章节沉浸共学<br/>主对话无感激活费曼 / 苏格拉底 / 出题模板<br/>侧边目录精读 + 表单题卡 + 划词小窗"]
-    C --> D["4. 无损结算与跨窗续接<br/>30 分钟静默滑窗结算 · 纠错撤回<br/>三层结构化交接 · 带引用溯源"]
+    A["1. 资料输入与优先预处理<br/>统一资料/笔记树 · P0 跳章抢占 · 扫描版懒 OCR"] --> B["2. 导图、路线与三层计划<br/>XMind 画布导图 · AI 动态路线 · 月/周/日习惯感知规划"]
+    B --> C["3. 章节沉浸共学<br/>无感激活教学模板 · 交互表单题卡<br/>无工具栏实时笔记 + 划词小窗"]
+    C --> D["4. 无损结算与夜间诊断<br/>30 分钟滑窗结算 · 自动分类打标<br/>夜间笔记诊断 · 三层跨窗续接"]
     D --> E["5. 48h 脉络+变式复测<br/>FSRS 调度 · 知识脉络回溯<br/>全新场景变式题 · 诚实掌握态"]
-    E --> F["6. 今日单一主行动<br/>聚焦最重要的一步 · 驱动下一次有效闭环"]
+    E --> F["6. 今日单一主行动<br/>次日反例追问 + 唯一最重要一步<br/>驱动持续掌握闭环"]
     F -.->|持续迭代| C
 ```
 
 ### 技术栈与目录速览
 
-- **后端**：Python 3.12 · FastAPI · SQLAlchemy 2 (Async) · Alembic · PostgreSQL 16 (`pg_trgm`) / SQLite · ChromaDB · `py-fsrs` · `pypdf`
-- **前端**：React 18 · TypeScript · Vite · TanStack Query · Zustand · Dexie (IndexedDB 离线同步) · CodeMirror / Markdown Live Editor · KaTeX · Mermaid
+- **后端**：Python 3.12 · FastAPI · SQLAlchemy 2 (Async) · Alembic（102 版迁移）· PostgreSQL 16（`pg_trgm` + 单一 SQL 检索/图谱/时态记忆收敛） / SQLite · `py-fsrs` · `pypdf`
+- **前端**：React 18 · TypeScript · Vite · TanStack Query · Zustand · Dexie (IndexedDB 离线同步) · CodeMirror 无工具栏实时 Markdown 编辑器 · KaTeX · Mermaid · 自研 XMind 风格交互导图画布
 - **桌面与生态**：Electron (Windows) · Streamable HTTP MCP Server (OAuth 2.0 / PAT) · Obsidian Sync
 
 ```text
 Maieutor/
 ├── backend/
-│   ├── app/ai/               # 多模型 Provider 适配、场景路由、Token 预算与协议编解码
-│   ├── app/agents/           # Agent Kernel、复习调度与计划执行器
+│   ├── app/ai/               # 多模型 Provider 适配、场景路由、前测/反测分诊、流式摘要协议与视觉降级链
+│   ├── app/agents/           # Agent Kernel、记忆提炼策略工具、复习调度与分层计划执行器
 │   ├── app/mcp/              # ChatGPT MCP Server、OAuth 鉴权与学习导入协议
-│   ├── app/models/           # SQLAlchemy 领域模型（含 ChapterLearningState、AnkiCard/WrongQuestion 溯源字段等）
-│   ├── app/routers/          # REST / SSE 路由（chat / materials / review / today / anki / wrong_questions / conversations ...）
-│   ├── app/services/         # 无损全会话结算、三层章节续接、脉络变式复测、大 PDF 拆章、混合 RAG、FSRS、Outbox Worker
-│   └── alembic/versions/     # SQLite / PostgreSQL 统一增量迁移脚本
+│   ├── app/models/           # SQLAlchemy 领域模型（PeriodPlan、ChapterPrepJob、NoteDiagnosis、SQL 概念图谱与时态记忆等）
+│   ├── app/routers/          # REST / SSE 路由（chat / materials / plans / memory / review / today / anki / wrong_questions ...）
+│   ├── app/services/         # 无损全会话结算、三层章节续接、脉络变式复测、PDF 优先预处理与懒 OCR、PostgreSQL 混合 RAG、夜间诊断、FSRS
+│   └── alembic/versions/     # SQLite / PostgreSQL 统一增量迁移脚本（102 版）
 ├── frontend/src/
-│   ├── app/                  # 4 入口精简导航、Shell、命令面板与离线 Query 配置
-│   ├── features/             # today / coach / materials / review / cards / wrong / roadmap / notes / graph / report / settings
+│   ├── app/                  # 4 入口精简导航、Shell、常驻右侧工具栏、命令面板与离线 Query 配置
+│   ├── features/             # today / coach / materials / notes / plans / memory / review / cards / wrong / roadmap / graph / focus / report / settings
 │   └── sync/                 # Dexie 本地库与幂等增量同步引擎
-├── desktop/                  # Windows Electron 桌面端壳与本地后端托管
+├── desktop/                  # Windows Electron 桌面端壳、资源管理器动作与本地后端托管
 ├── docs/                     # 架构决策、技术基线、部署与备份运维指南
 └── docker-compose*.yml       # 本地自部署、GHCR 预构建镜像与公网反向代理编排
 ```
