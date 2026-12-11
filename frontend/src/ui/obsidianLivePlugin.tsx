@@ -54,6 +54,52 @@ const CALLOUT_PREFIX_RE = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:\s|$)/i
 const FENCE_OPEN_RE = /^```([a-zA-Z0-9_-]*)\s*$/
 const FENCED_PASTE_RE = /^\s*(?:`{3,}|~{3,})([a-zA-Z0-9_-]*)[^\r\n]*\r?\n([\s\S]*?)\r?\n(?:`{3,}|~{3,})\s*$/
 const HR_LINE_RE = /^(?:---|___|\*\*\*)$/
+const TASK_LIST_PASTE_LINE_RE = /^[-*+]\s+\[([ xX]?)\]\s*(.*)$/
+
+function findEnclosingListItem($pos: any): { depth: number; pos: number; node: any } | null {
+  for (let d = $pos.depth; d >= 1; d--) {
+    const node = $pos.node(d)
+    if (node.type.name === 'listItem') {
+      return { depth: d, pos: $pos.before(d), node }
+    }
+  }
+  return null
+}
+
+function getBulletListItemContext($pos: any) {
+  if ($pos.depth < 3) return null
+  if ($pos.parent.type.name !== 'paragraph') return null
+  if ($pos.index(-1) !== 0) return null
+  const listItem = $pos.node(-1)
+  const list = $pos.node(-2)
+  if (listItem.type.name !== 'listItem' || list.type.name !== 'bulletList') return null
+  return {
+    listItem,
+    listItemPos: $pos.before(-1),
+    list,
+    listPos: $pos.before(-2),
+  }
+}
+
+function parseTaskListPaste(text: string): Array<{ checked: boolean; text: string }> | null {
+  if (text.includes('<!--')) return null
+  const lines = text
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map(l => l.trim())
+    .filter(Boolean)
+  if (lines.length === 0) return null
+  const items: Array<{ checked: boolean; text: string }> = []
+  for (const line of lines) {
+    const m = TASK_LIST_PASTE_LINE_RE.exec(line)
+    if (!m) return null
+    items.push({
+      checked: (m[1] || '').toLowerCase() === 'x',
+      text: m[2] || '',
+    })
+  }
+  return items
+}
 
 function parseGfmTablePaste(text: string): { headers: string[]; rows: string[][] } | null {
   const lines = text
@@ -568,7 +614,64 @@ function createMarkdownInputRulesPlugin(context: ToastPluginContext) {
     }),
   )
 
-  // 3. Bullet list: `- ` / `* ` / `+ `
+  // 3a. Task list inside an existing bullet list item: `[ ] ` / `[x] ` / `[X] ` / `[] `
+  //     (Primary live-typing flow: user types `- ` which turns into bulletList > listItem, then types `[ ] `)
+  rules.push(
+    new InputRule(/^\[([ xX]?)\]\s$/, (state: any, match: RegExpMatchArray, start: number, end: number) => {
+      const $start = state.doc.resolve(start)
+      if ($start.parentOffset !== 0) return null
+      const ctx = getBulletListItemContext($start)
+      if (!ctx || ctx.listItem.attrs?.task) return null
+      const checked = (match[1] || '').toLowerCase() === 'x'
+      return state.tr
+        .delete(start, end)
+        .setNodeMarkup(ctx.listItemPos, null, {
+          ...ctx.listItem.attrs,
+          task: true,
+          checked,
+        })
+    }),
+  )
+
+  // 3b. Direct task list in a paragraph (or pasted prefix): `- [ ] ` / `- [x] ` / `* [X] ` / `+ [] `
+  rules.push(
+    new InputRule(/^([-*+])\s+\[([ xX]?)\]\s$/, (state: any, match: RegExpMatchArray, start: number, end: number) => {
+      const { schema } = state
+      const listType = schema.nodes.bulletList
+      const itemType = schema.nodes.listItem
+      if (!listType || !itemType) return null
+      const $start = state.doc.resolve(start)
+      if ($start.parent.type.name !== 'paragraph' || $start.parentOffset !== 0) return null
+      const checked = (match[2] || '').toLowerCase() === 'x'
+
+      // If already inside a non-task bullet list item, upgrade in-place instead of nesting
+      const ctx = getBulletListItemContext($start)
+      if (ctx) {
+        if (ctx.listItem.attrs?.task) return null
+        return state.tr
+          .delete(start, end)
+          .setNodeMarkup(ctx.listItemPos, null, {
+            ...ctx.listItem.attrs,
+            task: true,
+            checked,
+          })
+      }
+
+      const tr = state.tr.delete(start, end)
+      const range = tr.doc.resolve(start).blockRange()
+      if (!range) return null
+      try {
+        return tr.wrap(range, [
+          { type: listType },
+          { type: itemType, attrs: { task: true, checked } },
+        ])
+      } catch {
+        return null
+      }
+    }),
+  )
+
+  // 3c. Bullet list: `- ` / `* ` / `+ `
   rules.push(
     new InputRule(/^([-*+])\s$/, (state: any, _match: RegExpMatchArray, start: number, end: number) => {
       const { schema } = state
@@ -602,7 +705,7 @@ function createMarkdownInputRulesPlugin(context: ToastPluginContext) {
       if (!range) return null
       const startNum = Number(match[1]) || 1
       try {
-        return tr.wrap(range, [{ type: listType, attrs: { start: startNum } }, { type: itemType }])
+        return tr.wrap(range, [{ type: listType, attrs: { order: startNum } }, { type: itemType }])
       } catch {
         return null
       }
@@ -820,7 +923,7 @@ export function createObsidianLivePlugin(options: ObsidianLivePluginOptions = {}
           if (event.isComposing) return false
 
           const { state } = view
-          const { $from, empty } = state.selection
+          const { $from, $to, empty } = state.selection
 
           if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
             if ($from.parent.type.name === 'codeBlock') {
@@ -901,6 +1004,146 @@ export function createObsidianLivePlugin(options: ObsidianLivePluginOptions = {}
             }
           }
 
+          // Apple Notes / Bear feel for Task List items (Enter & Backspace)
+          if (
+            !event.shiftKey
+            && !event.metaKey
+            && !event.ctrlKey
+            && !event.altKey
+            && (event.key === 'Backspace' || event.key === 'Enter')
+            && $from.depth >= 3
+            && $from.sameParent($to)
+            && $from.parent.type.name === 'paragraph'
+            && $from.node(-1).type.name === 'listItem'
+            && $from.node(-1).attrs?.task === true
+          ) {
+            const listItemNode = $from.node(-1)
+            const listItemPos = $from.before(-1)
+            const isNested = $from.depth >= 5 && $from.node(-3).type.name === 'listItem'
+
+            // Backspace at start of task item: outdent if nested, otherwise exit to plain paragraph
+            if (event.key === 'Backspace' && empty && $from.parentOffset === 0 && $from.index(-1) === 0) {
+              event.preventDefault()
+              if (isNested && $from.index(-2) === $from.node(-2).childCount - 1) {
+                const outerListDepth = $from.depth - 4
+                const itemRange = $from.blockRange(
+                  $from,
+                  (n: any) => n.type.name === 'bulletList' || n.type.name === 'orderedList',
+                )
+                if (itemRange) {
+                  try {
+                    view.dispatch(state.tr.lift(itemRange, outerListDepth).scrollIntoView())
+                    return true
+                  } catch {
+                    // Fall through to lifting to paragraph or un-tasking
+                  }
+                }
+              }
+              if (listItemNode.childCount === 1) {
+                const range = $from.blockRange()
+                const targetDepth = $from.depth - 3
+                if (range && targetDepth >= 0) {
+                  try {
+                    view.dispatch(state.tr.lift(range, targetDepth).scrollIntoView())
+                    return true
+                  } catch {
+                    // Fall through to un-tasking
+                  }
+                }
+              }
+              const tr = state.tr.setNodeMarkup(listItemPos, null, {
+                ...listItemNode.attrs,
+                task: false,
+                checked: false,
+              })
+              view.dispatch(tr.scrollIntoView())
+              return true
+            }
+
+            if (event.key === 'Enter') {
+              // Empty task item -> outdent if nested, else cleanly exit task list to plain paragraph
+              if (empty && $from.parent.content.size === 0 && $from.index(-1) === 0 && listItemNode.childCount === 1) {
+                event.preventDefault()
+                if (isNested && $from.index(-2) === $from.node(-2).childCount - 1) {
+                  const outerListDepth = $from.depth - 4
+                  const outerItem = $from.node(-3)
+                  try {
+                    const tr = state.tr.setNodeMarkup(listItemPos, null, {
+                      ...listItemNode.attrs,
+                      task: Boolean(outerItem.attrs?.task),
+                      checked: false,
+                    })
+                    const mappedRange = tr.doc.resolve(tr.mapping.map($from.pos)).blockRange(
+                      undefined,
+                      (n: any) => n.type.name === 'bulletList' || n.type.name === 'orderedList',
+                    )
+                    if (mappedRange) {
+                      tr.lift(mappedRange, outerListDepth)
+                      view.dispatch(tr.scrollIntoView())
+                      return true
+                    }
+                  } catch {
+                    // Fall through to lifting to paragraph
+                  }
+                }
+                const range = $from.blockRange()
+                const targetDepth = $from.depth - 3
+                if (range && targetDepth >= 0) {
+                  try {
+                    view.dispatch(state.tr.lift(range, targetDepth).scrollIntoView())
+                    return true
+                  } catch {
+                    // Fall through to un-tasking
+                  }
+                }
+                const tr = state.tr.setNodeMarkup(listItemPos, null, {
+                  ...listItemNode.attrs,
+                  task: false,
+                  checked: false,
+                })
+                view.dispatch(tr.scrollIntoView())
+                return true
+              }
+
+              // Non-empty task item -> split into a fresh UNCHECKED task item (never inherit checked: true)
+              if ($from.parent.content.size > 0) {
+                const pType = state.schema.nodes.paragraph
+                if (pType) {
+                  try {
+                    const tr = state.tr
+                    if (!empty) {
+                      tr.delete($from.pos, $to.pos)
+                    }
+                    const splitPos = tr.selection.from
+                    if (empty && $from.parentOffset === 0 && $from.index(-1) === 0) {
+                      // Cursor at start of non-empty task item: insert unchecked empty task above, keep original below
+                      tr.split(splitPos, 2)
+                      tr.setNodeMarkup(listItemPos, null, {
+                        ...listItemNode.attrs,
+                        task: true,
+                        checked: false,
+                      })
+                    } else {
+                      // Cursor at end or middle: original item keeps its checked state, new item below is always unchecked
+                      tr.split(splitPos, 2, [
+                        {
+                          type: listItemNode.type,
+                          attrs: { ...listItemNode.attrs, task: true, checked: false },
+                        },
+                        { type: pType },
+                      ])
+                    }
+                    event.preventDefault()
+                    view.dispatch(tr.scrollIntoView())
+                    return true
+                  } catch {
+                    // Fall back to ToastUI default Enter handler
+                  }
+                }
+              }
+            }
+          }
+
           if (event.key !== 'Enter' || event.shiftKey || event.metaKey || event.ctrlKey || event.altKey) {
             return false
           }
@@ -938,6 +1181,40 @@ export function createObsidianLivePlugin(options: ObsidianLivePluginOptions = {}
 
         handleDOMEvents: {
           mousedown(view: any, event: MouseEvent) {
+            if (event.defaultPrevented || event.button !== 0) return false
+
+            // Fallback task checkbox toggle if ToastUI's tight ::before hit-test missed
+            // (edge clicks, subpixel rounding on calc(top), or headless/test layout)
+            const target = event.target as HTMLElement | null
+            if (target && target.tagName === 'LI' && target.classList.contains('task-list-item')) {
+              const rect = target.getBoundingClientRect()
+              const hasLayout = rect.width > 0 || rect.height > 0
+              const relX = hasLayout ? event.clientX - rect.left : event.offsetX
+              const relY = hasLayout ? event.clientY - rect.top : event.offsetY
+              const computed = window.getComputedStyle(target)
+              const padLeft = parseFloat(computed.paddingLeft) || 26
+              const fontSize = parseFloat(computed.fontSize) || 16
+              const firstLineHitHeight = Math.max(30, fontSize * 1.95)
+              if (relX >= -4 && relX <= padLeft + 2 && relY >= -2 && relY <= firstLineHitHeight) {
+                try {
+                  const domPos = view.posAtDOM(target, 0)
+                  const $pos = view.state.doc.resolve(domPos)
+                  const found = findEnclosingListItem($pos)
+                  if (found && found.node.attrs?.task) {
+                    event.preventDefault()
+                    const tr = view.state.tr.setNodeMarkup(found.pos, null, {
+                      ...found.node.attrs,
+                      checked: !found.node.attrs.checked,
+                    })
+                    view.dispatch(tr)
+                    return true
+                  }
+                } catch {
+                  // Ignore DOM/PM mapping errors
+                }
+              }
+            }
+
             if (event.target !== view.dom) return false
             const first = view.state.doc.firstChild
             if (!first || !findRenderedViewAtPos(activeViews, 0)) return false
@@ -1006,12 +1283,68 @@ export function createObsidianLivePlugin(options: ObsidianLivePluginOptions = {}
             }
           }
 
+          // 3. Pasted plain-text GFM task list (`- [ ] ...` / `- [x] ...`)
+          const parsedTasks = parseTaskListPaste(text)
+          if (parsedTasks && state.schema.nodes.bulletList && state.schema.nodes.listItem && state.schema.nodes.paragraph) {
+            const { bulletList, listItem, paragraph } = state.schema.nodes
+            // Single pasted task into an empty non-task bullet item -> upgrade in-place
+            const bulletCtx = parsedTasks.length === 1 && $from.parent.content.size === 0
+              ? getBulletListItemContext($from)
+              : null
+            if (bulletCtx && !bulletCtx.listItem.attrs?.task) {
+              const only = parsedTasks[0]
+              const tr = state.tr.setNodeMarkup(bulletCtx.listItemPos, null, {
+                ...bulletCtx.listItem.attrs,
+                task: true,
+                checked: only.checked,
+              })
+              if (only.text) {
+                tr.insertText(only.text, $from.pos)
+              }
+              view.dispatch(tr.scrollIntoView())
+              return true
+            }
+
+            const listItems = parsedTasks.map(item =>
+              listItem.create(
+                { task: true, checked: item.checked },
+                item.text ? paragraph.create(null, state.schema.text(item.text)) : paragraph.create(),
+              ),
+            )
+            const listNode = bulletList.create(null, listItems)
+            if ($from.depth === 1 && $from.parent.type.name === 'paragraph' && $from.parent.content.size === 0) {
+              const from = $from.before()
+              const to = $from.after()
+              const tr = state.tr.replaceWith(from, to, listNode)
+              const endInside = Math.min(from + listNode.nodeSize - 2, tr.doc.content.size)
+              tr.setSelection(TextSelection.near(tr.doc.resolve(endInside), -1))
+              view.dispatch(tr.scrollIntoView())
+              return true
+            }
+            const tr = state.tr.replaceSelectionWith(listNode, false)
+            view.dispatch(tr.scrollIntoView())
+            return true
+          }
+
           return false
         },
       },
     })
 
     return {
+      // Serialize bullet & task lists with standard `- ` delimiter (`- [ ] ` / `- [x] `)
+      toMarkdownRenderers: {
+        bulletList({ node }: any, { inTable }: any) {
+          let rawHTML = node.attrs?.rawHTML
+          if (inTable) {
+            rawHTML = rawHTML || 'ul'
+          }
+          return {
+            delim: '-',
+            rawHTML: rawHTML ? [`<${rawHTML}>`, `</${rawHTML}>`] : null,
+          }
+        },
+      },
       wysiwygPlugins: [
         () => createMarkdownInputRulesPlugin(context),
         () => liveBehaviorPlugin,

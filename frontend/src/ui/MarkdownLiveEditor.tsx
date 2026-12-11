@@ -151,53 +151,19 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
       const editor = new ToastUIEditor(options as any) as ToastEditorInstance
       lastPropValueRef.current = value || ''
       lastNormalizedRef.current = fromEditorMarkdown(editor.getMarkdown())
-      const tryConvertTaskShortcut = () => {
-        const [from, to] = editor.getSelection()
-        if (from !== to) return false
-
-        const nodeInfo = editor.getRangeInfoOfNode(from)
-        const range = nodeInfo?.range
-        if (!nodeInfo || !Array.isArray(range) || range.length !== 2) return false
-
-        const [lineStart, lineEnd] = range as [number, number]
-        const lineText = editor.getSelectedText(lineStart, lineEnd)
-        const matched = lineText.match(/^\s*[-*+]\s\[[ xX]\]\s*(.*)$/)
-        if (!matched) return false
-
-        const taskText = matched[1] || ''
-        editor.replaceSelection(taskText, lineStart, lineEnd)
-        editor.setSelection(lineStart)
-        editor.exec('taskList')
-        return true
-      }
 
       editor.on('change', () => {
         if (syncingRef.current || unmountedRef.current || editorRef.current !== editor) return
-        if (tryConvertTaskShortcut()) return
         const nextMd = fromEditorMarkdown(editor.getMarkdown())
         if (nextMd === lastNormalizedRef.current) return
         lastNormalizedRef.current = nextMd
         lastPropValueRef.current = nextMd
         onChangeRef.current(nextMd)
       })
-      let keyupTimer: number | null = null
-      editor.on('keyup', (_editorType: string, ev: KeyboardEvent) => {
-        if (![']', ' ', 'Enter'].includes(ev.key)) return
-        if (keyupTimer !== null) window.clearTimeout(keyupTimer)
-        keyupTimer = window.setTimeout(() => {
-          keyupTimer = null
-          if (unmountedRef.current || editorRef.current !== editor) return
-          tryConvertTaskShortcut()
-        }, 0)
-      })
 
       editorRef.current = editor
       return () => {
         unmountedRef.current = true
-        if (keyupTimer !== null) {
-          window.clearTimeout(keyupTimer)
-          keyupTimer = null
-        }
         editor.destroy()
         editorRef.current = null
       }

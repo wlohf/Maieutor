@@ -466,40 +466,195 @@
   font-style: italic;
 }
 
-/* ---------- Lists & Task Checkboxes ---------- */
+/* ---------- Lists & Editorial Task Checkboxes (Apple Notes / Bear Craft) ---------- */
 .mx-md .toastui-editor-contents ul,
 .mx-md .toastui-editor-contents ol {
-  margin: 0.4em 0 1em;
+  margin: 0.45em 0 0.95em;
+  padding-left: 26px;
+  color: var(--mx-text);
 }
 
-.mx-md .toastui-editor-contents ul > li::before {
+.mx-md .toastui-editor-contents ul ul,
+.mx-md .toastui-editor-contents ul ol,
+.mx-md .toastui-editor-contents ol ol,
+.mx-md .toastui-editor-contents ol ul {
+  margin: 0.25rem 0 0.15rem !important;
+  padding-left: 26px;
+}
+
+/* Override .mx-md .toastui-editor-contents p (margin-bottom: 1em) inside lists */
+.mx-md .toastui-editor-contents ul p,
+.mx-md .toastui-editor-contents ol p {
+  margin: 0;
+}
+
+.mx-md .toastui-editor-contents li > p + p {
+  margin-top: 0.45em;
+}
+
+.mx-md .toastui-editor-contents ul > li,
+.mx-md .toastui-editor-contents ol > li {
+  position: relative;
+  margin: 0.28rem 0;
+  padding-left: 0;
+  color: var(--mx-text);
+}
+
+.mx-md .toastui-editor-contents ul > li:first-child,
+.mx-md .toastui-editor-contents ol > li:first-child {
+  margin-top: 0;
+}
+
+.mx-md .toastui-editor-contents ul > li:last-child,
+.mx-md .toastui-editor-contents ol > li:last-child {
+  margin-bottom: 0;
+}
+
+/* Unordered bullets: optically centered to 1.84 line-height (half = 0.92em) */
+.mx-md .toastui-editor-contents ul > li:not(.task-list-item)::before {
+  content: '';
+  position: absolute;
+  top: calc(0.92em - 2.5px);
+  left: -16px;
+  margin: 0;
+  width: 5px;
+  height: 5px;
+  border: 0;
+  border-radius: 50%;
   background-color: var(--mx-text-3);
 }
 
+/* Nested level 2: refined hollow ring */
+.mx-md .toastui-editor-contents ul ul > li:not(.task-list-item)::before {
+  top: calc(0.92em - 2.75px);
+  left: -16px;
+  width: 5.5px;
+  height: 5.5px;
+  box-sizing: border-box;
+  border: 1.25px solid var(--mx-text-3);
+  border-radius: 50%;
+  background-color: transparent;
+}
+
+/* Nested level 3+: subtle rounded square */
+.mx-md .toastui-editor-contents ul ul ul > li:not(.task-list-item)::before {
+  top: calc(0.92em - 2.25px);
+  left: -15.5px;
+  width: 4.5px;
+  height: 4.5px;
+  border: 0;
+  border-radius: 1.5px;
+  background-color: var(--mx-text-4);
+}
+
+/* Ordered list markers: crisp tabular numerals aligned to first-line baseline */
+.mx-md .toastui-editor-contents ol > li:not(.task-list-item)::before {
+  content: counter(li) '.';
+  position: absolute;
+  top: 0;
+  left: -28px;
+  margin: 0;
+  width: 22px;
+  direction: ltr;
+  text-align: right;
+  color: var(--mx-text-3);
+  font-size: 0.92em;
+  font-weight: 540;
+  line-height: 2;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Task list items: flush checkbox geometry matched 1:1 to ToastUI's isPositionInBox hit-test */
+.mx-md .toastui-editor-contents .task-list-item,
+.markdown-live-editor .toastui-editor-contents .task-list-item {
+  position: relative;
+  list-style: none;
+  border: 0;
+  padding-left: 26px;
+  margin-left: -26px;
+  transition: color var(--mx-t-fast) var(--mx-ease);
+}
+
+/* Note: keep explicit numeric left/top/width/height with NO transform so ToastUI's
+   getComputedStyle(li, ':before') hit-test aligns 100% with the visible checkbox. */
 .mx-md .toastui-editor-contents .task-list-item::before,
 .markdown-live-editor .toastui-editor-contents .task-list-item::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: calc(0.875em - 8.5px);
+  margin: 0;
+  padding: 0;
+  width: 17px;
+  height: 17px;
   box-sizing: border-box;
-  border: 1.5px solid var(--mx-border-strong);
-  border-radius: 4px;
+  border: 1.25px solid var(--mx-border-strong);
+  border-radius: 5.5px;
   background-color: var(--mx-raised);
   background-image: none;
+  box-shadow:
+    inset 0 1px 0 var(--mx-bezel-top),
+    var(--mx-shadow-xs);
+  cursor: pointer;
+  transition:
+    border-color var(--mx-t-fast) var(--mx-ease),
+    background-color var(--mx-t-fast) var(--mx-ease),
+    box-shadow var(--mx-t-fast) var(--mx-ease);
+}
+
+.mx-md .toastui-editor-contents .task-list-item::before {
+  top: calc(0.92em - 8.5px);
+}
+
+.mx-md .toastui-editor-contents .task-list-item:not(.checked):hover::before,
+.markdown-live-editor .toastui-editor-contents .task-list-item:not(.checked):hover::before {
+  border-color: color-mix(in srgb, var(--mx-success) 68%, var(--mx-border-strong));
+  background-color: color-mix(in srgb, var(--mx-success-soft) 55%, var(--mx-raised));
+  box-shadow:
+    inset 0 1px 0 var(--mx-bezel-top),
+    0 0 0 2.5px var(--mx-success-soft);
 }
 
 .mx-md .toastui-editor-contents .task-list-item.checked::before,
 .markdown-live-editor .toastui-editor-contents .task-list-item.checked::before {
   border-color: var(--mx-success);
   background-color: var(--mx-success);
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='M3.5 8.5L6.5 11.5L12.5 4.8' stroke='%23FFF9F4' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='M3.4 8.35L6.55 11.45L12.6 4.75' stroke='%23FFF9F4' stroke-width='2.05' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
   background-position: center;
-  background-size: 12px 12px;
+  background-size: 11px 11px;
+  box-shadow:
+    inset 0 1px 0 var(--mx-bezel-ink-top),
+    0 1px 2px var(--mx-success-line);
+}
+
+.mx-md .toastui-editor-contents .task-list-item.checked:hover::before,
+.markdown-live-editor .toastui-editor-contents .task-list-item.checked:hover::before {
+  box-shadow:
+    inset 0 1px 0 var(--mx-bezel-ink-top),
+    0 0 0 2.5px var(--mx-success-soft);
 }
 
 :root[data-mx-theme='dark'] .mx-md .toastui-editor-contents .task-list-item.checked::before,
 :root[data-mx-theme='dark'] .markdown-live-editor .toastui-editor-contents .task-list-item.checked::before {
   border-color: var(--mx-success);
   background-color: var(--mx-success);
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='M3.5 8.5L6.5 11.5L12.5 4.8' stroke='%23131210' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='M3.4 8.35L6.55 11.45L12.6 4.75' stroke='%23131210' stroke-width='2.15' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  box-shadow:
+    inset 0 1px 0 var(--mx-bezel-ink-top),
+    0 1px 3px rgba(0, 0, 0, 0.36);
+}
+
+/* Completed task copy: quiet warm-stone dim + delicate low-opacity strikethrough (direct paragraph only) */
+.mx-md .toastui-editor-contents .task-list-item.checked > p,
+.markdown-live-editor .toastui-editor-contents .task-list-item.checked > p {
+  color: var(--mx-text-3);
+  text-decoration: line-through;
+  text-decoration-thickness: 1px;
+  text-decoration-color: color-mix(in srgb, var(--mx-text-3) 55%, transparent);
+  transition:
+    color var(--mx-t-fast) var(--mx-ease),
+    text-decoration-color var(--mx-t-fast) var(--mx-ease);
 }
 
 .mx-md .placeholder,

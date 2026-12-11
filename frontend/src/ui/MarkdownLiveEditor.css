@@ -43,15 +43,27 @@
   border-color: transparent;
 }
 
+.markdown-live-editor .toastui-editor-contents ul,
+.markdown-live-editor .toastui-editor-contents ol {
+  padding-left: 26px;
+}
+
+.markdown-live-editor .toastui-editor-contents ul p,
+.markdown-live-editor .toastui-editor-contents ol p {
+  margin: 0;
+}
+
 .markdown-live-editor .toastui-editor-contents .task-list-item {
   position: relative;
-  padding-left: 20px;
-  margin-left: -20px;
+  padding-left: 26px;
+  margin-left: -26px;
 }
 
 .markdown-live-editor .toastui-editor-contents .task-list-item::before {
-  width: 14px;
-  height: 14px;
-  background-size: 14px 14px;
-  top: calc(0.9em - 7px);
+  left: 0;
+  top: calc(0.875em - 8.5px);
+  margin: 0;
+  width: 17px;
+  height: 17px;
+  background-size: 11px 11px;
 }
