@@ -39,6 +39,8 @@ class ReflectionSource:
     keep_quotes: bool = False
     # Do not re-stage a key the user explicitly rejected on the Memory page.
     respect_user_rejections: bool = False
+    # Enforce the passive daily staged decision cap (disabled for explicit external/MCP checkpoints).
+    enforce_daily_cap: bool = True
 
 
 NATIVE_REFLECTION = ReflectionSource()
@@ -715,14 +717,16 @@ async def _upsert_reflection_memories(
     db: AsyncSession,
     user_id: int,
     source: ReflectionSource = NATIVE_REFLECTION,
+    enforce_daily_cap: Optional[bool] = None,
 ) -> tuple[int, List[dict]]:
     """Store memory candidates from reflection, deduplicating by memory_key.
 
     Returns (staged count, skipped [{memory_key, reason}]); skipped rows are ones the user
-    locked or rejected, which are never overwritten.
+    locked or rejected, or capped by the daily decision budget, which are never overwritten.
     """
     await expire_memory_facts(db, user_id=user_id)
     first_material_id = material_ids[0] if material_ids else None
+    should_enforce_daily_cap = source.enforce_daily_cap if enforce_daily_cap is None else enforce_daily_cap
     staged = 0
     skipped: List[dict] = []
 
@@ -819,12 +823,13 @@ async def _upsert_reflection_memories(
             if mem_type:
                 row.memory_type = mem_type
         else:
-            from app.services.memory_decision_policy import get_daily_decision_budget
+            if should_enforce_daily_cap:
+                from app.services.memory_decision_policy import get_daily_decision_budget
 
-            _, _, remaining_decisions = await get_daily_decision_budget(db, user_id, now=now)
-            if remaining_decisions <= 0:
-                skipped.append({"memory_key": key, "reason": "daily_decision_cap_reached"})
-                continue
+                _, _, remaining_decisions = await get_daily_decision_budget(db, user_id, now=now)
+                if remaining_decisions <= 0:
+                    skipped.append({"memory_key": key, "reason": "daily_decision_cap_reached"})
+                    continue
             row = UserMemory(
                 user_id=user_id,
                 memory_key=key,

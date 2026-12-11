@@ -269,7 +269,10 @@ class MaterialIndexRebuilderTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(result["ok"])
         self.assertEqual(result["materials_total"], 0)
-        self.assertEqual(rag._collection.deleted_where, {"user_id": "42"})
+        self.assertEqual(db.calls, 1)
+        # ChromaDB was removed in SQL-native mode; rebuild never deletes from a legacy Chroma collection.
+        self.assertIsNone(rag._collection.deleted_where)
+        self.assertEqual(rag.removed, [])
 
     async def test_empty_explicit_rebuild_is_noop(self):
         rag = _FakeRag()

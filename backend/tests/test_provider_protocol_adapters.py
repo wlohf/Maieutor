@@ -109,7 +109,7 @@ class ProviderProtocolAdapterTests(unittest.IsolatedAsyncioTestCase):
         provider = AIProviderFactory.create_provider_from_settings(
             provider_name="claude",
             api_key="test",
-            model="claude-test",
+            model="claude-sonnet-4",
             base_url="https://api.anthropic.com",
             api_protocol=MESSAGES,
         )

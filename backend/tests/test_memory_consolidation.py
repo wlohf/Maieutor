@@ -70,7 +70,7 @@ class MemoryConsolidationTests(unittest.IsolatedAsyncioTestCase):
         self.now = utc_now_db()
         self.flags = patch.multiple(settings, MEMORY_CONSOLIDATION_ENABLED=True,
             MEMORY_CONSOLIDATION_IDLE_SECONDS=1800, MEMORY_CONSOLIDATION_INTERVAL_SECONDS=43200,
-            MEMORY_TIERS_ENABLED=True, UNDERSTANDING_ENABLED=True, GRAPHITI_EPISODES_ENABLED=False,
+            MEMORY_TIERS_ENABLED=True, UNDERSTANDING_ENABLED=True,
             MEMORY_SEMANTIC_ENABLED=False)
         self.flags.start()
         async with self.factory() as db:

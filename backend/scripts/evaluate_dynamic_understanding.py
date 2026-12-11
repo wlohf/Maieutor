@@ -151,8 +151,6 @@ async def run(args):
                 async with engine.begin() as conn:
                     await conn.run_sync(Base.metadata.create_all)
                 with patch.object(settings, 'UNDERSTANDING_ENABLED', True), \
-                     patch.object(settings, 'GRAPHITI_EPISODES_ENABLED', True), \
-                     patch.object(settings, 'NEO4J_URI', args.isolated_graph_uri), \
                      patch.object(settings, 'UNDERSTANDING_DAILY_MODEL_CALLS', min(args.max_model_calls, settings.UNDERSTANDING_DAILY_MODEL_CALLS)), \
                      patch.object(settings, 'UNDERSTANDING_DAILY_TOKENS', min(args.max_tokens, settings.UNDERSTANDING_DAILY_TOKENS)), \
                      patch('app.ai.factory.AIProviderFactory.create_provider', side_effect=provider_factory):

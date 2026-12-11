@@ -144,7 +144,14 @@ async def test_v76_upgrade_rollback_reupgrade_keeps_chat_and_note(isolated_datab
                 {"user_id": 1, "title": "Pre-upgrade chat", "is_pinned": False, "is_archived": False},
             )
             chat_id = await db.scalar(text("SELECT id FROM chat_conversations WHERE user_id = 1 ORDER BY id DESC LIMIT 1"))
-            db.add(Note(user_id=1, title="Pre-upgrade note", content="Original note"))
+            # Revision 20261118_76 predates 20261210_96 (folder_path on notes).
+            await db.execute(
+                text(
+                    "INSERT INTO notes (user_id, title, content, sync_version) "
+                    "VALUES (:user_id, :title, :content, :sync_version)"
+                ),
+                {"user_id": 1, "title": "Pre-upgrade note", "content": "Original note", "sync_version": 1},
+            )
             await db.flush()
             msg = ChatMessage(conversation_id=chat_id, role="assistant", content="Markdown retained after downgrade")
             db.add(msg)

@@ -5,7 +5,7 @@ import json
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import delete, or_, select, text, update
+from sqlalchemy import and_, delete, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.memory import MemoryDeclaration, UserMemory
@@ -21,6 +21,8 @@ REJECTED_DECLARATION_STATUSES = ("ignored", "inaccurate")
 EXPIRED_DECLARATION_STATUS = "expired"
 SUPERSEDED_DECLARATION_STATUS = "superseded"
 DERIVED_PROFILE_KEY = "agent_core_profile"
+DERIVED_PROFILE_SOURCE_TYPE = "agent_memory"
+DERIVED_PROFILE_MEMORY_TYPE = "profile"
 _EVIDENCE_KEYS = frozenset(
     {
         "kind",
@@ -114,11 +116,23 @@ async def invalidate_derived_memory_profiles(
     """Remove profile projections that still contain changed or deleted facts."""
     if not memory_ids:
         return 0
+    # ``rebuild_core_profile`` writes ``agent_core_profile`` with ``lock=True``
+    # so generic fact writers cannot overwrite it, while marking its system
+    # provenance (source_type="agent_memory", source_id="agent_core_profile",
+    # memory_type="profile"). Always invalidate those system-derived caches
+    # when source facts change, while still preserving manually locked rows.
     result = await db.execute(
         select(UserMemory).where(
             UserMemory.user_id == user_id,
             UserMemory.memory_key == DERIVED_PROFILE_KEY,
-            UserMemory.is_locked == 0,
+            or_(
+                UserMemory.is_locked == 0,
+                and_(
+                    UserMemory.source_type == DERIVED_PROFILE_SOURCE_TYPE,
+                    UserMemory.source_id == DERIVED_PROFILE_KEY,
+                    UserMemory.memory_type == DERIVED_PROFILE_MEMORY_TYPE,
+                ),
+            ),
         )
     )
     removed = 0

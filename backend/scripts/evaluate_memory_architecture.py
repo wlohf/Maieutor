@@ -213,7 +213,7 @@ async def run(args):
             async with engine.begin() as conn:
                 await conn.run_sync(Base.metadata.create_all)
             with patch.multiple(settings,MEMORY_SEMANTIC_ENABLED=False,MEMORY_DECISION_MODE="off",
-                GRAPHITI_EPISODES_ENABLED=False,UNDERSTANDING_ENABLED=True,MEMORY_MULTIGRAIN_ENABLED=True):
+                UNDERSTANDING_ENABLED=True,MEMORY_MULTIGRAIN_ENABLED=True):
                 fixtures = await seed(factory)
                 for family,f in fixtures.items():
                     for index in range(4):

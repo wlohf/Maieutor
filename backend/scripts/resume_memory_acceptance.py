@@ -89,7 +89,7 @@ async def run(args):
         try:
             async with engine.begin() as conn:
                 await conn.run_sync(Base.metadata.create_all)
-            with patch.multiple(settings,MEMORY_SEMANTIC_ENABLED=False,MEMORY_DECISION_MODE="off",GRAPHITI_EPISODES_ENABLED=False):
+            with patch.multiple(settings,MEMORY_SEMANTIC_ENABLED=False,MEMORY_DECISION_MODE="off"):
                 fixtures=await m0.seed_fixtures(factory,acceptance.legacy)
             async with AsyncOpenAI(base_url=config.base_url,api_key=config.api_key,max_retries=0,timeout=90) as client:
                 for offset in range(0,len(schedule),3):

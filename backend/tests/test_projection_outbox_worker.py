@@ -555,7 +555,10 @@ class ProjectionOutboxWorkerTests(unittest.IsolatedAsyncioTestCase):
         previous = getattr(app.state, "projection_outbox_worker", None)
         app.state.projection_outbox_worker = worker
         try:
-            with patch.object(main, "_is_sqlite", return_value=True):
+            with (
+                patch.object(main, "_is_sqlite", return_value=True),
+                patch.object(main.settings, "CHAPTER_PREP_WORKER_ENABLED", False),
+            ):
                 payload = await health()
         finally:
             app.state.projection_outbox_worker = previous
@@ -606,6 +609,7 @@ class ProjectionOutboxWorkerTests(unittest.IsolatedAsyncioTestCase):
     async def test_health_marks_sqlite_worker_as_disabled_single_consumer(self):
         with (
             patch.object(main.settings, "OUTBOX_WORKER_ENABLED", True, create=True),
+            patch.object(main.settings, "CHAPTER_PREP_WORKER_ENABLED", False),
             patch.object(main, "_is_sqlite", return_value=True),
         ):
             previous = getattr(app.state, "projection_outbox_worker", None)

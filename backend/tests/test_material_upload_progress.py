@@ -163,37 +163,22 @@ class MaterialUploadProgressTests(unittest.IsolatedAsyncioTestCase):
         rag._splitter = SimpleNamespace(split_text=lambda text: [text])
         rag.remove_material = AsyncMock()
         with patch("app.services.rag_provider_consent.rag_embedding_user_allowed", return_value=True):
+            # SQL-native RAGService never invokes external embedding providers on index_material.
             self.assertEqual(await rag.index_material(1, "title", "text", on_progress=lambda *_: None), 0)
-        self.assertEqual(embed.call_count, 1)
+        self.assertEqual(embed.call_count, 0)
 
     async def test_rag_cancellation_waits_for_mutating_worker(self) -> None:
         rag = RAGService()
-        started = asyncio.Event()
-        release = threading.Event()
-        loop = asyncio.get_running_loop()
-
-        def embed(documents):
-            loop.call_soon_threadsafe(started.set)
-            release.wait(timeout=3)
-            return [[0.1] for _ in documents]
-
+        embed = Mock(side_effect=AssertionError("SQL-native RAGService must not invoke external embeddings"))
         rag._initialized = True
         rag._embed_model = SimpleNamespace(get_text_embedding_batch=embed)
         rag._collection = Mock()
         rag._splitter = SimpleNamespace(split_text=lambda text: [text])
         rag.remove_material = AsyncMock()
         with patch("app.services.rag_provider_consent.rag_embedding_user_allowed", return_value=True):
-            task = asyncio.create_task(rag.index_material(1, "title", "text"))
-            try:
-                await asyncio.wait_for(started.wait(), timeout=2)
-                task.cancel()
-                await asyncio.sleep(0)
-                self.assertFalse(task.done())
-            finally:
-                release.set()
-            with self.assertRaises(asyncio.CancelledError):
-                await task
-        self.assertEqual(rag._collection.add.call_count, 1)
+            count = await rag.index_material(1, "title", "text")
+        self.assertEqual(count, 0)
+        self.assertEqual(rag._collection.add.call_count, 0)
 
     async def test_projection_updates_vector_chunk_count_during_indexing(self) -> None:
         async with self.sessions() as db:

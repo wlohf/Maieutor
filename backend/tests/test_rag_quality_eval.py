@@ -108,7 +108,7 @@ class QualityRunnerTests(unittest.IsolatedAsyncioTestCase):
                 close_extraction=AsyncMock())
             cfg = {"api_key": "test-key", "base_url": "https://example.invalid/v1", "model": "controlled-test",
                 "chunk_size": 512, "chunk_overlap": 64, "similarity_threshold": 0}
-            with patch("scripts.evaluate_rag_quality.RAGService._resolve_config", return_value=cfg), \
+            with patch("scripts.evaluate_rag_quality._resolve_rag_config", return_value=cfg), \
                  patch("scripts.evaluate_rag_quality.validate_ai_provider_url", AsyncMock(return_value=cfg["base_url"])), \
                  patch("scripts.evaluate_rag_quality.create_embedding_model", return_value=DeterministicEmbedding()), \
                  patch("scripts.evaluate_rag_quality.AIProviderFactory.create_provider", AsyncMock(return_value=provider)) as factory, \

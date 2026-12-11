@@ -201,8 +201,13 @@ async def test_empty_database_upgrade_matches_metadata_and_applies_defaults(migr
 
 
 async def _history_snapshot(engine):
-    tables = [model.__table__ for model in (User, Goal, Note, OAuthGrant, SyncReceipt, LearningEvent, ProjectionOutbox)]
+    from sqlalchemy import MetaData, Table
+    table_names = [model.__table__.name for model in (User, Goal, Note, OAuthGrant, SyncReceipt, LearningEvent, ProjectionOutbox)]
     async with engine.connect() as conn:
+        def _reflect(sync_conn):
+            meta = MetaData()
+            return [Table(name, meta, autoload_with=sync_conn) for name in table_names]
+        tables = await conn.run_sync(_reflect)
         return {
             table.name: (await conn.execute(select(table).order_by(table.c.id))).mappings().all()
             for table in tables

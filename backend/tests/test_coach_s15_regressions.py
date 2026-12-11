@@ -43,7 +43,7 @@ def test_unknown_limit_never_inferred_from_requested_number():
     ('deepseek-chat', 131_072, 8192), ('deepseek-v4.1-flash', 1_048_576, 393_216),
     ('gpt-4o-2024-08-06', 500_000, 128_000), ('gpt-4.1-mini', 500_000, 128_000),
     ('gpt-5', 500_000, 128_000), ('claude-sonnet-4-20250514', 200_000, 64000),
-    ('claude-3-7-sonnet-20250219', 200_000, 64000),
+    ('claude-sonnet-4-5-20250929', 200_000, 64000),
     ('gemini-2.5-pro', 1_048_576, 65536), ('gemini-3.5-flash', 1_048_576, 65536),
     ('qwen-max', 128_000, 8192), ('qwen4-max', 1_000_000, 131_072),
     ('kimi-k2', 131_072, 32_768), ('kimi-k3', 1_000_000, 128_000),

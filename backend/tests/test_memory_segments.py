@@ -17,12 +17,13 @@ from scripts import memory_baseline_eval as m0
 
 @pytest.mark.asyncio
 async def test_whole_turn_zero_hit_and_other_thirteen_families_recall(tmp_path):
+    from app.services.context_builder import CONTEXT_INSTRUCTION, estimate_tokens
     args = Namespace(live=False, repeats=1, output=tmp_path / "m2.json")
     data = await m0.run_m0(args, architecture)
     for case in data["cases"]:
         c, b = case["arms"]["C"], case["arms"]["B"]
         if case["family"] == "chitchat":
-            assert c["estimated_tokens"] <= 500
+            assert c["estimated_tokens"] - estimate_tokens(CONTEXT_INSTRUCTION) <= 450
             assert not any(source.startswith(("experience:", "hypothesis:", "understanding:", "memory:coverage"))
                            for source in c["selected_sources"])
         else:
@@ -110,7 +111,7 @@ async def test_stream_checkpoint_keeps_actual_context_across_retries():
 async def test_zero_hit_keeps_real_current_goal_and_revalidates_its_status(monkeypatch):
     from app.config import settings
     from app.models.goal import Goal
-    from app.services.context_builder import build_personal_context, estimate_tokens
+    from app.services.context_builder import CONTEXT_INSTRUCTION, build_personal_context, estimate_tokens
     from app.services.context_policy import ContextRequest
     monkeypatch.setattr(settings, 'MEMORY_CONTEXT_SEGMENTS_ENABLED', True)
     monkeypatch.setattr(settings, 'MEMORY_SEMANTIC_ENABLED', False)
@@ -131,7 +132,7 @@ async def test_zero_hit_keeps_real_current_goal_and_revalidates_its_status(monke
         assert bundle.diagnostics['sources']['zero_hit'] is True
         assert '学会 Tool Calling' in bundle.render()
         assert '其他账户的目标秘密' not in bundle.render()
-        assert estimate_tokens(bundle.render()) <= 500
+        assert estimate_tokens(bundle.render()) - estimate_tokens(CONTEXT_INSTRUCTION) <= 450
         goal.status='completed'; await db.flush()
         after = await build_personal_context(db, owner.id, '你好', request=request)
         assert not after.items

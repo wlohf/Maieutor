@@ -25,7 +25,9 @@ CHATGPT_CHECKPOINT = ReflectionSource(
     model_version="chatgpt-checkpoint-v1",
     keep_quotes=True,
     respect_user_rejections=True,
+    enforce_daily_cap=False,
 )
+_USER_DECIDED_SKIP_REASONS = frozenset({"locked_by_user", "rejected_by_user"})
 
 # Same caps as the native reflection prompt, so both sources feed memory at the same rate.
 _LIST_LIMITS = {"questions_asked": 5, "confusions": 3, "misconceptions": 3, "review_prompts": 3}
@@ -283,7 +285,14 @@ async def apply_checkpoint(
         last_message_at=last_message_at,
         source=CHATGPT_CHECKPOINT,
     )
-    dropped += [{"item": skipped["memory_key"], "reason": "already_decided_by_user"} for skipped in counts["memories_skipped"]]
+    for skipped in counts["memories_skipped"]:
+        raw_reason = str(skipped.get("reason") or "").strip()
+        reason = (
+            "already_decided_by_user"
+            if not raw_reason or raw_reason in _USER_DECIDED_SKIP_REASONS
+            else raw_reason
+        )
+        dropped.append({"item": skipped["memory_key"], "reason": reason})
 
     summary = await db.scalar(select(ConversationSummary).where(
         ConversationSummary.conversation_id == conversation.id,

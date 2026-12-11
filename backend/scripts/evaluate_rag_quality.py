@@ -17,13 +17,16 @@ from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import chromadb
+try:
+    import chromadb
+except ImportError:
+    chromadb = None
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 import app.models
 from app.ai.factory import AIProviderFactory
-from app.ai.rag_service import RAGService, create_embedding_model
+from app.ai.rag_service import RAGService, create_embedding_model, load_rag_settings
 from app.config import settings
 from app.database import Base
 from app.models.material import Material
@@ -73,6 +76,22 @@ def write_report(path, report):
     target.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
 
 
+def _resolve_rag_config() -> dict:
+    saved = load_rag_settings()
+    return {
+        "api_key": str(saved.get("api_key") or settings.OPENAI_API_KEY or "").strip(),
+        "base_url": str(saved.get("base_url") or settings.OPENAI_BASE_URL or "").rstrip("/"),
+        "model": str(saved.get("model") or settings.RAG_EMBEDDING_MODEL or "").strip(),
+        "chunk_size": int(saved.get("chunk_size") or settings.RAG_CHUNK_SIZE),
+        "chunk_overlap": int(saved.get("chunk_overlap") or settings.RAG_CHUNK_OVERLAP),
+        "similarity_threshold": float(
+            saved.get("similarity_threshold")
+            if saved.get("similarity_threshold") is not None
+            else settings.RAG_SIMILARITY_THRESHOLD
+        ),
+    }
+
+
 async def run(args):
     dataset = QualityDataset.model_validate_json(Path(args.dataset).read_text())
     selected_cases = [c for c in dataset.cases if args.split == "all" or c.split == args.split]
@@ -95,7 +114,8 @@ async def run(args):
     provider, source_engine, meter = None, None, None
     index_directory = None
     rag = RAGService()
-    cfg = rag._resolve_config() if args.mode == "real" else {
+    rag._chroma_client = None
+    cfg = _resolve_rag_config() if args.mode == "real" else {
         "api_key": "", "base_url": "local://deterministic", "model": "deterministic-local-hash-v1",
         "chunk_size": 512, "chunk_overlap": 64, "similarity_threshold": 0.0}
     report["configuration"] = {key: cfg[key] for key in ("model", "chunk_size", "chunk_overlap", "similarity_threshold")}
@@ -130,10 +150,14 @@ async def run(args):
         # EphemeralClient shares a process-wide system. A different evaluator or
         # test closing it can invalidate this run. A unique temporary path gives
         # every evaluation its own Chroma system without touching user indexes.
-        index_directory = tempfile.TemporaryDirectory(prefix="mnemox-quality-index-")
-        rag._chroma_client = chromadb.PersistentClient(path=index_directory.name)
-        collection_name = "mnemox_quality_" + uuid4().hex
-        rag._collection = rag._chroma_client.create_collection(collection_name, metadata={"hnsw:space": "cosine"})
+        if chromadb is not None:
+            index_directory = tempfile.TemporaryDirectory(prefix="mnemox-quality-index-")
+            rag._chroma_client = chromadb.PersistentClient(path=index_directory.name)
+            collection_name = "mnemox_quality_" + uuid4().hex
+            rag._collection = rag._chroma_client.create_collection(collection_name, metadata={"hnsw:space": "cosine"})
+        else:
+            rag._chroma_client = None
+            rag._collection = None
         rag._embed_model, rag._initialized = meter, True
         rag._current_model, rag._current_base_url = cfg["model"], cfg["base_url"]
         rag._chunk_size, rag._chunk_overlap = cfg["chunk_size"], cfg["chunk_overlap"]

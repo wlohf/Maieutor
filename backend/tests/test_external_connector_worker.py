@@ -398,6 +398,7 @@ async def test_ops_metrics_expose_only_authorized_aggregate_counts(connector_api
     assert 'mnemox_external_inbox_alert{code="backlog_age"} 1' in lines
     assert 'mnemox_external_inbox_alert{code="dead_letter"} 0' in lines
     assert 'mnemox_external_inbox_alert{code="worker_unhealthy"} 0' in lines
+    monkeypatch.setattr(settings, "CHAPTER_PREP_WORKER_ENABLED", False)
     assert (await api.client.get("/health")).json() == {"status": "ok"}
     monkeypatch.setattr(settings, "EXTERNAL_CONNECTOR_WORKER_ENABLED", True)
     assert (await api.client.get("/health")).json() == {"status": "degraded"}

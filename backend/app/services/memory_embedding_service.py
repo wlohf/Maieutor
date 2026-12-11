@@ -30,19 +30,56 @@ class ChromaMemoryIndex:
         config = knowledge_embedding_configuration()
         return replace(config, collection="postgresql_sql_memory", enabled=False)
 
-    async def upsert(self, **kwargs: Any) -> dict[str, Any]:
-        del kwargs
+    async def upsert(
+        self,
+        user_id: int | None = None,
+        document: Any = None,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        del document, kwargs
+        if user_id is not None and not memory_semantic_user_allowed(int(user_id)):
+            raise MemoryEmbeddingUnavailable("memory_semantic_consent_required")
         raise MemoryEmbeddingUnavailable("sql_native_memory_retrieval")
 
     async def delete(self, **kwargs: Any) -> None:
         del kwargs
 
+    async def delete_version(
+        self,
+        user_id: int,
+        document: Any = None,
+        collection: Any = None,
+    ) -> None:
+        del user_id, document, collection
+
+    async def delete_ids(self, ids: Any = None) -> None:
+        del ids
+
+    async def query(
+        self,
+        *,
+        user_id: int,
+        text: str = "",
+        kinds: Any = None,
+        limit: int = 30,
+        **kwargs: Any,
+    ) -> list[dict[str, Any]]:
+        del text, kinds, limit, kwargs
+        if not memory_semantic_user_allowed(int(user_id)):
+            raise MemoryEmbeddingUnavailable("memory_semantic_consent_required")
+        return []
+
     async def search(self, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:
-        del args, kwargs
+        user_id = kwargs.get("user_id")
+        if user_id is None and args and isinstance(args[0], int):
+            user_id = args[0]
+        if user_id is not None and not memory_semantic_user_allowed(int(user_id)):
+            raise MemoryEmbeddingUnavailable("memory_semantic_consent_required")
         return []
 
     async def metadata(self, user_id: int) -> dict[str, Any]:
-        del user_id
+        if not memory_semantic_user_allowed(int(user_id)):
+            raise MemoryEmbeddingUnavailable("memory_semantic_consent_required")
         return {}
 
     async def purge_user(self, user_id: int) -> None:

@@ -21,6 +21,8 @@ FEATURE_FLAGS = (
     "ASSOCIATION_V2_ENABLED",
     "ASSOCIATION_V2_SHADOW",
     "KNOWLEDGE_SEMANTIC_AUTO_RESOLVE_ENABLED",
+)
+REMOVED_LEGACY_FLAGS = (
     "NEO4J_GRAPH_ENABLED",
     "NEO4J_GRAPH_SHADOW",
     "GRAPHITI_ENABLED",
@@ -102,6 +104,7 @@ def test_association_fixture_has_cross_source_quality_and_lifecycle_coverage():
 def test_knowledge_v2_flags_are_declared_off_and_limits_are_bounded():
     fields = Settings.model_fields
     assert all(fields[name].default is False for name in FEATURE_FLAGS)
+    assert all(name not in fields for name in REMOVED_LEGACY_FLAGS)
     assert fields["KNOWLEDGE_EXTRACTION_MAX_UNIT_CHARS"].default == 8_000
     assert fields["KNOWLEDGE_EXTRACTION_MAX_CLAIMS_PER_UNIT"].default == 12
     assert fields["KNOWLEDGE_CLAIM_MAX_CHARS"].default == 500

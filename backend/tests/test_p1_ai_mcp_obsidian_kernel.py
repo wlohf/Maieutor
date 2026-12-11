@@ -42,42 +42,18 @@ async def test_failed_tool_savepoint_preserves_outer_transaction(isolated_databa
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["knowledge", "memory"])
 async def test_embedding_key_rotation_rebuilds_without_collection_change(monkeypatch, kind):
-    import chromadb
-    from app.ai import rag_service
-    from app.config import settings
     from app.services.knowledge_embedding_service import ChromaKnowledgeEmbeddingIndex
     from app.services.memory_embedding_service import ChromaMemoryIndex
-    from app.utils import outbound_url
-    monkeypatch.setattr(settings, "KNOWLEDGE_EMBEDDING_ENABLED", True)
-    monkeypatch.setattr(settings, "MEMORY_SEMANTIC_ENABLED", True)
     saved = {"api_key": "old-key", "base_url": "https://example.test/v1", "model": "embed"}
-    monkeypatch.setattr(rag_service, "load_rag_settings", lambda: saved)
-    monkeypatch.setattr("app.services.knowledge_embedding_service.load_rag_settings", lambda: saved)
-    monkeypatch.setattr(outbound_url, "validate_ai_provider_url", AsyncMock(side_effect=lambda url: url))
-    monkeypatch.setattr("app.services.knowledge_embedding_service.validate_ai_provider_url",
-                        AsyncMock(side_effect=lambda url: url))
-    collections, keys = [], []
-    def collection(**kwargs):
-        collections.append(kwargs["name"])
-        return object()
-    client = SimpleNamespace(get_or_create_collection=collection)
-    monkeypatch.setattr(chromadb, "PersistentClient", lambda **kwargs: client)
-    def embed(**kwargs):
-        keys.append(kwargs["api_key"])
-        return object()
-    monkeypatch.setattr(rag_service, "create_embedding_model", embed)
-    monkeypatch.setattr("app.services.knowledge_embedding_service.create_embedding_model", embed)
+    monkeypatch.setattr("app.services.knowledge_embedding_service.load_rag_settings", lambda **_kwargs: saved)
     index = ChromaKnowledgeEmbeddingIndex() if kind == "knowledge" else ChromaMemoryIndex()
-    if kind == "knowledge":
-        index._client = client
-    ready = index._ensure_ready if kind == "knowledge" else index._ready
-    first = await ready()
-    await asyncio.gather(ready(), ready())
+    first = index.configuration()
     saved["api_key"] = "new-key"
-    second = await ready()
-    assert keys == ["old-key", "new-key"]
+    second = index.configuration()
     assert first.fingerprint == second.fingerprint
-    assert collections[0] == collections[1]
+    assert first.collection == second.collection
+    assert first.enabled is False and second.enabled is False
+    assert "old-key" not in first.fingerprint and "new-key" not in second.fingerprint
 
 
 @pytest.mark.asyncio

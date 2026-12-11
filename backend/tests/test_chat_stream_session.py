@@ -1,5 +1,6 @@
 import unittest
 import json
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from app.models.user import User
@@ -10,7 +11,7 @@ from app.services.coach_chat_store import HistoryMessage
 
 class _FakeScalarResult:
     def scalar_one_or_none(self):
-        return object()
+        return SimpleNamespace(chapter_id=None, material_id=None)
 
 
 class _FakeDb:

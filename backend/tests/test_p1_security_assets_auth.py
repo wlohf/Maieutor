@@ -229,7 +229,7 @@ async def test_readiness_status_preserves_legacy_health(monkeypatch):
     assert await main.health() == {"status": "degraded"}
     assert (await main.health_ready()).status_code == 503
     for name in ("projection_outbox_worker", "external_connector_worker", "agent_runtime_worker",
-                 "knowledge_extraction_worker", "knowledge_projection_worker"):
+                 "knowledge_extraction_worker", "knowledge_projection_worker", "chapter_prep_worker"):
         monkeypatch.setattr(main.app.state, name, SimpleNamespace(snapshot=lambda: {"running": True}), raising=False)
     assert (await main.health_ready()).status_code == 200
 

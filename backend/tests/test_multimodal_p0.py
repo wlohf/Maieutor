@@ -42,7 +42,7 @@ def test_multimodal_conversion_and_explicit_nonvision_downgrade(codec, model, ke
     assert original == saved
 
 
-@pytest.mark.parametrize('model', ['gpt-5.2', 'o3', 'o4-mini', 'gemini-2.5-pro',
+@pytest.mark.parametrize('model', ['gpt-5.2', 'gpt-6.2-sol', 'o4-mini', 'gemini-2.5-pro',
                                    'gemini-3-pro', 'claude-opus-4-5', 'qwen-vl-max', 'Qwen/Qwen3-VL'])
 def test_modern_vision_capability_shared_by_profile_and_legacy_provider(model):
     provider = OpenAIProvider.__new__(OpenAIProvider)

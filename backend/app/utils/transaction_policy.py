@@ -302,4 +302,72 @@ TRANSACTION_OWNERS: dict[str, TransactionOwner] = {
         TransactionOwnerKind.DURABLE_WORKFLOW,
         "Commits chapter-scoped incremental SQL retrieval chunk updates when invoked directly as a standalone workflow checkpoint.",
     ),
+    "app.services.anchor_case_service.execute_anchor_case_tool": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Owns an isolated Coach tool session to commit auto-created, initialized, reconfigured, or evolved anchor-case revisions before returning the tool receipt.",
+    ),
+    "app.services.chat_mindmaps.create_coach_mindmap": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Owns an isolated Coach tool session to persist the interactive mindmap ChatUIBlock, harvested graph edges, and conversation timestamp before returning its receipt.",
+    ),
+    "app.services.chat_question_sets.create_coach_question_set": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Owns an isolated Coach tool session to persist the generated in-chat practice question set ChatUIBlock and conversation update before returning its receipt.",
+    ),
+    "app.services.coach_idle_digest_worker.run_idle_settlement_iteration": TransactionOwner(
+        TransactionOwnerKind.INDEPENDENT_WORKER,
+        "Periodic background worker opens an isolated session per idle conversation and commits lossless session settlement checkpoints independently.",
+    ),
+    "app.services.folder_mindmap_service.export_folder_mindmap_to_note": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Top-level service workflow that persists the exported folder-mindmap summary Note and refreshes its generated identifier before returning the route.",
+    ),
+    "app.services.folder_mindmap_service.reorganize_folder_mindmap_with_ai": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Top-level service workflow that commits the AI-reorganized FolderMindmap custom outline after external provider synthesis completes.",
+    ),
+    "app.services.folder_mindmap_service.update_folder_mindmap": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Top-level service workflow that commits explicit folder mindmap material inclusion/exclusion overrides or custom Mermaid edits before refreshing the record.",
+    ),
+    "app.services.material_workspace_service.auto_prepare_material_workspace": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Commits deterministic chapters, book mindmap, and active material goal before external AI roadmap synthesis, then commits the finalized dynamic roadmap checkpoint.",
+    ),
+    "app.services.note_diagnosis_service.run_nightly_note_diagnosis_cycle": TransactionOwner(
+        TransactionOwnerKind.INDEPENDENT_WORKER,
+        "Scheduled nightly worker opens a dedicated session per recently active user in their local sleep window and commits newly created note diagnosis probes.",
+    ),
+    "app.services.pdf_ocr_service._safe_enqueue_material_reindex": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Commits canonical knowledge-source registration and prepared retrieval-projection state for OCR-extracted material content before refreshing SQL chunks and background vectors.",
+    ),
+    "app.services.pdf_ocr_service.cancel_ocr_job": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Durably commits the user-requested cancelled status on an active MaterialOcrJob before signaling the in-process cooperative cancellation event.",
+    ),
+    "app.services.pdf_ocr_service.get_ocr_status": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Lazily backfills and commits the detected PDF page_count metadata on legacy materials so subsequent status reads and OCR range validations observe canonical bounds.",
+    ),
+    "app.services.pdf_ocr_service.run_ocr_job": TransactionOwner(
+        TransactionOwnerKind.INDEPENDENT_WORKER,
+        "Background OCR coordinator uses short isolated sessions to commit synthesized chapters, rebuilt Material.content, and terminal completed or failed job states outside VLM I/O.",
+    ),
+    "app.services.pdf_ocr_service.run_ocr_job._process_page": TransactionOwner(
+        TransactionOwnerKind.INDEPENDENT_WORKER,
+        "Per-page OCR worker helper commits cached-page hits, page failure diagnostics, or permanent MaterialOcrPage results in short lock-serialized sessions around VLM I/O.",
+    ),
+    "app.services.pdf_ocr_service.start_material_ocr": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Durably commits the initial running MaterialOcrJob record before launching the background or inline OCR worker so status polling and cancellation see the job.",
+    ),
+    "app.services.review_auto_tag_service._run_anki_auto_tag_task": TransactionOwner(
+        TransactionOwnerKind.INDEPENDENT_WORKER,
+        "Detached background task opens its own session with brief retry delays to classify an Anki card and commit generated tags outside the originating request transaction.",
+    ),
+    "app.services.review_auto_tag_service._run_wrong_question_auto_tag_task": TransactionOwner(
+        TransactionOwnerKind.INDEPENDENT_WORKER,
+        "Detached background task opens its own session with brief retry delays to classify a wrong question and commit generated tags outside the originating request transaction.",
+    ),
 }

@@ -52,11 +52,31 @@ class ChromaKnowledgeEmbeddingIndex:
         return knowledge_embedding_configuration(user_id=user_id)
 
     async def upsert(self, **kwargs: Any) -> dict[str, Any]:
-        del kwargs
+        from app.services.rag_provider_consent import rag_embedding_user_allowed
+
+        metadata = kwargs.get("metadata") or {}
+        raw_uid = metadata.get("user_id") if isinstance(metadata, dict) else kwargs.get("user_id")
+        uid = int(raw_uid) if raw_uid is not None and str(raw_uid).isdigit() else None
+        if not rag_embedding_user_allowed(uid):
+            raise KnowledgeEmbeddingUnavailable("rag_embedding_consent_required")
         raise KnowledgeEmbeddingUnavailable("sql_native_knowledge_retrieval")
 
-    async def delete(self, *, vector_key: str) -> None:
-        del vector_key
+    async def delete(self, *, vector_key: str, collection: str | None = None) -> None:
+        del vector_key, collection
+
+    async def query_concepts(
+        self,
+        *,
+        user_id: int,
+        text: str,
+        top_k: int = 10,
+    ) -> list[dict[str, Any]]:
+        from app.services.rag_provider_consent import rag_embedding_user_allowed
+
+        del text, top_k
+        if not rag_embedding_user_allowed(user_id):
+            return []
+        return []
 
     async def query_claims(
         self,
@@ -66,7 +86,11 @@ class ChromaKnowledgeEmbeddingIndex:
         top_k: int = 30,
         object_types: Sequence[str] | None = None,
     ) -> list[dict[str, Any]]:
-        del user_id, text, top_k, object_types
+        from app.services.rag_provider_consent import rag_embedding_user_allowed
+
+        del text, top_k, object_types
+        if not rag_embedding_user_allowed(user_id):
+            return []
         return []
 
 

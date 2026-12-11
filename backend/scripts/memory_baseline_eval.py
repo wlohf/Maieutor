@@ -275,7 +275,7 @@ async def assemble(factory, fixture, family, query, arm, now):
             target_scope={"task_type": "coding" if family == "scope_mismatch" else "review"})
         request = replace(request, conversation_id=fixture.get("conversation_id"))
         with patch.multiple(settings, **ARMS[arm], MEMORY_DECISION_MODE="off",
-                            GRAPHITI_EPISODES_ENABLED=False, UNDERSTANDING_ENABLED=True):
+                            UNDERSTANDING_ENABLED=True):
             bundle = await build_personal_context(db, fixture["uid"], query, request=request, token_budget=8000)
     rendered = bundle.render()
     available = sources_from(bundle)
@@ -460,8 +460,7 @@ async def run_m0(args, legacy):
         try:
             async with engine.begin() as conn:
                 await conn.run_sync(Base.metadata.create_all)
-            with patch.multiple(settings, MEMORY_SEMANTIC_ENABLED=False, MEMORY_DECISION_MODE="off",
-                                GRAPHITI_EPISODES_ENABLED=False):
+            with patch.multiple(settings, MEMORY_SEMANTIC_ENABLED=False, MEMORY_DECISION_MODE="off"):
                 fixtures = await seed_fixtures(factory, legacy)
                 for family, fixture in fixtures.items():
                     for index in range(4):

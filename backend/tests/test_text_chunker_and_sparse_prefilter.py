@@ -478,54 +478,40 @@ class NoLlamaIndexAndMigrationTests(unittest.IsolatedAsyncioTestCase):
             "llama_index": None,
             "llama_index.core": None,
             "llama_index.core.node_parser": None,
+            "chromadb": None,
         }
         with patch.dict(sys.modules, blocked_modules):
-            # 1) _chunk_material_text must work without llama_index.
+            # 1) _chunk_material_text and TextChunkSplitter must work without llama_index or chromadb.
             chunks = _chunk_material_text("# Title\n\nFirst sentence. Second sentence.")
             self.assertEqual(chunks, ["# Title\n\nFirst sentence. Second sentence."])
+            splitter = TextChunkSplitter(chunk_size=64, chunk_overlap=8)
+            self.assertEqual(splitter.chunk_size, 64)
+            self.assertGreaterEqual(len(splitter.split_text("# Header\n\nSentence one. Sentence two.")), 1)
 
-            # 2) RAGService initialize, reinitialize, and index_material must work without llama_index.
-            class _MemCollection:
-                def __init__(self) -> None:
-                    self.added: list[dict] = []
-
-                def add(self, **kwargs) -> None:
-                    self.added.append(kwargs)
-
-                def delete(self, **_kwargs) -> None:
-                    return None
-
-                def count(self) -> int:
-                    return sum(len(item["ids"]) for item in self.added)
-
-            class _FakeEmbedder:
-                def get_text_embedding_batch(self, texts):
-                    return [[0.1, 0.2, 0.3] for _ in texts]
-
+            # 2) SQL-native RAGService initialize, reinitialize, status, and index_material work without llama_index or chromadb.
             rag = RAGService()
-            collection = _MemCollection()
             with (
-                patch.object(rag, "_ensure_chroma_collection", return_value=collection),
                 patch(
                     "app.ai.rag_service.load_rag_settings",
                     return_value={"chunk_size": 128, "chunk_overlap": 16},
                 ),
+                patch(
+                    "app.ai.rag_service.validate_ai_provider_url",
+                    return_value="https://api.openai.com/v1",
+                ),
             ):
-                rag._collection = collection
-                await rag.initialize()
-                self.assertIsInstance(rag._splitter, TextChunkSplitter)
-
-                await rag.reinitialize(
-                    api_key="",
-                    base_url="https://api.openai.com/v1",
-                    model="text-embedding-3-small",
-                    chunk_size=64,
-                    chunk_overlap=8,
+                self.assertTrue(await rag.initialize())
+                self.assertTrue(
+                    await rag.reinitialize(
+                        api_key="",
+                        base_url="https://api.openai.com/v1",
+                        model="text-embedding-3-small",
+                        chunk_size=64,
+                        chunk_overlap=8,
+                    )
                 )
-                self.assertIsInstance(rag._splitter, TextChunkSplitter)
-                self.assertEqual(rag._splitter.chunk_size, 64)
-
-                rag._embed_model = _FakeEmbedder()
+                status = await rag.get_status(user_id=1)
+                self.assertEqual(status["backend"], "postgresql_sql")
                 count = await rag.index_material(
                     material_id=10,
                     title="No LlamaIndex",
@@ -533,8 +519,7 @@ class NoLlamaIndexAndMigrationTests(unittest.IsolatedAsyncioTestCase):
                     file_type="md",
                     user_id=1,
                 )
-                self.assertGreaterEqual(count, 1)
-                self.assertEqual(len(collection.added), 1)
+                self.assertEqual(count, 0)
 
     def test_pg_trgm_migration_is_noop_on_sqlite_and_creates_gin_on_postgresql(self) -> None:
         migration_path = (

@@ -185,7 +185,9 @@ class ChromaMaterialRetrievalBackend:
             return []
 
         await self.rag.initialize()
-        if self.rag._embed_model is None:  # Legacy seam: isolated to this adapter.
+        if getattr(self.rag, "_embed_model", None) is None:  # Legacy seam: isolated to this adapter.
+            return []
+        if getattr(self.rag, "_collection", None) is None:
             return []
         if self.rag.vector_incompatible:
             return []
@@ -285,7 +287,11 @@ class ChromaMaterialRetrievalBackend:
                         safe_hits.append(hit)
                 return safe_hits
         except Exception as exc:
-            if self.rag._looks_like_dimension_mismatch(exc):
+            if (
+                hasattr(self.rag, "_looks_like_dimension_mismatch")
+                and self.rag._looks_like_dimension_mismatch(exc)
+                and hasattr(self.rag, "mark_vector_incompatible")
+            ):
                 # The collection is shared: pause and let the lifecycle handler
                 # reset it once, rather than wiping every user's vectors here.
                 self.rag.mark_vector_incompatible(exc, user_id=scope.user_id)

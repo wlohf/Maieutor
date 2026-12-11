@@ -455,18 +455,17 @@ async def test_real_snapshot_with_understanding_disabled_ai_never_reaches_model_
                                   analysis_enabled=False, graph_enabled=True))
     await db.flush()
     calls = []
-    class Model:
-        def get_text_embedding(self, text):
-            calls.append(text)
-            return [0.0, 1.0]
-    class Collection:
-        def query(self, **kwargs):
-            return {'metadatas': [[]], 'distances': [[]]}
-    index = ChromaMemoryIndex()
-    index._model = Model()
-    index._collection = Collection()
-    index._fingerprint = 'offline-test'
-    monkeypatch.setattr(index, '_ready', AsyncMock())
+    class SpyMemoryIndex:
+        async def query(self, *, user_id, text="", **kwargs):
+            calls.append((user_id, text))
+            return []
+        async def search(self, *args, **kwargs):
+            calls.append((args, kwargs))
+            return []
+        async def upsert(self, *args, **kwargs):
+            calls.append(("upsert", args, kwargs))
+            return {}
+    index = SpyMemoryIndex()
     monkeypatch.setattr('app.services.memory_embedding_service.get_memory_index', lambda: index)
     monkeypatch.setattr(settings, 'MEMORY_SEMANTIC_ENABLED', True)
     monkeypatch.setattr(settings, 'UNDERSTANDING_ENABLED', True)
