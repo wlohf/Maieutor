@@ -3,7 +3,6 @@ import { Link, useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   ArrowRight,
-  Bookmark,
   BookOpenCheck,
   Check,
   Plus,
@@ -12,7 +11,6 @@ import {
   X,
 } from 'lucide-react'
 import {
-  ActionStrip,
   Button,
   Cite,
   IconButton,
@@ -255,14 +253,7 @@ export function TodayPage() {
           </div>
 
           <div className={s.handoffWrap} data-reveal>
-            <ActionStrip
-              tone="ink"
-              icon={<Bookmark size={16} />}
-              title={tr('今日学习交接')}
-              detail={tr('记录今日断点，明天直接从这里续学')}
-              action={<LearningHandoff />}
-              className={s.handoffStrip}
-            />
+            <LearningHandoff />
           </div>
         </div>
       </details>

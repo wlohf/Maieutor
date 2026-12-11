@@ -39,15 +39,56 @@ export type CardState = 'new' | 'due' | 'learning' | 'mature'
 /** Cards with an interval of three weeks or more count as settled. */
 export const MATURE_DAYS = 21
 
-export function tagsOf(card: Pick<AnkiCardItem, 'tags'>): string[] {
-  return (card.tags ?? '')
-    .split(/[,，]/)
-    .map(t => t.trim())
-    .filter(Boolean)
+const SENTENCE_TAG_PUNCT_RE = /[。！？；?!\n]/
+const SYSTEM_NOISE_TAGS = new Set(['概念盲点', '自述薄弱'])
+const MAX_DISPLAY_TAG_CHARS = 16
+
+function tagKey(raw: string | null | undefined): string {
+  return String(raw ?? '').replace(/\s+/g, '').replace(/^#+/, '').toLowerCase()
+}
+
+export function cleanTagToken(raw: string): string | null {
+  const token = raw
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^#+/, '')
+    .replace(/^[.,:;()（）[\]【】"'“”`…]+|[.,:;()（）[\]【】"'“”`…]+$/g, '')
+    .replace(/(?:\.{3,}|…+)$/, '')
+    .trim()
+  if (!token) return null
+  if (SENTENCE_TAG_PUNCT_RE.test(token)) return null
+  if (token.length > MAX_DISPLAY_TAG_CHARS) return null
+  if (SYSTEM_NOISE_TAGS.has(token)) return null
+  return token
+}
+
+export function tagsOf(card: Pick<AnkiCardItem, 'tags'> & { category?: string | null }): string[] {
+  const excluded = tagKey(card.category)
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const raw of (card.tags ?? '').split(/[,，;；/|\n]+/)) {
+    const token = cleanTagToken(raw)
+    if (!token) continue
+    const key = tagKey(token)
+    if (!key || (excluded && key === excluded) || seen.has(key)) continue
+    seen.add(key)
+    out.push(token)
+  }
+  return out
 }
 
 export function joinTags(tags: string[]): string {
-  return Array.from(new Set(tags.map(t => t.trim()).filter(Boolean))).join(',')
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const raw of tags) {
+    const token = cleanTagToken(raw)
+    if (!token) continue
+    const key = tagKey(token)
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(token)
+  }
+  return out.join(',')
 }
 
 export function stateOf(card: Pick<AnkiCardItem, 'last_quality' | 'due_at' | 'interval_days'>, now: number = Date.now()): CardState {
@@ -122,7 +163,52 @@ export function categoryCounts(cards: StudyCard[]): Array<{ category: string; co
 
 export function isUnclassifiedCard(card: Pick<StudyCard, 'category' | 'tags' | 'tags_source'>): boolean {
   if (card.tags_source === 'manual') return false
-  return !(card.category ?? '').trim() || tagsOf(card).length === 0
+  return !(card.category ?? '').trim()
+}
+
+export interface CategoryTagGroup {
+  category: string
+  uncategorized: boolean
+  count: number
+  tags: Array<{ tag: string; count: number }>
+}
+
+export function groupedTaxonomy(cards: StudyCard[]): CategoryTagGroup[] {
+  const groups = new Map<string, { category: string; uncategorized: boolean; count: number; tagMap: Map<string, number> }>()
+  for (const card of cards) {
+    const cat = (card.category ?? '').replace(/^#+/, '').trim()
+    const cardTags = tagsOf(card)
+    if (!cat && cardTags.length === 0) continue
+    const uncategorized = !cat
+    const key = uncategorized ? '__uncategorized__' : tagKey(cat)
+    let entry = groups.get(key)
+    if (!entry) {
+      entry = {
+        category: uncategorized ? '未分类' : cat,
+        uncategorized,
+        count: 0,
+        tagMap: new Map<string, number>(),
+      }
+      groups.set(key, entry)
+    }
+    entry.count += 1
+    for (const t of cardTags) {
+      entry.tagMap.set(t, (entry.tagMap.get(t) ?? 0) + 1)
+    }
+  }
+  return [...groups.values()]
+    .map(g => ({
+      category: g.category,
+      uncategorized: g.uncategorized,
+      count: g.count,
+      tags: [...g.tagMap.entries()]
+        .map(([tag, count]) => ({ tag, count }))
+        .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag, 'zh-CN')),
+    }))
+    .sort((a, b) => {
+      if (a.uncategorized !== b.uncategorized) return a.uncategorized ? 1 : -1
+      return b.count - a.count || a.category.localeCompare(b.category, 'zh-CN')
+    })
 }
 
 export function tagCounts(cards: StudyCard[]): Array<{ tag: string; count: number }> {

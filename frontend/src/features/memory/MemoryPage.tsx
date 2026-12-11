@@ -374,12 +374,29 @@ export function MemoryPage() {
           </p>
         </div>
         <div className={s.headActions}>
-          <Button variant="secondary" icon={<Layers />} loading={scanningCompaction} onClick={() => void runCompactionScan()}>
-            精简合并重复记忆
-          </Button>
-          <Button variant="secondary" icon={<Sparkles />} loading={learning} onClick={() => void runLearning()}>
-            整理近期学习习惯
-          </Button>
+          <Menu
+            items={[
+              {
+                key: 'compaction',
+                label: tr('精简合并重复记忆'),
+                icon: <Layers />,
+                disabled: scanningCompaction,
+                onSelect: () => void runCompactionScan(),
+              },
+              {
+                key: 'learn',
+                label: tr('整理近期学习习惯'),
+                icon: <Sparkles />,
+                disabled: learning,
+                onSelect: () => void runLearning(),
+              },
+            ]}
+            trigger={
+              <IconButton label={tr('更多操作')}>
+                <MoreHorizontal />
+              </IconButton>
+            }
+          />
         </div>
       </header>
 

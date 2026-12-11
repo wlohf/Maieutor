@@ -5,7 +5,7 @@ import json
 from fastapi import HTTPException
 from sqlalchemy import select
 
-from app.services.chat_titles import is_placeholder_title
+from app.services.chat_titles import build_provisional_title, is_placeholder_title
 from app.models.chat import ChatConversation, ChatMessage, ChatTurn
 from app.models.session import StudySession, Conversation
 from app.utils.mutation_lock import lock_user_mutation
@@ -117,9 +117,19 @@ async def save_chat_progress(*, body, user_id: int, content=None, status="stream
             turn.status, turn.updated_at = status, now
         # Intermediate checkpoints only touch the reply; the conversation row is
         # updated when the turn starts and when it reaches a terminal status.
+        should_auto_title = False
         if body.conversation_id and (not existed or (content is not None and status != "streaming")):
             if is_placeholder_title(conv.title):
-                conv.title = body.message[:50]
+                should_auto_title = not existed
+                conv.title = build_provisional_title(body.message)
             conv.updated_at = now
         await db.commit()
-        return {"existed": existed, "content": reply, "status": turn.status}
+        return {
+            "existed": existed,
+            "content": reply,
+            "status": turn.status,
+            "should_auto_title": should_auto_title,
+            "provisional_title": conv.title if body.conversation_id else None,
+            "chapter_id": getattr(conv, "chapter_id", None) if body.conversation_id else None,
+            "material_id": getattr(conv, "material_id", None) if body.conversation_id else None,
+        }

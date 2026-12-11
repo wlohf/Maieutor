@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   updateGoalTask: vi.fn(),
   latestHandoff: vi.fn(),
   getHandoffDraft: vi.fn(),
+  getAutoDailyHandoff: vi.fn(),
   getPlan: vi.fn(),
   savePlan: vi.fn(),
   getDailyStats: vi.fn(),
@@ -49,6 +50,7 @@ vi.mock('../../services/goalApi', () => ({
 }))
 
 vi.mock('../../services/learningHandoffApi', () => ({
+  getAutoDailyHandoff: mocks.getAutoDailyHandoff,
   latestHandoff: mocks.latestHandoff,
   getHandoffDraft: mocks.getHandoffDraft,
   saveHandoff: vi.fn(),
@@ -170,6 +172,24 @@ beforeEach(() => {
   mocks.updateGoalTask.mockResolvedValue({ id: 1, status: 'completed' })
   mocks.latestHandoff.mockResolvedValue({ handoff: null })
   mocks.getHandoffDraft.mockResolvedValue(null)
+  mocks.getAutoDailyHandoff.mockResolvedValue({
+    status: 'ready',
+    is_today: true,
+    generated_by: 'ai',
+    study_date: '2026-11-29',
+    goal_id: 1,
+    goal_title: '数据库内核',
+    continue_route: '/conversations/12',
+    handoff: {
+      stage: 'B+ 树索引与聚簇查询',
+      teaching_round: null,
+      next_lesson: '回表成本与覆盖索引',
+      completed: ['理解了聚簇索引与二级索引的叶子节点差异'],
+      pending_verification: ['脱离笔记说明覆盖索引为何能避免回表'],
+      next_step: '明天先口述一遍覆盖索引触发条件，再进入执行计划 EXPLAIN 实战。',
+      evidence_refs: [{ kind: 'session', id: 8 }],
+    },
+  })
   mocks.getPlan.mockResolvedValue({ date: '2026-11-29', content: '', version: 0 })
   mocks.savePlan.mockImplementation(async (date: string, content: string, version?: number) => ({
     date,
@@ -231,7 +251,7 @@ describe('TodayPage redesigned cockpit', () => {
     expect(hero?.textContent).toContain('用 3 分钟完成复测')
   })
 
-  it('mounts restrained LearningHandoff controls and opens the read dialog on demand', async () => {
+  it('renders AI-maintained LearningHandoff card without manual form inputs', async () => {
     await act(async () => {
       root.render(
         <MemoryRouter>
@@ -245,16 +265,20 @@ describe('TodayPage redesigned cockpit', () => {
     })
     await settle()
 
-    expect(host.textContent).toContain('查看上次交接')
-    expect(host.textContent).toContain('结束今日学习')
-    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    expect(mocks.getAutoDailyHandoff).toHaveBeenCalledWith(false)
+    expect(host.textContent).toContain('AI 自动整理')
+    expect(host.textContent).toContain('回表成本与覆盖索引')
+    expect(host.textContent).toContain('明天先口述一遍覆盖索引触发条件')
+    expect(host.textContent).toContain('直接续学')
+    expect(host.textContent).not.toContain('结束今日学习')
+    expect(host.textContent).not.toContain('保存交接卡')
 
-    const readBtn = [...host.querySelectorAll('button')].find(btn => btn.textContent?.includes('查看上次交接'))!
-    await act(async () => { readBtn.click() })
+    const detailBtn = [...host.querySelectorAll('button')].find(btn => btn.textContent?.includes('查看详情'))!
+    await act(async () => { detailBtn.click() })
     await settle()
 
     expect(document.querySelector('[role="dialog"]')).not.toBeNull()
-    expect(mocks.listGoals).toHaveBeenCalledWith('active')
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain('理解了聚簇索引与二级索引的叶子节点差异')
   })
 
   it('mounts CoachSuggestion and folds legacy Drafts into a compact disclosure', async () => {

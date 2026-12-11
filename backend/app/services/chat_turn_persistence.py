@@ -240,7 +240,7 @@ async def capture_realtime_self_reported_gaps(
     try:
         provider_factory = create_provider_fn or AIProviderFactory.create_provider
         try:
-            provider = await provider_factory(db, user_id=user_id, scenario="wrong_question")
+            provider = await provider_factory(db, user_id=user_id, scenario="wrong_detect")
         except TypeError:
             provider = await provider_factory(db, user_id=user_id)
         if not provider:
@@ -320,17 +320,17 @@ async def capture_realtime_self_reported_gaps(
             if _is_duplicate_topic(front, existing_norms) or (topic and _is_duplicate_topic(topic, existing_norms)):
                 continue
 
+            from app.services.review_auto_tag_service import join_tags, normalize_tag_list, schedule_anki_auto_tag
+
             tags_raw = str(item.get("tags") or "").strip()
-            tags_parts = [p.strip() for p in re.split(r"[,，]+", tags_raw) if p.strip()]
-            if "自述薄弱" not in tags_parts:
-                tags_parts.append("自述薄弱")
+            clean_tags = join_tags(normalize_tag_list(tags_raw, max_tags=3, drop_noise=True), drop_noise=True)
             card = AnkiCard(
                 user_id=user_id,
                 chapter_id=chapter_id,
                 front=front,
                 back=back,
                 source="ai",
-                tags=",".join(tags_parts)[:255] if tags_parts else None,
+                tags=clean_tags,
                 tags_source="auto",
                 note=f"会话 #{conversation_id} 实时薄弱点识别",
                 source_conversation_id=conversation_id,
@@ -343,6 +343,7 @@ async def capture_realtime_self_reported_gaps(
             )
             db.add(card)
             await db.flush()
+            schedule_anki_auto_tag(int(card.id), int(user_id))
             created_ids.append(int(card.id))
             existing_norms.add(_normalize_topic(front))
             if topic:
@@ -522,6 +523,20 @@ async def enrich_streamed_chat_turn(
             except Exception as e:
                 await enrich_db.rollback()
                 logger.warning("学习事件追踪失败: %s", safe_exception_summary(e))
+
+            try:
+                from app.services.learning_handoff_service import auto_sync_daily_handoff
+
+                await auto_sync_daily_handoff(
+                    enrich_db,
+                    user_id,
+                    conversation_id=conversation_id,
+                    allow_llm=False,
+                )
+                await enrich_db.commit()
+            except Exception as e:
+                await enrich_db.rollback()
+                logger.debug("每日学习交接卡静默同步跳过: %s", safe_exception_summary(e))
         except Exception as exc:
             await enrich_db.rollback()
             logger.warning(

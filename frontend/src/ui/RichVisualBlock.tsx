@@ -1,7 +1,8 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
-import { BookmarkPlus, Check, Code2, Copy, Download, Eye, Loader2, Maximize2, Minimize2, NotebookPen, Pencil, RotateCcw, Save, ZoomIn, ZoomOut } from 'lucide-react'
+import { BookmarkPlus, Check, Code2, Copy, Download, Eye, GripVertical, Loader2, Maximize2, Minimize2, NotebookPen, Pencil, RotateCcw, Save, ZoomIn, ZoomOut } from 'lucide-react'
 import DOMPurify from 'dompurify'
 import { tr } from '../i18n'
+import { clearChatBlockDragState, requestInsertBlockToNotes, writeChatBlockDragData, type ChatDraggableBlock } from '../lib/chatBlockDrag'
 import { appendToQuickNote } from '../app/shell/RightUtilityRail'
 import { navigateApp } from '../app/appNavigation'
 import { createNote } from '../services/noteApi'
@@ -650,6 +651,46 @@ export function RichVisualBlock({
               </button>
             </>
           )}
+          {!embeddedInEditor && !streaming && (() => {
+            const dragBlock: ChatDraggableBlock = parsedMindmap
+              ? {
+                  kind: 'mindmap',
+                  markdown: `\`\`\`mindmap\n${normalizeMermaidSource(lang, effectiveCode)}\n\`\`\``,
+                  title: parsedMindmap.label,
+                }
+              : kind === 'mermaid'
+                ? {
+                    kind: 'mermaid',
+                    markdown: `\`\`\`mermaid\n${normalizeMermaidSource(lang, effectiveCode)}\n\`\`\``,
+                  }
+                : {
+                    kind: 'html',
+                    markdown: `\`\`\`${lang || 'visual-html'}\n${effectiveCode.trim()}\n\`\`\``,
+                  }
+            return (
+              <>
+                <span
+                  className={s.dragHandle}
+                  draggable
+                  title={tr('拖拽到笔记')}
+                  aria-label={tr('拖拽图表到笔记')}
+                  onDragStart={e => writeChatBlockDragData(e.dataTransfer, dragBlock)}
+                  onDragEnd={clearChatBlockDragState}
+                >
+                  <GripVertical size={13} aria-hidden />
+                </span>
+                <button
+                  type="button"
+                  className={s.toolBtn}
+                  onClick={() => requestInsertBlockToNotes(dragBlock)}
+                  title={tr('移入右侧笔记并可继续微调')}
+                >
+                  <NotebookPen size={12} aria-hidden />
+                  <span>{tr('移入笔记')}</span>
+                </button>
+              </>
+            )
+          })()}
           <button type="button" className={s.iconBtn} title={copied ? tr('已复制') : tr('复制源码')}
             aria-label={copied ? tr('已复制') : tr('复制源码')} onClick={copySource}>
             {copied ? <Check size={13} aria-hidden /> : <Copy size={13} aria-hidden />}

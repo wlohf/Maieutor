@@ -6,9 +6,11 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
+  GripVertical,
   Image as ImageIcon,
   Info,
   Lightbulb,
+  NotebookPen,
   OctagonAlert,
   TriangleAlert,
   ZoomIn,
@@ -19,6 +21,13 @@ import remarkMath from 'remark-math'
 import rehypeHighlight from 'rehype-highlight'
 import rehypeKatex from 'rehype-katex'
 import 'katex/dist/katex.min.css'
+import { tr } from '../i18n'
+import {
+  clearChatBlockDragState,
+  requestInsertBlockToNotes,
+  writeChatBlockDragData,
+  type ChatDraggableBlock,
+} from '../lib/chatBlockDrag'
 import { cx } from './controls'
 import { toast } from './toast'
 import { classifyVisualBlock, extractCodeLanguage, RichVisualBlock } from './RichVisualBlock'
@@ -135,34 +144,63 @@ function CodeBlock({
           <span className={s.codeLangPill}>{formatCodeLanguage(lang)}</span>
           {lineCount >= 4 && <span className={s.codeLineMeta}>{lineCount} 行</span>}
         </span>
-        <button
-          type="button"
-          className={s.codeCopy}
-          data-copied={copied || undefined}
-          onClick={() => {
-            const writeText = navigator.clipboard?.writeText
-            if (!writeText) {
-              toast.error('复制失败，请手动选中代码复制')
-              return
-            }
-            void writeText.call(navigator.clipboard, text).then(() => {
-              if (!mountedRef.current) return
-              setCopied(true)
-              if (copyTimerRef.current !== null) {
-                window.clearTimeout(copyTimerRef.current)
+        <span className={s.codeActionGroup}>
+          <button
+            type="button"
+            className={s.codeCopy}
+            data-copied={copied || undefined}
+            onClick={() => {
+              const writeText = navigator.clipboard?.writeText
+              if (!writeText) {
+                toast.error('复制失败，请手动选中代码复制')
+                return
               }
-              copyTimerRef.current = window.setTimeout(() => {
-                copyTimerRef.current = null
-                if (mountedRef.current) setCopied(false)
-              }, 1400)
-            }).catch(() => {
-              toast.error('复制失败，请手动选中代码复制')
-            })
-          }}
-        >
-          {copied ? <Check size={13} strokeWidth={1.75} aria-hidden /> : <Copy size={13} strokeWidth={1.5} aria-hidden />}
-          <span>{copied ? '已复制' : '复制'}</span>
-        </button>
+              void writeText.call(navigator.clipboard, text).then(() => {
+                if (!mountedRef.current) return
+                setCopied(true)
+                if (copyTimerRef.current !== null) {
+                  window.clearTimeout(copyTimerRef.current)
+                }
+                copyTimerRef.current = window.setTimeout(() => {
+                  copyTimerRef.current = null
+                  if (mountedRef.current) setCopied(false)
+                }, 1400)
+              }).catch(() => {
+                toast.error('复制失败，请手动选中代码复制')
+              })
+            }}
+          >
+            {copied ? <Check size={13} strokeWidth={1.75} aria-hidden /> : <Copy size={13} strokeWidth={1.5} aria-hidden />}
+            <span>{copied ? '已复制' : '复制'}</span>
+          </button>
+          <span
+            className={s.dragGripBtn}
+            draggable
+            data-no-recall-hotkeys=""
+            title={tr('拖拽到笔记')}
+            aria-label={tr('拖拽代码块到笔记')}
+            onDragStart={e => {
+              const fence = `\`\`\`${lang || ''}\n${text.trimEnd()}\n\`\`\``
+              writeChatBlockDragData(e.dataTransfer, { kind: 'code', markdown: fence })
+            }}
+            onDragEnd={clearChatBlockDragState}
+          >
+            <GripVertical size={13} strokeWidth={1.6} aria-hidden />
+          </span>
+          <button
+            type="button"
+            className={s.codeCopy}
+            data-no-recall-hotkeys=""
+            title={tr('移入笔记')}
+            onClick={() => {
+              const fence = `\`\`\`${lang || ''}\n${text.trimEnd()}\n\`\`\``
+              requestInsertBlockToNotes({ kind: 'code', markdown: fence })
+            }}
+          >
+            <NotebookPen size={13} strokeWidth={1.55} aria-hidden />
+            <span>{tr('移入笔记')}</span>
+          </button>
+        </span>
       </header>
       <div className={s.editorialCodeScroll} data-collapsed={lineCount > 16 && !expanded && !streaming || undefined}>
         <span className={s.editorialLineNumbers} aria-hidden>{Array.from({ length: lineCount }, (_, i) => i + 1).join('\n')}</span>
@@ -500,20 +538,45 @@ function ProseImage({
   }
   const materialId = extractMaterialIdFromImageUrl(resolved)
   const showCaption = isMeaningfulCaption(alt)
+  const imageBlock: ChatDraggableBlock = {
+    kind: 'image',
+    markdown: `![${(alt || '图片').replace(/[\[\]]/g, '')}](${resolved})`,
+    title: showCaption ? alt : undefined,
+  }
   return (
     <span className={s.imgWrap}>
-      <span className={s.imgFrame}>
+      <span
+        className={s.imgFrame}
+        draggable
+        onDragStart={e => writeChatBlockDragData(e.dataTransfer, imageBlock)}
+        onDragEnd={clearChatBlockDragState}
+      >
         <img
           src={resolved}
           alt={alt ?? ''}
           loading="lazy"
           className={s.imgInteractive}
-          title="点击放大查看原图"
+          title="点击放大查看原图，也可拖拽到笔记"
           onClick={() => setLightboxOpen(true)}
           onError={() => setFailed(true)}
         />
-        <span className={s.imgZoomBadge} aria-hidden>
-          <ZoomIn size={13} strokeWidth={1.6} />
+        <span className={s.imgHoverBar} data-no-recall-hotkeys="">
+          <button
+            type="button"
+            className={s.imgNoteBtn}
+            title={tr('移入笔记')}
+            aria-label={tr('将图片移入笔记')}
+            onClick={e => {
+              e.stopPropagation()
+              requestInsertBlockToNotes(imageBlock)
+            }}
+          >
+            <NotebookPen size={12} strokeWidth={1.65} aria-hidden />
+            <span>{tr('移入笔记')}</span>
+          </button>
+          <span className={s.imgZoomBadge} aria-hidden>
+            <ZoomIn size={13} strokeWidth={1.6} />
+          </span>
         </span>
       </span>
       {showCaption && <span className={s.imgCaption}>{alt}</span>}
@@ -538,11 +601,53 @@ const REHYPE_PLUGINS_FULL: NonNullable<Parameters<typeof ReactMarkdown>[0]['rehy
 const REHYPE_PLUGINS_STREAMING = [rehypeKatex]
 
 interface ProseContextValue {
+  source?: string
   streaming?: boolean
   resolveImageSrc?: (src: string) => string
   onOpenMaterial?: (materialId: number) => void
   onSaveMindmap?: (nextSource: string, prevSource?: string) => Promise<void>
   saveMindmapLabel?: string
+}
+
+interface HastNodeWithPosition {
+  position?: {
+    start?: { offset?: number }
+    end?: { offset?: number }
+  }
+}
+
+function sliceMarkdownFromNode(source: string | undefined, node: HastNodeWithPosition | undefined): string {
+  if (!source || !node?.position) return ''
+  const start = node.position.start?.offset
+  const end = node.position.end?.offset
+  if (typeof start !== 'number' || typeof end !== 'number' || end <= start) return ''
+  return source.slice(start, end).trim()
+}
+
+function BlockNoteActions({ block }: { block: ChatDraggableBlock }) {
+  return (
+    <span className={s.blockFloatTools} data-no-recall-hotkeys="">
+      <span
+        className={s.dragGripBtn}
+        draggable
+        title={tr('拖拽到笔记')}
+        aria-label={tr('拖拽到笔记')}
+        onDragStart={e => writeChatBlockDragData(e.dataTransfer, block)}
+        onDragEnd={clearChatBlockDragState}
+      >
+        <GripVertical size={13} strokeWidth={1.6} aria-hidden />
+      </span>
+      <button
+        type="button"
+        className={s.blockNoteBtn}
+        title={tr('移入笔记')}
+        onClick={() => requestInsertBlockToNotes(block)}
+      >
+        <NotebookPen size={12} strokeWidth={1.6} aria-hidden />
+        <span>{tr('移入笔记')}</span>
+      </button>
+    </span>
+  )
 }
 
 const ProseContext = createContext<ProseContextValue>({})
@@ -588,23 +693,34 @@ function ProsePreSlot({ children }: { children?: ReactNode }) {
 }
 
 function ProseBlockquoteSlot({
+  node,
   children,
   ...rest
 }: {
+  node?: HastNodeWithPosition
   children?: ReactNode
   'data-callout'?: string
   'data-callout-title'?: string
 }) {
+  const { source, streaming } = useContext(ProseContext)
   const rawKind = rest['data-callout']
+  const rawMarkdown = useMemo(() => sliceMarkdownFromNode(source, node), [source, node])
   if (rawKind && rawKind in CALLOUT_META) {
     const kind = rawKind as CalloutKind
     const { label, Icon } = CALLOUT_META[kind]
     const title = rest['data-callout-title'] || label
+    const fallbackMd = `> [!${kind.toUpperCase()}] ${title}\n> ${extractText(children).trim().replace(/\n/g, '\n> ')}`
+    const block: ChatDraggableBlock = {
+      kind: 'callout',
+      markdown: rawMarkdown || fallbackMd,
+      title,
+    }
     return (
       <aside className={s.callout} data-callout={kind} aria-label={title}>
         <div className={s.calloutHead}>
           <Icon strokeWidth={1.65} aria-hidden />
           <span>{title}</span>
+          {!streaming && <BlockNoteActions block={block} />}
         </div>
         <div className={s.calloutBody}>{children}</div>
       </aside>
@@ -613,9 +729,23 @@ function ProseBlockquoteSlot({
   return <blockquote {...rest}>{children}</blockquote>
 }
 
-function ProseTableSlot({ children, ...rest }: { children?: ReactNode }) {
+function ProseTableSlot({
+  node,
+  children,
+  ...rest
+}: {
+  node?: HastNodeWithPosition
+  children?: ReactNode
+}) {
+  const { source, streaming } = useContext(ProseContext)
+  const rawMarkdown = useMemo(() => sliceMarkdownFromNode(source, node), [source, node])
+  const tableBlock = useMemo<ChatDraggableBlock | null>(
+    () => (rawMarkdown ? { kind: 'table', markdown: rawMarkdown } : null),
+    [rawMarkdown],
+  )
   return (
     <div className={s.tableWrap}>
+      {!streaming && tableBlock && <BlockNoteActions block={tableBlock} />}
       <table {...rest}>{children}</table>
     </div>
   )
@@ -655,8 +785,8 @@ export const Prose = memo(function Prose({
     [children, resolveImageSrc],
   )
   const proseCtx = useMemo(
-    () => ({ streaming, resolveImageSrc, onOpenMaterial, onSaveMindmap, saveMindmapLabel }),
-    [onOpenMaterial, onSaveMindmap, resolveImageSrc, saveMindmapLabel, streaming],
+    () => ({ source: normalized, streaming, resolveImageSrc, onOpenMaterial, onSaveMindmap, saveMindmapLabel }),
+    [normalized, onOpenMaterial, onSaveMindmap, resolveImageSrc, saveMindmapLabel, streaming],
   )
   return (
     <div className={cx(s.prose, className)} data-variant={variant}>

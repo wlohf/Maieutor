@@ -685,15 +685,17 @@ async def settle_conversation_session(
         if _is_duplicate_topic(cand.front, seen_card_norms):
             continue
         seen_card_norms.add(_normalize_topic(cand.front))
-        tag_parts = [t.strip() for t in (cand.tags or "").split(",") if t.strip()]
+        from app.services.review_auto_tag_service import join_tags, normalize_tag_list, schedule_anki_auto_tag
+
+        tag_parts = normalize_tag_list(cand.tags, max_tags=3, drop_noise=True)
         if cand.distill_tier == "explicit_self_report" and "易错对比" not in tag_parts:
-            tag_parts.insert(0, "易错对比")
+            tag_parts = normalize_tag_list(["易错对比", *tag_parts], max_tags=3, drop_noise=True)
         card = AnkiCard(
             user_id=user_id,
             front=cand.front.strip(),
             back=cand.back.strip(),
             source="ai",
-            tags=",".join(tag_parts)[:255] if tag_parts else None,
+            tags=join_tags(tag_parts, drop_noise=True),
             tags_source="auto",
             note=f"会话 #{conversation_id} 无损结算（{trigger}）",
             chapter_id=chapter_id,
@@ -707,7 +709,6 @@ async def settle_conversation_session(
         )
         db.add(card)
         await db.flush()
-        from app.services.review_auto_tag_service import schedule_anki_auto_tag
         schedule_anki_auto_tag(int(card.id), int(user_id))
         created_cards.append(card)
         remaining_budget -= 1
@@ -776,12 +777,21 @@ async def settle_conversation_session(
             back_parts = [f"正确本质：{cand.answer.strip()}"]
             if cand.explanation.strip():
                 back_parts.append(f"解析：{cand.explanation.strip()}")
+            from app.services.review_auto_tag_service import join_tags, normalize_category, normalize_tag_list, schedule_anki_auto_tag
+
+            fallback_cat = normalize_category(cand.knowledge_point)
+            fallback_tags = join_tags(
+                normalize_tag_list(cand.knowledge_point, max_tags=2, exclude_category=fallback_cat, drop_noise=True),
+                exclude_category=fallback_cat,
+                drop_noise=True,
+            )
             card = AnkiCard(
                 user_id=user_id,
                 front=cand.content.strip(),
                 back="\n".join(back_parts),
                 source="ai",
-                tags=(cand.knowledge_point or "错因复盘")[:255],
+                category=fallback_cat,
+                tags=fallback_tags,
                 tags_source="auto",
                 note=f"会话 #{conversation_id} 无损结算（{trigger}）",
                 chapter_id=None,
@@ -795,7 +805,6 @@ async def settle_conversation_session(
             )
             db.add(card)
             await db.flush()
-            from app.services.review_auto_tag_service import schedule_anki_auto_tag
             schedule_anki_auto_tag(int(card.id), int(user_id))
             created_cards.append(card)
             remaining_budget -= 1
@@ -926,6 +935,19 @@ async def settle_conversation_session(
                 }
             except Exception as exc:
                 logger.warning("Anchor case settlement linkage skipped: %s", exc)
+
+    # 7. Silently refresh AI daily study handoff card after session settlement (fingerprint-deduped)
+    try:
+        from app.services.learning_handoff_service import auto_sync_daily_handoff
+
+        await auto_sync_daily_handoff(
+            db,
+            user_id,
+            conversation_id=conversation_id,
+            allow_llm=True,
+        )
+    except Exception as exc:
+        logger.debug("Post-settlement AI daily handoff sync skipped: %s", exc)
 
     return {
         "status": "settled",

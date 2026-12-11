@@ -103,9 +103,9 @@ export function WrongQuestionsPage() {
   const [openId, setOpenId] = useState<number | null>(null)
   const [creating, setCreating] = useState(false)
   const [editingTaxo, setEditingTaxo] = useState<WrongQuestionItem | null>(null)
-  const [autoTagging, setAutoTagging] = useState(false)
   const [removing, setRemoving] = useState<WrongQuestionItem | null>(null)
   const searchRef = useRef<HTMLInputElement | null>(null)
+  const silentBackfilledRef = useRef(false)
 
   // A search handed over in the URL (e.g. a weak point in the report) fills
   // the box once, then leaves the URL clean so reloads don't re-apply it.
@@ -156,25 +156,14 @@ export function WrongQuestionsPage() {
   const total = items.length
   const filtered = status !== 'all' || query.trim().length > 0 || errorTypeFilter !== null || topicFilter !== null
 
-  const handleBackfillAutoTag = async () => {
-    if (autoTagging) return
-    setAutoTagging(true)
-    try {
-      const res = await autoTagUnclassifiedWrongQuestions(30)
-      if (!res) {
-        toast.error('AI 自动归类失败，请稍后重试')
-        return
-      }
-      await refresh()
-      if (res.updated > 0) {
-        toast.success(`已为 ${res.updated} 道错题自动识别知识点与错因`)
-      } else {
-        toast.info('当前所有自动错题均已归类')
-      }
-    } finally {
-      setAutoTagging(false)
-    }
-  }
+  // Silently classify unclassified auto wrong-questions in background without header CTA noise.
+  useEffect(() => {
+    if (unclassifiedCount === 0 || silentBackfilledRef.current) return
+    silentBackfilledRef.current = true
+    void autoTagUnclassifiedWrongQuestions(30).then(res => {
+      if (res && res.updated > 0) void refresh()
+    })
+  }, [unclassifiedCount])
 
   return (
     <div className={s.page}>
@@ -198,11 +187,6 @@ export function WrongQuestionsPage() {
           </p>
         </div>
         <div className={s.ledgerActions}>
-          {unclassifiedCount > 0 && (
-            <Button variant="ghost" icon={<Sparkles />} loading={autoTagging} onClick={() => void handleBackfillAutoTag()}>
-              AI 自动归类 {unclassifiedCount}
-            </Button>
-          )}
           <Button variant="secondary" icon={<Plus />} onClick={() => setCreating(true)}>
             记一道错题
           </Button>
@@ -261,7 +245,7 @@ export function WrongQuestionsPage() {
               selected={errorTypeFilter === item.errorType}
               onClick={() => setErrorTypeFilter(v => (v === item.errorType ? null : item.errorType))}
             >
-              {item.errorType} {item.count}
+              {item.errorType}
             </Chip>
           ))}
           {topicTags.map(item => (
@@ -270,7 +254,7 @@ export function WrongQuestionsPage() {
               selected={topicFilter === item.label}
               onClick={() => setTopicFilter(v => (v === item.label ? null : item.label))}
             >
-              #{item.label} {item.count}
+              {item.label}
             </Chip>
           ))}
         </div>

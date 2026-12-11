@@ -1,5 +1,7 @@
 import { createRoot, type Root } from 'react-dom/client'
 import { tr } from '../i18n'
+import { clearChatBlockDragState, readChatBlockDragData, type ChatDraggableBlock } from '../lib/chatBlockDrag'
+import { FigureExplainBlock } from './FigureExplainBlock'
 import { classifyVisualBlock, RichVisualBlock } from './RichVisualBlock'
 import { isMindmapSource } from './MindmapCanvas'
 
@@ -43,16 +45,23 @@ interface ToastPluginContext {
 
 export interface ObsidianLiveHelpers {
   ensureEditableFocus: () => boolean
+  insertMarkdownBlock: (markdown: string, coords?: { left: number; top: number }) => boolean
 }
 
 export interface ObsidianLivePluginOptions {
   getResolveImageSrc?: () => ((src: string) => string) | undefined
   onRegisterHelpers?: (helpers: ObsidianLiveHelpers | null) => void
+  onBlockDropped?: (block: ChatDraggableBlock) => void
 }
 
+const FIGURE_EXPLAIN_LANGS = new Set(['figure-explain', 'image-breakdown'])
 const CALLOUT_PREFIX_RE = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:\s|$)/i
 const FENCE_OPEN_RE = /^```([a-zA-Z0-9_-]*)\s*$/
 const FENCED_PASTE_RE = /^\s*(?:`{3,}|~{3,})([a-zA-Z0-9_-]*)[^\r\n]*\r?\n([\s\S]*?)\r?\n(?:`{3,}|~{3,})\s*$/
+const IMAGE_LINE_RE = /^!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)\s*$/
+const HEADING_LINE_RE = /^(#{1,6})\s+(.+)$/
+const BULLET_LINE_RE = /^[-*+]\s+(.*)$/
+const ORDERED_LINE_RE = /^\d+[.)]\s+(.*)$/
 const HR_LINE_RE = /^(?:---|___|\*\*\*)$/
 const TASK_LIST_PASTE_LINE_RE = /^[-*+]\s+\[([ xX]?)\]\s*(.*)$/
 
@@ -338,11 +347,14 @@ class VisualCodeBlockNodeView {
     return String(this.node.attrs?.language || '').trim().toLowerCase()
   }
 
-  private classify() {
+  private classify(): { kind: 'mermaid' | 'html' | 'figure-explain'; autoPreview: boolean } | null {
     const lang = this.getLang()
     const text = String(this.node.textContent || '')
+    if (FIGURE_EXPLAIN_LANGS.has(lang) && text.trim()) {
+      return { kind: 'figure-explain', autoPreview: true }
+    }
     const hit = classifyVisualBlock(lang, text)
-    if (hit && hit.kind === 'mermaid') return hit
+    if (hit) return hit
     return null
   }
 
@@ -497,7 +509,9 @@ class VisualCodeBlockNodeView {
   }
 
   private renderVisualWidget(lang: string, code: string) {
-    const key = `${lang}\0${code}`
+    const visual = this.classify()
+    if (!visual) return
+    const key = `${visual.kind}\0${lang}\0${code}`
     if (this.reactRoot && this.lastVisualKey === key) return
     this.lastVisualKey = key
 
@@ -505,14 +519,29 @@ class VisualCodeBlockNodeView {
       this.reactRoot = createRoot(this.visualHost)
     }
 
-    const isMindmap = isMindmapSource(lang, code)
     const resolveImageSrc = this.getResolveImageSrc?.()
+    if (visual.kind === 'figure-explain') {
+      this.reactRoot.render(
+        <div className="mx-live-figure-wrap">
+          <div className="mx-live-figure-bar">
+            <span>{tr('图片拆解')}</span>
+            <button type="button" className="mx-live-figure-edit" onClick={this.enterSourceEditing}>
+              {tr('源码')}
+            </button>
+          </div>
+          <FigureExplainBlock code={code} embeddedInEditor resolveImageSrc={resolveImageSrc} />
+        </div>,
+      )
+      return
+    }
+
+    const isMindmap = visual.kind === 'mermaid' && isMindmapSource(lang, code)
 
     this.reactRoot.render(
       <RichVisualBlock
-        lang={lang || 'mermaid'}
+        lang={lang || (visual.kind === 'html' ? 'visual-html' : 'mermaid')}
         code={code}
-        kind="mermaid"
+        kind={visual.kind}
         autoPreview
         embeddedInEditor
         externalEditing={isMindmap}
@@ -865,6 +894,281 @@ function focusOrInsertParagraphAfter(
   return true
 }
 
+function createImageNode(schema: any, alt: string, url: string) {
+  const { image, paragraph } = schema.nodes
+  if (!image || !paragraph) return null
+  const specAttrs = image.spec?.attrs ?? {}
+  const attrs: Record<string, string> = {}
+  if ('imageUrl' in specAttrs) {
+    attrs.imageUrl = url
+    if ('altText' in specAttrs) attrs.altText = alt
+  } else {
+    attrs.src = url
+    if ('alt' in specAttrs) attrs.alt = alt
+  }
+  try {
+    return paragraph.create(null, image.create(attrs))
+  } catch {
+    return paragraph.create(null, schema.text(`![${alt}](${url})`))
+  }
+}
+
+function buildNodesFromMarkdown(schema: any, markdown: string): any[] {
+  const { paragraph, codeBlock, blockQuote, heading, bulletList, orderedList, listItem, thematicBreak } = schema.nodes
+  if (!paragraph) return []
+
+  const trimmed = (markdown || '').trim()
+  if (!trimmed) return []
+
+  // Fast path: single fenced block (mindmap / mermaid / visual-html / figure-explain / code)
+  const singleFence = FENCED_PASTE_RE.exec(trimmed)
+  if (singleFence && codeBlock) {
+    const lang = (singleFence[1] || '').trim().toLowerCase()
+    const body = singleFence[2] || ''
+    return [codeBlock.create({ language: lang || null }, body ? schema.text(body) : null)]
+  }
+
+  // Fast path: single GFM pipe table
+  const singleTable = parseGfmTablePaste(trimmed)
+  if (singleTable) {
+    const tNode = buildTableNode(schema, singleTable)
+    if (tNode) return [tNode]
+  }
+
+  // Multi-block structured Markdown parser (preserves headings, code fences, tables,
+  // images, callout blockquotes, task/bullet/ordered lists, and paragraphs).
+  const lines = trimmed.split(/\r?\n/)
+  const nodes: any[] = []
+  let i = 0
+
+  while (i < lines.length) {
+    const line = lines[i]
+    const stripped = line.trim()
+    if (!stripped) {
+      i += 1
+      continue
+    }
+
+    // 1. Fenced code block
+    const fenceOpen = /^(?:`{3,}|~{3,})([a-zA-Z0-9_-]*)/.exec(stripped)
+    if (fenceOpen && codeBlock) {
+      const marker = stripped.startsWith('~') ? '~' : '`'
+      const lang = (fenceOpen[1] || '').trim().toLowerCase()
+      const bodyLines: string[] = []
+      i += 1
+      while (i < lines.length && !lines[i].trim().startsWith(marker.repeat(3))) {
+        bodyLines.push(lines[i])
+        i += 1
+      }
+      if (i < lines.length) i += 1
+      const body = bodyLines.join('\n')
+      nodes.push(codeBlock.create({ language: lang || null }, body ? schema.text(body) : null))
+      continue
+    }
+
+    // 2. GFM Table
+    if (stripped.includes('|') && i + 1 < lines.length && lines[i + 1].trim().includes('|')) {
+      let j = i
+      while (j < lines.length && lines[j].trim().includes('|')) j += 1
+      const tableSlice = lines.slice(i, j).join('\n')
+      const parsedTable = parseGfmTablePaste(tableSlice)
+      if (parsedTable) {
+        const tNode = buildTableNode(schema, parsedTable)
+        if (tNode) {
+          nodes.push(tNode)
+          i = j
+          continue
+        }
+      }
+    }
+
+    // 3. Standalone Image line
+    const imgMatch = IMAGE_LINE_RE.exec(stripped)
+    if (imgMatch) {
+      const imgNode = createImageNode(schema, imgMatch[1] || '', imgMatch[2])
+      if (imgNode) nodes.push(imgNode)
+      i += 1
+      continue
+    }
+
+    // 4. Horizontal rule
+    if (HR_LINE_RE.test(stripped) && thematicBreak) {
+      nodes.push(thematicBreak.create())
+      i += 1
+      continue
+    }
+
+    // 5. Heading
+    const headMatch = HEADING_LINE_RE.exec(stripped)
+    if (headMatch && heading) {
+      const level = Math.min(6, Math.max(1, headMatch[1].length))
+      nodes.push(heading.create({ level }, schema.text(headMatch[2].trim())))
+      i += 1
+      continue
+    }
+
+    // 6. Blockquote / Callout
+    if (stripped.startsWith('>') && blockQuote) {
+      const quoteParas: any[] = []
+      while (i < lines.length && lines[i].trim().startsWith('>')) {
+        const inner = lines[i].trim().replace(/^>\s?/, '')
+        quoteParas.push(inner ? paragraph.create(null, schema.text(inner)) : paragraph.create())
+        i += 1
+      }
+      nodes.push(blockQuote.create(null, quoteParas.length ? quoteParas : [paragraph.create()]))
+      continue
+    }
+
+    // 7. Task / Bullet list
+    if ((TASK_LIST_PASTE_LINE_RE.test(stripped) || BULLET_LINE_RE.test(stripped)) && bulletList && listItem) {
+      const items: any[] = []
+      while (i < lines.length) {
+        const cur = lines[i].trim()
+        const taskM = TASK_LIST_PASTE_LINE_RE.exec(cur)
+        if (taskM) {
+          const txt = taskM[2].trim()
+          items.push(
+            listItem.create(
+              { task: true, checked: taskM[1].toLowerCase() === 'x' },
+              txt ? paragraph.create(null, schema.text(txt)) : paragraph.create(),
+            ),
+          )
+          i += 1
+          continue
+        }
+        const bulletM = BULLET_LINE_RE.exec(cur)
+        if (bulletM) {
+          const txt = bulletM[1].trim()
+          items.push(listItem.create(null, txt ? paragraph.create(null, schema.text(txt)) : paragraph.create()))
+          i += 1
+          continue
+        }
+        break
+      }
+      if (items.length) {
+        nodes.push(bulletList.create(null, items))
+        continue
+      }
+    }
+
+    // 8. Ordered list
+    if (ORDERED_LINE_RE.test(stripped) && orderedList && listItem) {
+      const items: any[] = []
+      while (i < lines.length) {
+        const cur = lines[i].trim()
+        const ordM = ORDERED_LINE_RE.exec(cur)
+        if (ordM) {
+          const txt = ordM[1].trim()
+          items.push(listItem.create(null, txt ? paragraph.create(null, schema.text(txt)) : paragraph.create()))
+          i += 1
+          continue
+        }
+        // Nested sub-bullet under ordered question item (e.g. QuestionSet options)
+        const subBullet = BULLET_LINE_RE.exec(cur)
+        if (subBullet && items.length > 0 && /^\s{2,}[-*+]\s+/.test(lines[i])) {
+          const prev = items[items.length - 1]
+          const extra = paragraph.create(null, schema.text(`  • ${subBullet[1].trim()}`))
+          const prevChildren: any[] = []
+          prev.forEach((child: any) => prevChildren.push(child))
+          items[items.length - 1] = listItem.create(prev.attrs, [...prevChildren, extra])
+          i += 1
+          continue
+        }
+        break
+      }
+      if (items.length) {
+        nodes.push(orderedList.create(null, items))
+        continue
+      }
+    }
+
+    // 9. Plain paragraph (merge consecutive plain lines)
+    const paraLines: string[] = [stripped]
+    i += 1
+    while (i < lines.length) {
+      const next = lines[i].trim()
+      if (
+        !next
+        || next.startsWith('```')
+        || next.startsWith('~~~')
+        || next.startsWith('>')
+        || HEADING_LINE_RE.test(next)
+        || IMAGE_LINE_RE.test(next)
+        || HR_LINE_RE.test(next)
+        || TASK_LIST_PASTE_LINE_RE.test(next)
+        || BULLET_LINE_RE.test(next)
+        || ORDERED_LINE_RE.test(next)
+      ) {
+        break
+      }
+      paraLines.push(next)
+      i += 1
+    }
+    nodes.push(paragraph.create(null, schema.text(paraLines.join(' '))))
+  }
+
+  return nodes
+}
+
+function insertMarkdownBlockIntoView(
+  view: any,
+  pmState: ToastPluginContext['pmState'],
+  markdown: string,
+  coords?: { left: number; top: number },
+): boolean {
+  const { state } = view
+  const nodes = buildNodesFromMarkdown(state.schema, markdown)
+  if (!nodes.length) return false
+
+  const pType = state.schema.nodes.paragraph
+  const doc = state.doc
+  let insertPos = doc.content.size
+
+  if (coords && typeof view.posAtCoords === 'function') {
+    const hit = view.posAtCoords(coords)
+    if (hit && typeof hit.pos === 'number') {
+      const $pos = doc.resolve(Math.max(0, Math.min(hit.pos, doc.content.size)))
+      insertPos = $pos.depth > 0 ? $pos.after(1) : $pos.pos
+    }
+  } else if (
+    doc.childCount === 1
+    && doc.firstChild?.type.name === 'paragraph'
+    && doc.firstChild.content.size === 0
+  ) {
+    // Replace sole empty paragraph so we don't leave a blank leading line
+    const toInsert =
+      pType && nodes[nodes.length - 1]?.type.name === 'codeBlock'
+        ? [...nodes, pType.create()]
+        : nodes
+    const tr = state.tr.replaceWith(0, doc.content.size, toInsert)
+    const endPos = Math.max(1, tr.doc.content.size - 1)
+    try {
+      tr.setSelection(pmState.TextSelection.near(tr.doc.resolve(endPos), -1))
+    } catch {
+      // Keep default selection
+    }
+    view.dispatch(tr.scrollIntoView())
+    view.focus()
+    return true
+  }
+
+  const toInsert =
+    pType && nodes[nodes.length - 1]?.type.name === 'codeBlock'
+      ? [...nodes, pType.create()]
+      : nodes
+  const tr = state.tr.insert(insertPos, toInsert)
+  const insertedSize = toInsert.reduce((sum, n) => sum + (n.nodeSize || 0), 0)
+  const targetCursor = Math.min(insertPos + insertedSize - 1, tr.doc.content.size)
+  try {
+    tr.setSelection(pmState.TextSelection.near(tr.doc.resolve(Math.max(0, targetCursor)), -1))
+  } catch {
+    // Keep default selection
+  }
+  view.dispatch(tr.scrollIntoView())
+  view.focus()
+  return true
+}
+
 export function createObsidianLivePlugin(options: ObsidianLivePluginOptions = {}) {
   return (context: ToastPluginContext) => {
     const activeViews = new Set<VisualCodeBlockNodeView>()
@@ -885,6 +1189,8 @@ export function createObsidianLivePlugin(options: ObsidianLivePluginOptions = {}
             }
             return false
           },
+          insertMarkdownBlock: (markdown: string, coords?: { left: number; top: number }) =>
+            insertMarkdownBlockIntoView(editorView, context.pmState, markdown, coords),
         }
         options.onRegisterHelpers?.(helpers)
         return {
@@ -1233,6 +1539,23 @@ export function createObsidianLivePlugin(options: ObsidianLivePluginOptions = {}
             }, 120)
             return false
           },
+        },
+
+        // Structured drag-and-drop from Coach chat rich blocks directly into ProseMirror
+        handleDrop(view: any, event: DragEvent) {
+          const block = readChatBlockDragData(event.dataTransfer)
+          if (!block) return false
+          event.preventDefault()
+          event.stopPropagation()
+          clearChatBlockDragState()
+          const inserted = insertMarkdownBlockIntoView(view, context.pmState, block.markdown, {
+            left: event.clientX,
+            top: event.clientY,
+          })
+          if (inserted) {
+            options.onBlockDropped?.(block)
+          }
+          return inserted
         },
 
         // Smart plain-text Markdown paste: fenced code/Mermaid blocks & GFM tables render immediately

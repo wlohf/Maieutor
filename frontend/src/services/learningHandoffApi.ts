@@ -12,6 +12,24 @@ export interface HandoffContent {
 }
 export interface SavedHandoff extends HandoffContent { id: number; goal_id: number; study_date: string; version: number }
 export interface HandoffDraft { study_date: string; expected_version: number; draft: HandoffContent }
+
+export interface AutoDailyHandoffResponse {
+  status: 'ready' | 'empty'
+  is_today: boolean
+  generated_by: 'ai' | 'heuristic' | 'saved' | null
+  study_date: string
+  updated_at?: string | null
+  goal_id: number | null
+  goal_title: string | null
+  continue_route: string
+  handoff: HandoffContent | null
+}
+
+export function getAutoDailyHandoff(refresh = false) {
+  const qs = refresh ? '?refresh=true' : ''
+  return apiFetch<AutoDailyHandoffResponse>('/api/learning/handoffs/auto' + qs)
+}
+
 export function latestHandoff(goalId: number) {
   return apiFetch<{ status: string; handoff: SavedHandoff | null }>('/api/learning/handoffs?goal_id=' + goalId)
 }

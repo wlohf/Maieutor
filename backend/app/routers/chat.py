@@ -1387,6 +1387,22 @@ async def chat_send(
         progress = await save_chat_progress(body=body, user_id=user_id, request_hash=request_hash,
                                             context_diagnostics=context_bundle.diagnostics,
                                             consulted=consulted_sources)
+        title_task: Optional[asyncio.Task[Optional[str]]] = None
+        if progress and progress.get("should_auto_title") and body.conversation_id:
+            from app.services.chat_titles import generate_and_persist_conversation_title, track_title_task
+
+            title_task = track_title_task(
+                asyncio.create_task(
+                    generate_and_persist_conversation_title(
+                        user_id=user_id,
+                        conversation_id=int(body.conversation_id),
+                        first_message=body.message,
+                        provisional_title=str(progress.get("provisional_title") or ""),
+                        chapter_id=progress.get("chapter_id"),
+                        material_id=progress.get("material_id"),
+                    )
+                )
+            )
     except BaseException:
         await close_provider_safely(provider)
         raise
@@ -1606,6 +1622,21 @@ async def chat_send(
             )
             resolved_model = getattr(provider, "model", None) or body.model
             await clear_unavailable_model_isolated(user_id, resolved_provider, resolved_model)
+            if title_task is not None and body.conversation_id:
+                try:
+                    generated_title = await asyncio.wait_for(asyncio.shield(title_task), timeout=1.5)
+                    if generated_title:
+                        title_event = json.dumps(
+                            {
+                                "type": "conversation_title",
+                                "conversation_id": int(body.conversation_id),
+                                "title": generated_title,
+                            },
+                            ensure_ascii=False,
+                        )
+                        yield f"data: {title_event}\n\n"
+                except (asyncio.TimeoutError, Exception):
+                    pass
             # 保存成功后再发送结束标记，避免前端误判为可恢复成功。
             yield "data: [DONE]\n\n"
         except Exception as e:

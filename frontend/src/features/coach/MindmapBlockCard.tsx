@@ -5,6 +5,7 @@ import {
   Copy,
   Download,
   Eye,
+  GripVertical,
   Loader2,
   Maximize2,
   Minimize2,
@@ -31,6 +32,7 @@ import {
 } from '../../ui/mindmapTree'
 import { navigateApp } from '../../app/appNavigation'
 import { toast } from '../../ui/toast'
+import { clearChatBlockDragState, requestInsertBlockToNotes, writeChatBlockDragData } from '../../lib/chatBlockDrag'
 import { createNote } from '../../services/noteApi'
 import { adoptServerNote } from '../../sync/adoptServerNote'
 import { updateMindmapUiBlock } from '../../services/chatApi'
@@ -393,6 +395,37 @@ export function MindmapBlockCard({
               <span>{savedChapter ? '已存本章' : '设为本章导图'}</span>
             </button>
           )}
+          <span
+            className={s.dragHandle}
+            draggable
+            title={tr('拖拽到笔记')}
+            aria-label={tr('拖拽导图到笔记')}
+            onDragStart={e =>
+              writeChatBlockDragData(e.dataTransfer, {
+                kind: 'mindmap',
+                markdown: `\`\`\`mermaid\n${current.mermaidSource.trim()}\n\`\`\``,
+                title: block.title || current.root.label,
+              })
+            }
+            onDragEnd={clearChatBlockDragState}
+          >
+            <GripVertical size={13} aria-hidden />
+          </span>
+          <button
+            type="button"
+            className={s.toolBtn}
+            onClick={() =>
+              requestInsertBlockToNotes({
+                kind: 'mindmap',
+                markdown: `\`\`\`mermaid\n${current.mermaidSource.trim()}\n\`\`\``,
+                title: block.title || current.root.label,
+              })
+            }
+            title={tr('移入分栏笔记并可继续微调')}
+          >
+            <NotebookPen size={13} aria-hidden />
+            <span>{tr('移入笔记')}</span>
+          </button>
           <button
             type="button"
             className={s.toolBtn}

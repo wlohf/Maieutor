@@ -1,5 +1,7 @@
 import { useMemo, useState } from 'react'
-import { Crosshair, ExternalLink, Image as ImageIcon, LayoutGrid, Maximize2, ScanSearch } from 'lucide-react'
+import { Crosshair, ExternalLink, GripVertical, Image as ImageIcon, LayoutGrid, Maximize2, NotebookPen, ScanSearch } from 'lucide-react'
+import { tr } from '../i18n'
+import { clearChatBlockDragState, requestInsertBlockToNotes, writeChatBlockDragData } from '../lib/chatBlockDrag'
 import { ImageLightbox } from './ImageLightbox'
 import s from './figureExplain.module.css'
 
@@ -160,11 +162,13 @@ function CroppedRegionPreview({
 export function FigureExplainBlock({
   code,
   streaming,
+  embeddedInEditor,
   resolveImageSrc,
   onOpenMaterial,
 }: {
   code: string
   streaming?: boolean
+  embeddedInEditor?: boolean
   resolveImageSrc?: (src: string) => string
   onOpenMaterial?: (materialId: number) => void
 }) {
@@ -248,6 +252,42 @@ export function FigureExplainBlock({
               <ExternalLink size={13} aria-hidden />
               <span>原资料</span>
             </button>
+          )}
+          {!embeddedInEditor && (
+            <>
+              <span
+                className={s.iconBtn}
+                draggable
+                style={{ cursor: 'grab' }}
+                title={tr('拖拽到笔记')}
+                aria-label={tr('拖拽图解到笔记')}
+                onDragStart={e =>
+                  writeChatBlockDragData(e.dataTransfer, {
+                    kind: 'figure-explain',
+                    markdown: `\`\`\`figure-explain\n${code.trim()}\n\`\`\``,
+                    title: spec.title,
+                  })
+                }
+                onDragEnd={clearChatBlockDragState}
+              >
+                <GripVertical size={13} aria-hidden />
+              </span>
+              <button
+                type="button"
+                className={s.actionBtn}
+                title={tr('移入笔记')}
+                onClick={() =>
+                  requestInsertBlockToNotes({
+                    kind: 'figure-explain',
+                    markdown: `\`\`\`figure-explain\n${code.trim()}\n\`\`\``,
+                    title: spec.title,
+                  })
+                }
+              >
+                <NotebookPen size={13} aria-hidden />
+                <span>{tr('移入笔记')}</span>
+              </button>
+            </>
           )}
           {!imgFailed && (
             <button

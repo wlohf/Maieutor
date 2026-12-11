@@ -73,14 +73,19 @@ async def create_anki_cards(db: AsyncSession, user_id: int, cards: list[AnkiImpo
             else:
                 conflicts.append({**record, "reason": "same_front_different_back"})
             continue
+        from app.services.review_auto_tag_service import join_tags, normalize_tag_list, schedule_anki_auto_tag
+
+        clean_tags = join_tags(normalize_tag_list(item.tags, max_tags=5, drop_noise=False), drop_noise=False)
         row = AnkiCard(
             user_id=user_id, front=front, back=back, source="mcp",
-            tags=(item.tags or "").strip() or None,
+            tags=clean_tags,
+            tags_source="auto",
             note=(item.note or "").strip() or None,
             due_at=utc_now_db(), interval_days=1, ease_factor=250, repetitions=0,
         )
         db.add(row)
         await db.flush()
+        schedule_anki_auto_tag(int(row.id), int(user_id))
         await record_review_scheduled_event(
             db, user_id, entity_type="anki_card", entity_id=int(row.id),
             due_at=row.due_at or utc_now_db(), source="mcp_import",

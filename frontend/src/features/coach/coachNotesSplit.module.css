@@ -1,0 +1,315 @@
+/* ==========================================================================
+   Coach Two-Column Split Notes Panel — warm paper & ink hairline bezel
+   ========================================================================== */
+
+.panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  border-left: 0.5px solid var(--mx-hairline);
+  background: var(--mx-surface);
+  box-shadow: inset 0 1px 0 var(--mx-sheen);
+  transition: box-shadow var(--mx-t-fast) var(--mx-ease), border-color var(--mx-t-fast) var(--mx-ease);
+}
+
+.panel[data-side='left'] {
+  border-left: 0;
+  border-right: 0.5px solid var(--mx-hairline);
+}
+
+.panel[data-drop-active='true'] {
+  box-shadow:
+    inset 0 0 0 2px var(--mx-evidence),
+    var(--mx-shadow-sm);
+}
+
+.resizeHandle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 8px;
+  z-index: 8;
+  cursor: col-resize;
+}
+
+.resizeHandle[data-side='right'] {
+  left: -4px;
+}
+
+.resizeHandle[data-side='left'] {
+  right: -4px;
+}
+
+.resizeHandle::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 2px;
+  height: 2.5rem;
+  border-radius: var(--mx-r-full);
+  background: transparent;
+  transform: translate(-50%, -50%);
+  transition: background-color var(--mx-t-fast) var(--mx-ease);
+}
+
+.resizeHandle:hover::after {
+  background: var(--mx-border-strong);
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  height: 2.75rem;
+  padding: 0 0.75rem 0 0.875rem;
+  border-bottom: 0.5px solid var(--mx-hairline);
+  background: var(--mx-raised);
+  flex: none;
+}
+
+.headerLeft {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  flex: 1;
+}
+
+.headerActions {
+  display: flex;
+  align-items: center;
+  gap: 0.125rem;
+  flex: none;
+}
+
+.pickerBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  max-width: 100%;
+  height: 1.875rem;
+  padding: 0 0.5625rem;
+  border: 0.5px solid var(--mx-hairline);
+  border-radius: var(--mx-r-control);
+  background: var(--mx-surface);
+  box-shadow: inset 0 1px 0 var(--mx-sheen);
+  color: var(--mx-text);
+  font-size: var(--mx-type-caption);
+  font-weight: 560;
+  cursor: pointer;
+  transition: background-color var(--mx-t-fast) var(--mx-ease);
+}
+
+.pickerBtn:hover {
+  background: var(--mx-hover);
+}
+
+.pickerLabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pickerPop {
+  width: 16.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.pickerSearchRow {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.3125rem 0.5rem;
+  border: 0.5px solid var(--mx-hairline);
+  border-radius: var(--mx-r-control);
+  background: var(--mx-sunken);
+  color: var(--mx-text-3);
+}
+
+.pickerSearch {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--mx-text);
+  font-size: var(--mx-type-caption);
+  outline: none;
+}
+
+.pickerList {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+  max-height: 15rem;
+  overflow-y: auto;
+}
+
+.pickerItem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  width: 100%;
+  padding: 0.4375rem 0.5rem;
+  border: 0;
+  border-radius: var(--mx-r-control);
+  background: transparent;
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-caption);
+  text-align: left;
+  cursor: pointer;
+}
+
+.pickerItem:hover {
+  background: var(--mx-hover);
+  color: var(--mx-text);
+}
+
+.pickerItem[data-active='true'] {
+  background: var(--mx-ink-soft);
+  color: var(--mx-ink-text);
+  font-weight: 560;
+}
+
+.pickerItemTitle {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pickerEmpty {
+  margin: 0;
+  padding: 0.75rem 0.5rem;
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-caption);
+  text-align: center;
+}
+
+.pickerFooter {
+  display: flex;
+  justify-content: flex-start;
+  padding-top: 0.375rem;
+  border-top: 0.5px solid var(--mx-hairline);
+}
+
+.dropBanner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  padding: 0.5rem 0.75rem;
+  background: var(--mx-evidence-soft);
+  border-bottom: 0.5px solid var(--mx-evidence-line);
+  color: var(--mx-evidence);
+  font-size: var(--mx-type-caption);
+  font-weight: 560;
+  flex: none;
+}
+
+.dropToast {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  padding: 0.375rem 0.75rem;
+  background: var(--mx-ink-soft);
+  border-bottom: 0.5px solid var(--mx-hairline);
+  color: var(--mx-ink-text);
+  font-size: var(--mx-type-caption);
+  flex: none;
+}
+
+.editorBody {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.metaRow {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.75rem 1rem 0.5rem;
+  border-bottom: 0.5px solid var(--mx-hairline);
+  flex: none;
+}
+
+.titleInput {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--mx-text);
+  font-family: var(--mx-font-serif);
+  font-size: var(--mx-type-title);
+  font-weight: 620;
+  line-height: 1.3;
+  outline: none;
+}
+
+.titleInput::placeholder {
+  color: var(--mx-text-4);
+}
+
+.statusPill {
+  flex: none;
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-xs);
+  white-space: nowrap;
+}
+
+.statusPill[data-status='error'] {
+  color: var(--mx-danger);
+}
+
+.mdHost {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 0.5rem 0.75rem 1.25rem;
+}
+
+.emptyState {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.625rem;
+  flex: 1;
+  padding: 2rem 1.5rem;
+  text-align: center;
+}
+
+.emptyIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.75rem;
+  height: 2.75rem;
+  border: 0.5px solid var(--mx-hairline);
+  border-radius: var(--mx-r-card);
+  background: var(--mx-raised);
+  color: var(--mx-text-2);
+}
+
+.emptyState h3 {
+  margin: 0;
+  color: var(--mx-text);
+  font-family: var(--mx-font-serif);
+  font-size: var(--mx-type-body);
+  font-weight: 600;
+}
+
+.emptyState p {
+  margin: 0;
+  max-width: 19rem;
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-caption);
+  line-height: 1.6;
+}

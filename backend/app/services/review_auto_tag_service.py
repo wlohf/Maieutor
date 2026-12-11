@@ -52,13 +52,26 @@ _ERROR_TYPE_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
 )
 
 _GENERIC_CHAPTER_NAMES = {"未分类", "默认资料", "Uncategorized", "Default Material", "系统自动创建章节"}
+_SENTENCE_PUNCT_RE = re.compile(r"[。！？；?!\n]")
+_SYSTEM_NOISE_TAGS = frozenset({"概念盲点", "自述薄弱"})
+_MAX_TAG_CHARS = 16
 
 _BACKGROUND_TASKS: set[asyncio.Task[Any]] = set()
 BACKGROUND_AUTO_TAG_ENABLED = True
 
 
-def normalize_tag_list(raw: Any, *, max_tags: int = 4) -> list[str]:
-    """清洗并去重标签列表，去除前导 # 与过长噪音。"""
+def _tag_key(text: Optional[str]) -> str:
+    return re.sub(r"\s+", "", str(text or "")).strip().lstrip("#").lower()
+
+
+def normalize_tag_list(
+    raw: Any,
+    *,
+    max_tags: int = 4,
+    exclude_category: Optional[str] = None,
+    drop_noise: bool = True,
+) -> list[str]:
+    """清洗并去重标签列表，去除前导 #、句式碎片与分类重复项。"""
     if raw is None:
         return []
     parts: list[str] = []
@@ -68,15 +81,22 @@ def normalize_tag_list(raw: Any, *, max_tags: int = 4) -> list[str]:
         for item in raw:
             if isinstance(item, str):
                 parts.extend(re.split(r"[,，;；]+", item))
+    excluded_key = _tag_key(exclude_category)
     cleaned: list[str] = []
     seen: set[str] = set()
     for part in parts:
-        token = re.sub(r"\s+", " ", part).strip().lstrip("#").strip(".,:;()（）[]【】\"'“”")
+        token = re.sub(r"\s+", " ", part).strip().lstrip("#").strip(".,:;()（）[]【】\"'“”`…")
+        token = re.sub(r"(?:\.{3,}|…+)$", "", token).strip()
         if not token or len(token) < 2:
             continue
-        token = token[:24]
-        key = token.lower()
-        if key in seen:
+        if _SENTENCE_PUNCT_RE.search(token):
+            continue
+        if len(token) > _MAX_TAG_CHARS:
+            continue
+        if drop_noise and token in _SYSTEM_NOISE_TAGS:
+            continue
+        key = _tag_key(token)
+        if not key or (excluded_key and key == excluded_key) or key in seen:
             continue
         seen.add(key)
         cleaned.append(token)
@@ -85,12 +105,34 @@ def normalize_tag_list(raw: Any, *, max_tags: int = 4) -> list[str]:
     return cleaned
 
 
-def join_tags(tags: Iterable[str]) -> Optional[str]:
-    cleaned = normalize_tag_list(list(tags), max_tags=5)
+def join_tags(
+    tags: Iterable[str],
+    *,
+    exclude_category: Optional[str] = None,
+    drop_noise: bool = True,
+) -> Optional[str]:
+    cleaned = normalize_tag_list(
+        list(tags),
+        max_tags=5,
+        exclude_category=exclude_category,
+        drop_noise=drop_noise,
+    )
     if not cleaned:
         return None
     joined = ",".join(cleaned)
     return joined[:255]
+
+
+def sanitize_anki_tags_for_display(
+    raw_tags: Optional[str],
+    category: Optional[str] = None,
+) -> Optional[str]:
+    """展示/读写记忆卡标签时统一去 #、过滤长句噪音并剔除与分类同名的重复标签。"""
+    return join_tags(
+        normalize_tag_list(raw_tags, max_tags=5, exclude_category=category, drop_noise=True),
+        exclude_category=category,
+        drop_noise=True,
+    )
 
 
 def normalize_category(raw: Any) -> Optional[str]:
@@ -172,10 +214,29 @@ async def _load_user_taxonomy(
             if ch_row[1] and str(ch_row[1]).strip() not in _GENERIC_CHAPTER_NAMES:
                 material_title = str(ch_row[1]).strip()
 
+    category_rows = (
+        await db.execute(
+            select(AnkiCard.category)
+            .where(AnkiCard.user_id == user_id, AnkiCard.category.is_not(None), AnkiCard.retracted_at.is_(None))
+            .order_by(AnkiCard.id.desc())
+            .limit(80)
+        )
+    ).all()
+    existing_categories: list[str] = []
+    seen_cats: set[str] = set()
+    for (raw_cat,) in category_rows:
+        norm_cat = normalize_category(raw_cat)
+        if norm_cat and _tag_key(norm_cat) not in seen_cats:
+            seen_cats.add(_tag_key(norm_cat))
+            existing_categories.append(norm_cat)
+            if len(existing_categories) >= 24:
+                break
+
     return {
         "concepts": concepts,
         "concept_names": [name for _, name in concepts],
         "materials": materials,
+        "existing_categories": existing_categories,
         "chapter_title": chapter_title,
         "material_title": material_title,
     }
@@ -211,12 +272,15 @@ def _heuristic_classify_anki(
     taxonomy: dict[str, Any],
 ) -> dict[str, Any]:
     corpus = "\n".join(filter(None, [card.front, card.back, card.note or ""]))
-    existing_tags = normalize_tag_list(card.tags)
+    existing_tags = normalize_tag_list(card.tags, drop_noise=True)
+    matched_categories = _match_taxonomy_terms(corpus, taxonomy.get("existing_categories", []), limit=1)
     matched_concepts = _match_taxonomy_terms(corpus, taxonomy["concept_names"], limit=3)
     matched_materials = _match_taxonomy_terms(corpus, taxonomy["materials"], limit=1)
 
     category = (
-        normalize_category(taxonomy.get("material_title"))
+        normalize_category(card.category)
+        or (normalize_category(matched_categories[0]) if matched_categories else None)
+        or normalize_category(taxonomy.get("material_title"))
         or normalize_category(taxonomy.get("chapter_title"))
         or (normalize_category(matched_materials[0]) if matched_materials else None)
         or (normalize_category(matched_concepts[0]) if matched_concepts else None)
@@ -228,13 +292,11 @@ def _heuristic_classify_anki(
         if item not in tags:
             tags.append(item)
     if not tags and taxonomy.get("chapter_title"):
-        tags.append(str(taxonomy["chapter_title"])[:24])
-    if not tags and category:
-        tags.append(category[:24])
+        tags.append(str(taxonomy["chapter_title"])[:_MAX_TAG_CHARS])
 
     return {
         "category": category,
-        "tags": normalize_tag_list(tags, max_tags=4),
+        "tags": normalize_tag_list(tags, max_tags=3, exclude_category=category, drop_noise=True),
         "matched_concept": matched_concepts[0] if matched_concepts else None,
         "via": "heuristic",
     }
@@ -306,6 +368,7 @@ async def _llm_classify_anki(
         return None
     try:
         taxonomy_hint = {
+            "existing_categories": taxonomy.get("existing_categories", [])[:20],
             "existing_concepts": taxonomy["concept_names"][:35],
             "materials": taxonomy["materials"][:15],
             "chapter_title": taxonomy.get("chapter_title"),
@@ -318,7 +381,7 @@ async def _llm_classify_anki(
                     "front": (card.front or "")[:800],
                     "back": (card.back or "")[:1200],
                     "note": (card.note or "")[:300],
-                    "existing_tags": card.tags or "",
+                    "existing_tags": normalize_tag_list(card.tags, drop_noise=True),
                     "user_taxonomy": taxonomy_hint,
                 },
                 ensure_ascii=False,
@@ -327,8 +390,8 @@ async def _llm_classify_anki(
         system_prompt = (
             "你是学习知识库自动归类助手。请根据记忆卡正反面内容，输出严格 JSON 对象，不要附加任何解释或 Markdown。\n"
             "要求：\n"
-            "1. category: 1个简洁的学科/知识主题名（2-12字），优先复用 user_taxonomy 中的 material_title/chapter_title 或学科主题。\n"
-            "2. tags: 1到3个精准知识点标签数组（每个2-12字，不含#号），强烈优先复用 existing_concepts 里语义一致的已有概念名，避免同义词碎片化。\n"
+            "1. category: 1个宽泛稳定的大类主题名（2-10字，不含#号）。强烈优先复用 user_taxonomy.existing_categories 中语义相近的已有大类（例如“上下文压缩/上下文管理”应归入已有的“上下文工程”），其次复用 material_title/chapter_title，严禁制造近义碎片分类。\n"
+            "2. tags: 1到3个精准子知识点标签数组（每个2-12字，不含#号，严禁把完整句子/问题/“概念盲点”作为标签，且不能与 category 重复）。优先复用 existing_concepts 里语义一致的已有概念名。\n"
             "3. matched_concept: 如果命中核心知识点概念，给出规范概念名（2-20字），否则为 null。\n"
             '输出格式：{"category": "...", "tags": ["...", "..."], "matched_concept": "..."}'
         )
@@ -339,7 +402,7 @@ async def _llm_classify_anki(
         )
         parsed = _extract_json_object(raw)
         category = normalize_category(parsed.get("category"))
-        tags = normalize_tag_list(parsed.get("tags"), max_tags=4)
+        tags = normalize_tag_list(parsed.get("tags"), max_tags=3, exclude_category=category, drop_noise=True)
         matched_concept = normalize_category(parsed.get("matched_concept"))
         if not category and not tags:
             return None
@@ -446,12 +509,17 @@ async def classify_anki_card(
         card.category = new_category[:80]
         changed = True
 
+    effective_category = card.category
     merged_tags = normalize_tag_list(
-        result.get("tags") if force else [*normalize_tag_list(card.tags), *(result.get("tags") or [])],
-        max_tags=4,
+        result.get("tags")
+        if force
+        else [*(result.get("tags") or []), *normalize_tag_list(card.tags, exclude_category=effective_category, drop_noise=True)],
+        max_tags=3,
+        exclude_category=effective_category,
+        drop_noise=True,
     )
-    joined = join_tags(merged_tags)
-    if joined and joined != card.tags:
+    joined = join_tags(merged_tags, exclude_category=effective_category, drop_noise=True)
+    if joined != card.tags:
         card.tags = joined
         changed = True
 
@@ -586,8 +654,6 @@ async def backfill_unclassified_anki_cards(
                     AnkiCard.retracted_at.is_(None),
                     or_(AnkiCard.tags_source.is_(None), AnkiCard.tags_source != "manual"),
                     or_(
-                        AnkiCard.tags.is_(None),
-                        AnkiCard.tags == "",
                         AnkiCard.category.is_(None),
                         AnkiCard.category == "",
                         AnkiCard.ai_classified_at.is_(None),

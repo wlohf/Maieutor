@@ -6,6 +6,7 @@ import {
   countDeck,
   csvLooksValid,
   filterDeck,
+  groupedTaxonomy,
   isUnclassifiedCard,
   joinTags,
   scheduleLabel,
@@ -44,6 +45,24 @@ describe('tags', () => {
       { tag: 'y', count: 2 },
       { tag: 'x', count: 1 },
     ])
+  })
+  it('strips #, rejects sentence-like noise, and dedups against category', () => {
+    expect(
+      tagsOf({
+        category: '上下文工程',
+        tags: '#上下文工程, 上下文工程, #上下文压缩, 概念盲点, #哪怕刚做完压缩还是会急着收尾。真正根治的招是写一',
+      }),
+    ).toEqual(['上下文压缩'])
+  })
+  it('groups tags under categories without duplicating category names', () => {
+    const groups = groupedTaxonomy([
+      card({ id: 1, category: '上下文工程', tags: '#上下文工程,上下文压缩,结构化交接' }),
+      card({ id: 2, category: '上下文工程', tags: '上下文压缩' }),
+      card({ id: 3, category: null, tags: '费曼复盘' }),
+    ])
+    expect(groups.map(g => g.category)).toEqual(['上下文工程', '未分类'])
+    expect(groups[0].tags.map(t => t.tag)).toEqual(['上下文压缩', '结构化交接'])
+    expect(groups[1].tags.map(t => t.tag)).toEqual(['费曼复盘'])
   })
 })
 

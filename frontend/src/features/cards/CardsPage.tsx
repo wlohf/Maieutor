@@ -1,35 +1,35 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowUpDown, Check, CornerUpLeft, Layers, MessageCircleQuestion, MessageSquareText, MoreHorizontal, Pencil, Play, Plus, Search, Sparkles, Trash2, X } from 'lucide-react'
+import { ArrowUpDown, Check, ChevronDown, ChevronUp, CornerUpLeft, FolderOpen, Layers, MessageCircleQuestion, MessageSquareText, MoreHorizontal, Pencil, Play, Plus, Search, Tag, Trash2, X } from 'lucide-react'
 import { Badge, Button, Chip, Confirm, Empty, IconButton, Input, Menu, Notice, Segmented, Skeleton, toast } from '../../ui'
 import { useOfflineAnki } from '../../hooks/useOfflineAnki'
 import { useSyncStatus } from '../../sync/useSyncStatus'
 import { syncEngine } from '../../sync/SyncEngine'
 import { db as studyDb } from '../../db/studyDb'
-import { autoTagAnkiCard, autoTagUnclassifiedAnkiCards, retractAnkiCard } from '../../services/ankiApi'
+import { autoTagUnclassifiedAnkiCards, retractAnkiCard } from '../../services/ankiApi'
 import { getConversationPath } from '../../services/conversationRoute'
 import { getApiErrorMessage } from '../../services/apiClient'
 import { convertSideThreadToAnki, listSideThreads, patchSideThread, type SideThreadItem } from '../../services/sideThreadsApi'
 import { usePageChrome } from '../../app/shell/shellStore'
 import { qk } from '../../app/queryClient'
+import { tr } from '../../i18n'
 import {
   STATE_META,
-  categoryCounts,
   countDeck,
   filterDeck,
+  groupedTaxonomy,
   isUnclassifiedCard,
   scheduleLabel,
   offlineSessionQueue,
   localStudyCard,
   type LocalStudyCard,
   stateOf,
-  tagCounts,
   tagsOf,
   type DeckFilter,
 } from './cardModel'
 import { StudySession } from './StudySession'
-import { CardDialog, CsvDialog, GenerateDialog } from './CardDialogs'
+import { CardDialog, CsvDialog } from './CardDialogs'
 import s from './cards.module.css'
 
 const PAGE = 40
@@ -46,12 +46,11 @@ export function CardsPage() {
   const [tag, setTag] = useState<string | null>(null)
   const [query, setQuery] = useState('')
   const [shown, setShown] = useState(PAGE)
-  const [autoTagging, setAutoTagging] = useState(false)
-  const [retaggingId, setRetaggingId] = useState<number | null>(null)
+  const [taxonomyOpen, setTaxonomyOpen] = useState(false)
   const [editing, setEditing] = useState<{ card: LocalStudyCard | null } | null>(null)
-  const [generating, setGenerating] = useState(false)
   const [csvOpen, setCsvOpen] = useState(false)
   const [busyBlindspotId, setBusyBlindspotId] = useState<number | null>(null)
+  const silentBackfilledRef = useRef(false)
   const pendingBlindspots = useQuery({
     queryKey: ['side-threads', 'pending-anki'],
     queryFn: () => listSideThreads({ pendingAnki: true, limit: 8 }),
@@ -90,8 +89,11 @@ export function CardsPage() {
 
   const cards = useMemo(() => offline.cards.map(c => localStudyCard(c, offline.pendingReviews)), [offline.cards, offline.pendingReviews])
   const counts = useMemo(() => countDeck(cards), [cards])
-  const categories = useMemo(() => categoryCounts(cards).slice(0, 12), [cards])
-  const tags = useMemo(() => tagCounts(cards).slice(0, 16), [cards])
+  const taxonomyGroups = useMemo(() => groupedTaxonomy(cards), [cards])
+  const activeGroup = useMemo(
+    () => (category ? taxonomyGroups.find(g => !g.uncategorized && g.category === category) ?? null : null),
+    [category, taxonomyGroups],
+  )
   const unclassifiedCount = useMemo(() => cards.filter(c => c.serverId && isUnclassifiedCard(c)).length, [cards])
   const filtered = useMemo(() => filterDeck(cards, filter, tag, query, Date.now(), category), [cards, filter, tag, query, category])
   const today = useMemo(() => offlineSessionQueue(cards), [cards, sync.status])
@@ -108,41 +110,14 @@ export function CardsPage() {
     void qc.invalidateQueries({ queryKey: qk.dashboard })
   }
 
-  const handleBackfillAutoTag = async () => {
-    if (autoTagging) return
-    setAutoTagging(true)
-    try {
-      const res = await autoTagUnclassifiedAnkiCards(30)
-      if (!res) {
-        toast.error('AI 自动归类失败，请稍后重试')
-        return
-      }
-      await syncEngine.syncAll()
-      if (res.updated > 0) {
-        toast.success(`已为 ${res.updated} 张卡片自动完成分类与打标`)
-      } else {
-        toast.info('当前所有自动卡片均已有分类标签')
-      }
-    } finally {
-      setAutoTagging(false)
-    }
-  }
-
-  const handleRetagCard = async (serverId: number) => {
-    if (retaggingId !== null) return
-    setRetaggingId(serverId)
-    try {
-      const updated = await autoTagAnkiCard(serverId)
-      if (!updated) {
-        toast.error('AI 重新归类失败')
-        return
-      }
-      await syncEngine.syncAll()
-      toast.success('已按 AI 重新归类')
-    } finally {
-      setRetaggingId(null)
-    }
-  }
+  // Silently classify unclassified auto-cards in the background without exposing manual buttons.
+  useEffect(() => {
+    if (!sync.online || unclassifiedCount === 0 || silentBackfilledRef.current) return
+    silentBackfilledRef.current = true
+    void autoTagUnclassifiedAnkiCards(30).then(res => {
+      if (res && res.updated > 0) void syncEngine.syncAll()
+    })
+  }, [sync.online, unclassifiedCount])
 
   if (session) {
     return (
@@ -183,20 +158,6 @@ export function CardsPage() {
           </p>
         </div>
         <div className={s.headActions}>
-          {unclassifiedCount > 0 && (
-            <Button
-              variant="ghost"
-              icon={<Sparkles />}
-              loading={autoTagging}
-              disabled={!sync.online}
-              onClick={() => void handleBackfillAutoTag()}
-            >
-              AI 补全分类 {unclassifiedCount}
-            </Button>
-          )}
-          <Button variant="ghost" icon={<Sparkles />} disabled={!sync.online} onClick={() => setGenerating(true)}>
-            AI 出卡
-          </Button>
           <Button variant="secondary" icon={<Plus />} onClick={() => setEditing({ card: null })}>
             写一张卡
           </Button>
@@ -296,14 +257,11 @@ export function CardsPage() {
         <Empty
           icon={<Layers />}
           title="还没有记忆卡"
-          body="好的卡片一张只考一件事。可以自己写，也可以把讲义贴给 AI，让它按这个原则出卡。"
+          body="平时和教练对话时，薄弱知识点会在后台自动沉淀成记忆卡；你也可以随时手动补记。"
           actions={
             <>
               <Button variant="primary" icon={<Plus />} onClick={() => setEditing({ card: null })}>
                 写第一张卡
-              </Button>
-              <Button variant="secondary" icon={<Sparkles />} disabled={!sync.online} onClick={() => setGenerating(true)}>
-                AI 出卡
               </Button>
               <Button variant="ghost" icon={<MessageSquareText />} onClick={() => navigate('/?ask=帮我把最近学的内容整理成几张一问一答的记忆卡，先给我草案')}>
                 问教练
@@ -357,22 +315,122 @@ export function CardsPage() {
               </div>
             </div>
 
-            {(categories.length > 0 || tags.length > 0) && (
-              <div className={s.tags} role="group" aria-label="按主题与标签筛选">
-                {categories.map(item => (
-                  <Chip
-                    key={`cat:${item.category}`}
-                    selected={category === item.category}
-                    onClick={() => setCategory(v => (v === item.category ? null : item.category))}
+            {taxonomyGroups.length > 0 && (
+              <div className={s.taxonomyWrap}>
+                <div className={s.taxonomyBar} role="group" aria-label={tr('按分类与标签筛选')}>
+                  <button
+                    type="button"
+                    className={s.taxonomyToggle}
+                    data-open={taxonomyOpen ? 'true' : undefined}
+                    data-active={Boolean(category || tag) ? 'true' : undefined}
+                    aria-expanded={taxonomyOpen}
+                    onClick={() => setTaxonomyOpen(v => !v)}
                   >
-                    {item.category} {item.count}
-                  </Chip>
-                ))}
-                {tags.map(t => (
-                  <Chip key={t.tag} selected={tag === t.tag} onClick={() => setTag(v => (v === t.tag ? null : t.tag))}>
-                    #{t.tag} {t.count}
-                  </Chip>
-                ))}
+                    <Tag aria-hidden />
+                    <span>{tr('分类与标签')}</span>
+                    {taxonomyOpen ? <ChevronUp aria-hidden /> : <ChevronDown aria-hidden />}
+                  </button>
+                  {taxonomyGroups
+                    .filter(g => !g.uncategorized)
+                    .slice(0, 6)
+                    .map(g => (
+                      <Chip
+                        key={`cat:${g.category}`}
+                        selected={category === g.category}
+                        onClick={() => {
+                          setCategory(prev => (prev === g.category ? null : g.category))
+                          setTag(null)
+                          setShown(PAGE)
+                        }}
+                      >
+                        {g.category}
+                      </Chip>
+                    ))}
+                  {tag && (
+                    <span className={s.activeFilterPill}>
+                      <span>{tag}</span>
+                      <button
+                        type="button"
+                        aria-label={tr('清除标签筛选')}
+                        onClick={() => setTag(null)}
+                      >
+                        <X aria-hidden />
+                      </button>
+                    </span>
+                  )}
+                  {(category || tag) && (
+                    <button
+                      type="button"
+                      className={s.clearTaxoBtn}
+                      onClick={() => {
+                        setCategory(null)
+                        setTag(null)
+                      }}
+                    >
+                      {tr('全部主题')}
+                    </button>
+                  )}
+                </div>
+
+                {!taxonomyOpen && activeGroup && activeGroup.tags.length > 0 && (
+                  <div className={s.subTagRow} role="group" aria-label={tr('当前分类下的标签')}>
+                    {activeGroup.tags.map(t => (
+                      <Chip
+                        key={`sub:${t.tag}`}
+                        selected={tag === t.tag}
+                        onClick={() => {
+                          setTag(prev => (prev === t.tag ? null : t.tag))
+                          setShown(PAGE)
+                        }}
+                      >
+                        {t.tag}
+                      </Chip>
+                    ))}
+                  </div>
+                )}
+
+                {taxonomyOpen && (
+                  <div className={s.taxonomyPanel} role="region" aria-label={tr('按类别查看全部标签')}>
+                    {taxonomyGroups.map(group => (
+                      <div key={group.uncategorized ? '__uncat__' : group.category} className={s.taxonomyGroup}>
+                        <button
+                          type="button"
+                          className={s.taxonomyGroupTitle}
+                          data-selected={!group.uncategorized && category === group.category ? 'true' : undefined}
+                          disabled={group.uncategorized}
+                          onClick={() => {
+                            if (group.uncategorized) return
+                            setCategory(prev => (prev === group.category ? null : group.category))
+                            setTag(null)
+                            setShown(PAGE)
+                          }}
+                        >
+                          <FolderOpen aria-hidden />
+                          <span>{group.category}</span>
+                        </button>
+                        <div className={s.taxonomyGroupTags}>
+                          {group.tags.length > 0 ? (
+                            group.tags.map(t => (
+                              <Chip
+                                key={`${group.category}:${t.tag}`}
+                                selected={tag === t.tag && (group.uncategorized || category === null || category === group.category)}
+                                onClick={() => {
+                                  if (!group.uncategorized) setCategory(group.category)
+                                  setTag(prev => (prev === t.tag ? null : t.tag))
+                                  setShown(PAGE)
+                                }}
+                              >
+                                {t.tag}
+                              </Chip>
+                            ))
+                          ) : (
+                            <span className={s.taxonomyEmptyHint}>{tr('暂无子标签')}</span>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
 
@@ -415,13 +473,12 @@ export function CardsPage() {
                                 data-auto={c.tags_source !== 'manual' ? 'true' : undefined}
                                 title={c.tags_source === 'manual' ? '手动分类' : 'AI 自动归类'}
                               >
-                                {c.tags_source !== 'manual' && <Sparkles aria-hidden />}
                                 {c.category}
                               </span>
                             )}
                             {cardTags.slice(0, 3).map(t => (
                               <span key={t} className={s.tagPill}>
-                                #{t}
+                                {t}
                               </span>
                             ))}
                           </span>
@@ -468,16 +525,6 @@ export function CardsPage() {
                             <X />
                           </IconButton>
                         )}
-                        {c.serverId && sync.online && (
-                          <IconButton
-                            label="AI 重新归类"
-                            size="sm"
-                            disabled={retaggingId === c.serverId}
-                            onClick={() => void handleRetagCard(c.serverId!)}
-                          >
-                            <Sparkles />
-                          </IconButton>
-                        )}
                         <IconButton label="编辑" disabled={c.pendingReview || c.syncStatus === 'conflicted'} size="sm" onClick={() => setEditing({ card: c })}>
                           <Pencil />
                         </IconButton>
@@ -505,7 +552,6 @@ export function CardsPage() {
         if (editing?.card) await offline.updateCard(editing.card.id, data)
         else await offline.createCard(data)
       }} />
-      <GenerateDialog open={generating} onOpenChange={setGenerating} onCreated={refresh} />
       <CsvDialog open={csvOpen} onOpenChange={setCsvOpen} onImported={refresh} />
       <Confirm
         open={Boolean(removing)}

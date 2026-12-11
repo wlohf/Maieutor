@@ -8,9 +8,40 @@ from app.auth import get_current_user
 from app.database import get_db
 from app.models.user import User
 from app.schemas.learning_handoff import HandoffSave
-from app.services.learning_handoff_service import HandoffError, draft_handoff, read_handoff, save_handoff
+from app.services.learning_handoff_service import (
+    HandoffError,
+    draft_handoff,
+    get_or_generate_auto_daily_handoff,
+    read_handoff,
+    save_handoff,
+)
 
 router = APIRouter()
+
+
+@router.get("/handoffs/auto")
+async def auto_daily(
+    response: Response,
+    refresh: bool = Query(False),
+    goal_id: int | None = Query(None, ge=1),
+    zone: str | None = Header(None, alias="X-Mnemox-Time-Zone"),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        result = await get_or_generate_auto_daily_handoff(
+            db,
+            user.id,
+            goal_id=goal_id,
+            timezone=zone,
+            allow_llm=True,
+            force=refresh,
+        )
+        await db.commit()
+        return result
+    except HandoffError as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
 
 
 @router.get("/handoffs")

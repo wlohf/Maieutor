@@ -5,7 +5,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { qk } from '../../app/queryClient'
 import { ConnectAIPanel } from '../onboarding/ConnectAIPanel'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { BookOpen, Brain, Compass, Lightbulb, MessagesSquare, MoveHorizontal, X } from 'lucide-react'
+import { BookOpen, Brain, Compass, Lightbulb, MessagesSquare, MoveHorizontal, NotebookPen, X } from 'lucide-react'
 import { BrandMark, Button, Dialog, Field, Input, Popover, Skeleton, Textarea, toast, useSoftReveal } from '../../ui'
 import { parseConversationRouteId, getConversationPath } from '../../services/conversationRoute'
 import { listConversations, listProjects, type ChatProject } from '../../services/conversationApi'
@@ -28,6 +28,8 @@ import { SelectionPopover } from './SelectionPopover'
 import { ProjectDialog } from './ProjectDialog'
 import { ProjectWorkspace } from './ProjectWorkspace'
 import { SourceReaderPanel, type ReaderSelectionAction } from './SourceReaderPanel'
+import { CoachNotesSplitPanel } from './CoachNotesSplitPanel'
+import { COACH_NOTE_INSERT_EVENT, type ChatDraggableBlock } from '../../lib/chatBlockDrag'
 import { createSideThread, type SideThreadItem } from '../../services/sideThreadsApi'
 import { useCompanion } from '../companion/companionStore'
 import { displayTitle } from '../materials/materialModel'
@@ -90,7 +92,17 @@ export function CoachPage() {
   })
   const heroRef = useRef<HTMLDivElement | null>(null)
   const [readerOpen, setReaderOpen] = useState(false)
-  useRightRailObstruction(readerOpen)
+  const [notesSplitOpen, setNotesSplitOpen] = useState(false)
+  const [notesSplitSide, setNotesSplitSide] = useState<'left' | 'right'>(() => {
+    const saved = localStorage.getItem('mx_chat_notes_side')
+    return saved === 'left' ? 'left' : 'right'
+  })
+  const [notesWidthPct, setNotesWidthPct] = useState(() => {
+    const saved = Number(localStorage.getItem('mx_chat_notes_width_pct'))
+    return Number.isFinite(saved) && saved >= 28 && saved <= 62 ? saved : 44
+  })
+  const [pendingNoteBlock, setPendingNoteBlock] = useState<{ block: ChatDraggableBlock; nonce: number } | null>(null)
+  useRightRailObstruction(readerOpen || notesSplitOpen)
   const [readerMaterialId, setReaderMaterialId] = useState<number | null>(null)
   const [readerPageTarget, setReaderPageTarget] = useState<{ page: number; key: number } | null>(null)
   const [readerWidthPct, setReaderWidthPct] = useState(() => {
@@ -295,7 +307,90 @@ export function CoachPage() {
   const openReaderWithMaterial = useCallback((matId?: number | null, page?: number | null) => {
     if (matId && matId > 0) setReaderMaterialId(matId)
     if (page && page >= 1) setReaderPageTarget({ page, key: Date.now() })
+    setNotesSplitOpen(false)
     setReaderOpen(true)
+  }, [])
+
+  const toggleNotesSplit = useCallback(() => {
+    setNotesSplitOpen(prev => {
+      const next = !prev
+      if (next) setReaderOpen(false)
+      return next
+    })
+  }, [])
+
+  const toggleNotesSplitSide = useCallback(() => {
+    setNotesSplitSide(prev => {
+      const next = prev === 'right' ? 'left' : 'right'
+      try { localStorage.setItem('mx_chat_notes_side', next) } catch { /* ignore */ }
+      return next
+    })
+  }, [])
+
+  const startResizeNotes = useCallback((startX: number) => {
+    const container = rootRef.current
+    if (!container) return
+    const totalWidth = container.getBoundingClientRect().width
+    if (totalWidth <= 0) return
+    const startPct = notesWidthPct
+    const isLeft = notesSplitSide === 'left'
+    let latestPct = startPct
+    let rafId = 0
+
+    container.dataset.resizing = 'true'
+    const prevCursor = document.body.style.cursor
+    document.body.style.cursor = 'col-resize'
+
+    const applyWidth = () => {
+      rafId = 0
+      container.style.setProperty('--mx-notes-width', `${latestPct.toFixed(2)}%`)
+    }
+
+    const onMove = (e: PointerEvent | MouseEvent) => {
+      const deltaPx = isLeft ? e.clientX - startX : startX - e.clientX
+      const deltaPct = (deltaPx / totalWidth) * 100
+      latestPct = Math.max(28, Math.min(62, startPct + deltaPct))
+      if (!rafId) {
+        rafId = window.requestAnimationFrame(applyWidth)
+      }
+    }
+
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onUp)
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+      if (rafId) {
+        window.cancelAnimationFrame(rafId)
+        rafId = 0
+      }
+      delete container.dataset.resizing
+      document.body.style.cursor = prevCursor
+      const committed = Number(latestPct.toFixed(2))
+      setNotesWidthPct(committed)
+      try { localStorage.setItem('mx_chat_notes_width_pct', String(committed)) } catch { /* ignore */ }
+    }
+
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onUp)
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+  }, [notesSplitSide, notesWidthPct])
+
+  // One-click "移入笔记" on any rich AI block auto-opens the split notes panel and implants the block.
+  useEffect(() => {
+    const onInsert = (event: Event) => {
+      const custom = event as CustomEvent<ChatDraggableBlock>
+      if (!custom.detail?.markdown) return
+      event.preventDefault()
+      setReaderOpen(false)
+      setNotesSplitOpen(true)
+      setPendingNoteBlock({ block: custom.detail, nonce: Date.now() })
+    }
+    window.addEventListener(COACH_NOTE_INSERT_EVENT, onInsert)
+    return () => window.removeEventListener(COACH_NOTE_INSERT_EVENT, onInsert)
   }, [])
 
   const startResizeReader = (startX: number) => {
@@ -633,6 +728,18 @@ export function CoachPage() {
         </Popover>
       </div>
     ),
+    actions: (
+      <button
+        type="button"
+        className={s.readerToggleBtn}
+        data-active={notesSplitOpen || undefined}
+        onClick={toggleNotesSplit}
+        title={notesSplitOpen ? tr('收起分栏笔记') : tr('打开左右双栏笔记（支持拖拽图表与卡片）')}
+      >
+        <NotebookPen size={14} aria-hidden />
+        <span>{notesSplitOpen ? tr('收起笔记') : tr('分栏笔记')}</span>
+      </button>
+    ),
     railAction: {
       id: 'source-reader',
       label: readerOpen ? tr('收起原文') : tr('对照原文'),
@@ -872,8 +979,10 @@ export function CoachPage() {
       ref={rootRef}
       className={s.root}
       data-reader={readerOpen ? 'open' : undefined}
+      data-notes-split={notesSplitOpen ? notesSplitSide : undefined}
       style={{
         '--mx-reader-width': `${readerWidthPct}%`,
+        '--mx-notes-width': `${notesWidthPct}%`,
         '--mx-chat-width': `${chatWidthPx}px`,
         '--mx-chat-composer-width': `${Math.max(500, chatWidthPx - 32)}px`,
       } as CSSProperties}
@@ -1260,6 +1369,23 @@ export function CoachPage() {
               })
             }}
             onResizeStart={startResizeReader}
+          />
+        </div>
+      )}
+
+      {notesSplitOpen && (
+        <div className={s.notesPane}>
+          <CoachNotesSplitPanel
+            side={notesSplitSide}
+            defaultNoteTitle={threadTitle ?? activeProject?.name ?? null}
+            pendingBlock={pendingNoteBlock}
+            onPendingBlockConsumed={() => setPendingNoteBlock(null)}
+            onToggleSide={toggleNotesSplitSide}
+            onOpenFullNotes={noteId => {
+              navigate(noteId ? `/notes?noteId=${encodeURIComponent(String(noteId))}` : '/notes')
+            }}
+            onClose={() => setNotesSplitOpen(false)}
+            onResizeStart={startResizeNotes}
           />
         </div>
       )}

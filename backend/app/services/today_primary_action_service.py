@@ -488,6 +488,32 @@ async def resolve_today_primary_action(
     if roadmap_action is not None:
         return {"primary_action": roadmap_action, "counts": counts}
 
+    # Fallback to AI-generated daily study handoff so Today Hero and Daily Handoff stay aligned
+    try:
+        from app.services.learning_handoff_service import read_cached_daily_handoff_summary
+
+        cached_handoff = await read_cached_daily_handoff_summary(db, user_id)
+        if cached_handoff and isinstance(cached_handoff.get("handoff"), dict):
+            h = cached_handoff["handoff"]
+            lesson = str(h.get("next_lesson") or "").strip()
+            step = str(h.get("next_step") or "").strip()
+            if lesson and step:
+                return {
+                    "primary_action": {
+                        "kind": "continue_chapter",
+                        "badge": "AI 续学交接",
+                        "title": f"继续推进「{lesson[:28]}」",
+                        "handoff": step[:160],
+                        "cta": "直接接着学",
+                        "route": str(cached_handoff.get("continue_route") or "/"),
+                        "estimated_minutes": 10,
+                        "meta": {"handoff_date": cached_handoff.get("study_date")},
+                    },
+                    "counts": counts,
+                }
+    except Exception:
+        pass
+
     return {
         "primary_action": {
             "kind": "first_material",

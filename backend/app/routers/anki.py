@@ -31,7 +31,10 @@ from app.services.review_scheduler import apply_review
 from app.services.review_auto_tag_service import (
     backfill_unclassified_anki_cards,
     classify_anki_card,
+    join_tags,
     normalize_category,
+    normalize_tag_list,
+    sanitize_anki_tags_for_display,
     schedule_anki_auto_tag,
 )
 from app.utils.prompt_safety import wrap_untrusted_context
@@ -81,13 +84,15 @@ class AnkiCardRetractRequest(BaseModel):
 
 
 def _to_item(card: AnkiCard) -> dict:
+    clean_category = normalize_category(card.category)
+    clean_tags = sanitize_anki_tags_for_display(card.tags, clean_category)
     return {
         "id": card.id,
         "front": card.front,
         "back": card.back,
         "source": card.source,
-        "category": card.category,
-        "tags": card.tags,
+        "category": clean_category,
+        "tags": clean_tags,
         "tags_source": card.tags_source or "auto",
         "ai_classified_at": to_utc_iso(card.ai_classified_at) if card.ai_classified_at else None,
         "note": card.note,
@@ -156,8 +161,12 @@ async def create_card(
     )
     if operation.replay is not None:
         return operation.replay
-    manual_tags = (body.tags or "").strip() or None
     manual_category = normalize_category(body.category)
+    manual_tags = join_tags(
+        normalize_tag_list(body.tags, max_tags=5, exclude_category=manual_category, drop_noise=False),
+        exclude_category=manual_category,
+        drop_noise=False,
+    )
     has_manual_classification = bool(manual_tags or manual_category)
     card = AnkiCard(
         user_id=current_user.id,
@@ -225,7 +234,13 @@ async def update_card(
             if value != card.category:
                 classification_changed = True
         elif field == "tags":
-            value = (value or "").strip() or None
+            effective_cat = updates.get("category") if "category" in updates else card.category
+            norm_cat = normalize_category(effective_cat)
+            value = join_tags(
+                normalize_tag_list(value, max_tags=5, exclude_category=norm_cat, drop_noise=False),
+                exclude_category=norm_cat,
+                drop_noise=False,
+            )
             if value != card.tags:
                 classification_changed = True
         setattr(card, field, value)
@@ -424,13 +439,18 @@ async def ai_generate_cards(
         if not front or not back:
             continue
 
-        manual_gen_tags = (body.tags or "").strip() or None
+        gen_category = normalize_category(body.topic)
+        manual_gen_tags = join_tags(
+            normalize_tag_list(body.tags, max_tags=5, exclude_category=gen_category, drop_noise=False),
+            exclude_category=gen_category,
+            drop_noise=False,
+        )
         card = AnkiCard(
             user_id=current_user.id,
             front=front,
             back=back,
             source="ai",
-            category=normalize_category(body.topic),
+            category=gen_category,
             tags=manual_gen_tags,
             tags_source="manual" if manual_gen_tags else "auto",
             due_at=utc_now_db(),
@@ -609,15 +629,20 @@ async def import_cards_csv(
             except ValueError:
                 last_quality = None
 
-        imported_tags = str(row.get("tags", "") or "").strip() or None
+        imported_category = normalize_category(row.get("category"))
+        imported_tags = join_tags(
+            normalize_tag_list(row.get("tags"), max_tags=5, exclude_category=imported_category, drop_noise=False),
+            exclude_category=imported_category,
+            drop_noise=False,
+        )
         card = AnkiCard(
             user_id=current_user.id,
             front=front,
             back=back,
             source=str(row.get("source", "manual") or "manual")[:20],
-            category=normalize_category(row.get("category")),
+            category=imported_category,
             tags=imported_tags,
-            tags_source="manual" if imported_tags else "auto",
+            tags_source="manual" if (imported_tags or imported_category) else "auto",
             note=str(row.get("note", "") or "").strip() or None,
             due_at=due_at or utc_now_db(),
             interval_days=interval_days,

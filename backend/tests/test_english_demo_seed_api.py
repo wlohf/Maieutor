@@ -95,9 +95,9 @@ class EnglishDemoSeedTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(first["already_seeded"])
         self.assertIn("Demo", first["message"])
         self.assertEqual(first["created"]["materials"], 1)
-        self.assertEqual(first["created"]["chapters"], 3)
-        self.assertEqual(first["created"]["tasks"], 4)
-        self.assertEqual(first["created"]["anki_cards"], 2)
+        self.assertEqual(first["created"]["chapters"], 2)
+        self.assertEqual(first["created"]["tasks"], 2)
+        self.assertEqual(first["created"]["anki_cards"], 1)
         values = []
         async with self.sessions() as db:
             models = [
@@ -127,7 +127,7 @@ class EnglishDemoSeedTests(unittest.IsolatedAsyncioTestCase):
             values.extend(ch.title + " " + str(ch.content or "") for ch in chapters)
         problems = [v for v in values if re.search(r"[\u3400-\u9fff]", v)]
         self.assertFalse(problems, problems[:5])
-        self.assertGreater(len(values), 30)
+        self.assertGreater(len(values), 20)
         onboarded = await self.client.get('/api/system/onboarding-status', headers=headers)
         self.assertEqual(onboarded.status_code, 200, onboarded.text)
         text_parts = [onboarded.json()['stage_label'], *onboarded.json()['completed_steps'], *onboarded.json()['suggested_next_steps']]

@@ -473,6 +473,115 @@
   transform: scale(0.95);
 }
 
+.codeActionGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.dragGripBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: var(--mx-r-xs);
+  color: var(--mx-text-3);
+  cursor: grab;
+  transition: background-color var(--mx-t-fast) var(--mx-ease), color var(--mx-t-fast) var(--mx-ease);
+}
+.dragGripBtn:hover {
+  background: var(--mx-hover);
+  color: var(--mx-text);
+}
+.dragGripBtn:active {
+  cursor: grabbing;
+}
+
+.blockFloatTools {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.1875rem;
+  margin-left: auto;
+  opacity: 0.55;
+  transition: opacity var(--mx-t-fast) var(--mx-ease);
+}
+.tableWrap {
+  position: relative;
+}
+.tableWrap > .blockFloatTools {
+  position: absolute;
+  top: 0.375rem;
+  right: 0.375rem;
+  z-index: 2;
+  padding: 0.125rem 0.25rem;
+  border: 0.5px solid var(--mx-hairline);
+  border-radius: var(--mx-r-control);
+  background: var(--mx-surface);
+  box-shadow: inset 0 1px 0 var(--mx-sheen), var(--mx-shadow-xs);
+  opacity: 0;
+}
+.tableWrap:hover > .blockFloatTools,
+.tableWrap:focus-within > .blockFloatTools,
+.callout:hover .blockFloatTools,
+.callout:focus-within .blockFloatTools {
+  opacity: 1;
+}
+
+.blockNoteBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  height: 1.5rem;
+  padding: 0 0.4375rem;
+  border: 0;
+  border-radius: var(--mx-r-xs);
+  background: transparent;
+  color: var(--mx-text-2);
+  font-family: var(--mx-font-sans);
+  font-size: 0.71875rem;
+  font-weight: 540;
+  cursor: pointer;
+  transition: background-color var(--mx-t-fast) var(--mx-ease), color var(--mx-t-fast) var(--mx-ease);
+}
+.blockNoteBtn:hover {
+  background: var(--mx-hover);
+  color: var(--mx-text);
+}
+
+.imgHoverBar {
+  position: absolute;
+  top: 0.5rem;
+  right: 0.5rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3125rem;
+  opacity: 0;
+  transition: opacity var(--mx-t-fast) var(--mx-ease);
+}
+.imgFrame:hover .imgHoverBar,
+.imgFrame:focus-within .imgHoverBar {
+  opacity: 1;
+}
+.imgNoteBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  height: 1.625rem;
+  padding: 0 0.5rem;
+  border: 0.5px solid var(--mx-hairline);
+  border-radius: var(--mx-r-full);
+  background: var(--mx-glass-strong);
+  box-shadow: inset 0 1px 0 var(--mx-glass-rim), var(--mx-shadow-xs);
+  color: var(--mx-text);
+  font-size: 0.71875rem;
+  font-weight: 540;
+  cursor: pointer;
+}
+.imgNoteBtn:hover {
+  background: var(--mx-surface);
+}
+
 .codeCopy[data-copied='true'] {
   background: var(--mx-success-soft);
   color: var(--mx-success);

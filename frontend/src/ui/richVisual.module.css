@@ -285,6 +285,29 @@
   background: transparent;
 }
 
+:global(body[data-mx-dragging-block='true']) .iframe {
+  pointer-events: none;
+}
+
+.dragHandle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: var(--mx-r-xs);
+  color: var(--mx-text-3);
+  cursor: grab;
+  transition: background-color var(--mx-t-fast) var(--mx-ease), color var(--mx-t-fast) var(--mx-ease);
+}
+.dragHandle:hover {
+  background: var(--mx-hover);
+  color: var(--mx-text);
+}
+.dragHandle:active {
+  cursor: grabbing;
+}
+
 .loading {
   display: inline-flex;
   align-items: center;

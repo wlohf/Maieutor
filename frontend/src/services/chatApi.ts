@@ -257,6 +257,7 @@ export interface SendMessageStreamCallbacks {
   onExecutionEvent?: (event: AgentExecutionEvent) => void
   onSteerApplied?: (event: { message: string; round?: number }) => void
   onThinkingDelta?: (text: string) => void
+  onTitleUpdated?: (title: string, conversationId?: number) => void
 }
 
 export interface SendMessageStreamParams {
@@ -320,6 +321,7 @@ export async function sendMessageStream({
     onExecutionEvent,
     onSteerApplied,
     onThinkingDelta,
+    onTitleUpdated,
   } = callbacks
   const session = captureApiSession()
   try {
@@ -492,6 +494,10 @@ export async function sendMessageStream({
         }
         if (parsed.type === 'thinking_delta' && typeof parsed.text === 'string') {
           if (parsed.text) onThinkingDelta?.(parsed.text)
+          return null
+        }
+        if (parsed.type === 'conversation_title' && typeof parsed.title === 'string' && parsed.title.trim()) {
+          onTitleUpdated?.(parsed.title.trim(), typeof parsed.conversation_id === 'number' ? parsed.conversation_id : undefined)
           return null
         }
         if (parsed.type === 'steer_applied') {

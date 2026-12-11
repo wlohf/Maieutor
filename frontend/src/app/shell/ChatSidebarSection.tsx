@@ -418,7 +418,10 @@ export function ChatSidebarSection({
     if (!title) return
     setSaving(true)
     try {
-      if (await modify({ id: renaming.id }, { title }, tr('已重命名'))) setRenaming(null)
+      if (await modify({ id: renaming.id }, { title }, tr('已重命名'))) {
+        window.dispatchEvent(new CustomEvent('mx:conversation-renamed', { detail: { id: renaming.id, title } }))
+        setRenaming(null)
+      }
     } finally {
       setSaving(false)
     }

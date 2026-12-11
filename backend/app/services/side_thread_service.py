@@ -381,7 +381,9 @@ async def convert_side_thread_to_anki(
     if not card_front or not card_back:
         raise ValueError("卡片正面和背面内容不能为空")
 
-    raw_tags = (tags or f"概念盲点,{thread.term}").strip()
+    from app.services.review_auto_tag_service import join_tags, normalize_tag_list, schedule_anki_auto_tag
+
+    manual_tags = join_tags(normalize_tag_list(tags, max_tags=4, drop_noise=False), drop_noise=False) if (tags and tags.strip()) else None
     note_parts = [f"来自对话临时追问：{thread.term}"]
     if thread.confusion_point:
         note_parts.append(f"原困惑点：{thread.confusion_point}")
@@ -391,14 +393,13 @@ async def convert_side_thread_to_anki(
         front=card_front[:4000],
         back=card_back[:8000],
         source="ai",
-        tags=raw_tags[:250],
-        tags_source="manual" if (tags and tags.strip()) else "auto",
+        tags=manual_tags,
+        tags_source="manual" if manual_tags else "auto",
         note="\n".join(note_parts)[:1000],
     )
     db.add(card)
     await db.flush()
     if card.tags_source != "manual":
-        from app.services.review_auto_tag_service import schedule_anki_auto_tag
         schedule_anki_auto_tag(int(card.id), int(user_id))
     thread.anki_card_id = card.id
     thread.anki_dismissed = False

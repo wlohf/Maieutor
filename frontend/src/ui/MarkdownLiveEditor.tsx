@@ -2,6 +2,7 @@ import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react'
 import ToastUIEditor from '@toast-ui/editor'
 import { toEditorMarkdown, fromEditorMarkdown, taskMarkerRule, taskMarkerDOM } from '../lib/editorTaskMarkers'
 import { createObsidianLivePlugin, type ObsidianLiveHelpers } from './obsidianLivePlugin'
+import type { ChatDraggableBlock } from '../lib/chatBlockDrag'
 import { toast } from './toast'
 import '@toast-ui/editor/dist/toastui-editor.css'
 import './MarkdownLiveEditor.css'
@@ -58,11 +59,13 @@ export interface MarkdownLiveEditorProps {
   className?: string
   resolveImageSrc?: (src: string) => string
   onUploadImage?: (file: File) => Promise<MarkdownLiveEditorImageResult | null>
+  onBlockDropped?: (block: ChatDraggableBlock) => void
 }
 
 export interface MarkdownLiveEditorHandle {
   focus: () => void
   insertText: (text: string) => void
+  insertMarkdownBlock: (markdown: string, coords?: { left: number; top: number }) => boolean
   setMarkdown: (text: string) => void
   getMarkdown: () => string
   getSelectedText: () => string
@@ -80,6 +83,7 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
       className,
       resolveImageSrc,
       onUploadImage,
+      onBlockDropped,
     },
     ref,
   ) {
@@ -93,6 +97,7 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
     const onChangeRef = useRef(onChange)
     const onUploadImageRef = useRef(onUploadImage)
     const resolveImageSrcRef = useRef(resolveImageSrc)
+    const onBlockDroppedRef = useRef(onBlockDropped)
     const liveHelpersRef = useRef<ObsidianLiveHelpers | null>(null)
 
     useEffect(() => {
@@ -106,6 +111,10 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
     useEffect(() => {
       resolveImageSrcRef.current = resolveImageSrc
     }, [resolveImageSrc])
+
+    useEffect(() => {
+      onBlockDroppedRef.current = onBlockDropped
+    }, [onBlockDropped])
 
     useEffect(() => {
       unmountedRef.current = false
@@ -122,6 +131,9 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
             getResolveImageSrc: () => resolveImageSrcRef.current,
             onRegisterHelpers: helpers => {
               liveHelpersRef.current = helpers
+            },
+            onBlockDropped: block => {
+              onBlockDroppedRef.current?.(block)
             },
           }),
         ],
@@ -292,6 +304,23 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
         },
         insertText: (text: string) => {
           editorRef.current?.insertText(text)
+        },
+        insertMarkdownBlock: (markdown: string, coords?: { left: number; top: number }) => {
+          const clean = (markdown || '').trim()
+          if (!clean) return false
+          if (liveHelpersRef.current?.insertMarkdownBlock(clean, coords)) {
+            return true
+          }
+          const editor = editorRef.current
+          if (!editor) return false
+          const current = fromEditorMarkdown(editor.getMarkdown())
+          const next = current.trim() ? `${current.trimEnd()}\n\n${clean}\n` : `${clean}\n`
+          editor.setMarkdown(toEditorMarkdown(next), false)
+          const normalized = fromEditorMarkdown(editor.getMarkdown())
+          lastPropValueRef.current = normalized
+          lastNormalizedRef.current = normalized
+          onChangeRef.current(normalized)
+          return true
         },
         setMarkdown: (text: string) => {
           editorRef.current?.setMarkdown(toEditorMarkdown(text || ''), false)

@@ -207,12 +207,12 @@ export function CoachInsightsPanel() {
           )}
           <Button
             size="sm"
-            variant="secondary"
+            variant="ghost"
             icon={<Sparkles />}
             loading={refreshing}
             onClick={() => void handleRefresh()}
           >
-            请教练做一次旁观者体检
+            {tr('重新体检')}
           </Button>
         </div>
       </div>
@@ -270,12 +270,12 @@ export function CoachInsightsPanel() {
           actions={
             <Button
               size="sm"
-              variant="secondary"
+              variant="ghost"
               icon={<Sparkles />}
               loading={refreshing}
               onClick={() => void handleRefresh()}
             >
-              请教练做一次旁观者体检
+              {tr('立即体检')}
             </Button>
           }
         />

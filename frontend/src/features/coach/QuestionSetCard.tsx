@@ -1,6 +1,8 @@
 import { useId, useRef, useState } from 'react'
 import { useLocation } from 'react-router-dom'
+import { GripVertical, NotebookPen } from 'lucide-react'
 import { Button, Textarea } from '../../ui'
+import { clearChatBlockDragState, formatQuestionSetAsMarkdown, requestInsertBlockToNotes, writeChatBlockDragData } from '../../lib/chatBlockDrag'
 import { getApiErrorMessage } from '../../services/apiClient'
 import { appendQuestionSet } from '../../services/conversationApi'
 import { tr } from '../../i18n'
@@ -108,9 +110,48 @@ export function QuestionSetCard({ block, userId, conversationId, messageId, onAp
     return `${heading}\n${answer}`
   }).filter(Boolean).join('\n\n')
 
+  const questionMarkdown = formatQuestionSetAsMarkdown({
+    title: block.title,
+    questions: block.questions.map(q => ({ prompt: q.text, options: q.options })),
+  })
+
   return (
     <section className={s.questionSet} aria-labelledby={titleId}>
-      <h3 id={titleId}>{block.title}</h3>
+      <div className={s.questionSetHead}>
+        <h3 id={titleId}>{block.title}</h3>
+        <div className={s.questionSetTools} data-no-recall-hotkeys="">
+          <span
+            className={s.questionDragHandle}
+            draggable
+            title={tr('拖拽到笔记')}
+            aria-label={tr('拖拽题卡到笔记')}
+            onDragStart={e =>
+              writeChatBlockDragData(e.dataTransfer, {
+                kind: 'question-set',
+                markdown: questionMarkdown,
+                title: block.title,
+              })
+            }
+            onDragEnd={clearChatBlockDragState}
+          >
+            <GripVertical size={13} aria-hidden />
+          </span>
+          <button
+            type="button"
+            className={s.questionNoteBtn}
+            onClick={() =>
+              requestInsertBlockToNotes({
+                kind: 'question-set',
+                markdown: questionMarkdown,
+                title: block.title,
+              })
+            }
+          >
+            <NotebookPen size={12} aria-hidden />
+            <span>{tr('移入笔记')}</span>
+          </button>
+        </div>
+      </div>
       {block.questions.map((question, index) => {
         const ref = block.source_refs[index]
         const selected = answers[question.id] ?? ''

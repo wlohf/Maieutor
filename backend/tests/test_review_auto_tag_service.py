@@ -242,7 +242,8 @@ class ReviewAutoTagServiceTests(unittest.IsolatedAsyncioTestCase):
                 bf_data = r_bf.json()
                 self.assertEqual(bf_data["processed"], 1)
                 self.assertGreaterEqual(bf_data["updated"], 1)
-                self.assertIn("KV Cache", bf_data["cards"][0]["tags"] or "")
+                self.assertEqual(bf_data["cards"][0]["category"], "KV Cache")
+                self.assertNotIn("KV Cache", bf_data["cards"][0]["tags"] or "")
                 self.assertIsNotNone(bf_data["cards"][0]["ai_classified_at"])
 
                 # 3. User edits tags -> locks to manual
@@ -291,3 +292,43 @@ class ReviewAutoTagServiceTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(r_wq_upd.json()["knowledge_point"], "推理缓存机制")
         finally:
             app.dependency_overrides.clear()
+
+    async def test_tag_hygiene_strips_hash_rejects_sentences_and_dedups_category(self):
+        from app.services.review_auto_tag_service import (
+            normalize_tag_list,
+            sanitize_anki_tags_for_display,
+        )
+
+        raw = "#上下文工程, 上下文工程, #上下文压缩, 概念盲点, #哪怕刚做完压缩还是会急着收尾。真正根治的招是写一份结构化交接记录"
+        cleaned = normalize_tag_list(raw, exclude_category="上下文工程", drop_noise=True)
+        self.assertEqual(cleaned, ["上下文压缩"])
+
+        displayed = sanitize_anki_tags_for_display(raw, category="上下文工程")
+        self.assertEqual(displayed, "上下文压缩")
+
+    async def test_side_thread_to_anki_does_not_dump_sentence_into_tags(self):
+        from app.models.chat import ChatConversation
+        from app.models.side_thread import ChatSideThread
+        from app.services.side_thread_service import convert_side_thread_to_anki
+
+        async with self.sessions() as db:
+            conv = ChatConversation(user_id=1, title="上下文工程学习")
+            db.add(conv)
+            await db.flush()
+            thread = ChatSideThread(
+                user_id=1,
+                conversation_id=conv.id,
+                term="哪怕刚做完压缩还是会急着收尾。真正根治的招是写一份结构化交接记录",
+                status="needs_review",
+                review_prompt="为什么刚做完压缩还会急着收尾？",
+                review_answer="因为压缩摘要丢失了原始目标与约束，需写入结构化交接记录。",
+            )
+            db.add(thread)
+            await db.flush()
+
+            with patch("app.services.review_auto_tag_service.schedule_anki_auto_tag"):
+                card, created = await convert_side_thread_to_anki(db, 1, thread)
+            self.assertTrue(created)
+            self.assertIsNone(card.tags)
+            self.assertEqual(card.tags_source, "auto")
+

@@ -252,6 +252,16 @@ export function useChatController(conversationId: number | null, options: ChatCo
   const mounted = useRef(true)
   const convRef = useRef<number | null>(conversationId)
   const bgSubCleanupRef = useRef<(() => void) | null>(null)
+
+  useEffect(() => {
+    const onRenamed = (event: Event) => {
+      const detail = (event as CustomEvent<{ id?: number; title?: string }>).detail
+      if (!detail || typeof detail.id !== 'number' || typeof detail.title !== 'string') return
+      if (convRef.current === detail.id) setConversationTitle(detail.title)
+    }
+    window.addEventListener('mx:conversation-renamed', onRenamed)
+    return () => window.removeEventListener('mx:conversation-renamed', onRenamed)
+  }, [])
   const messagesRef = useRef<ChatMessage[]>([])
   const processRef = useRef<ToolProcessEntry[]>([])
   const timelineRef = useRef<TurnTimelineItem[]>([])
@@ -815,6 +825,13 @@ export function useChatController(conversationId: number | null, options: ChatCo
             if (alive()) {
               textSmoother.push(chunk)
             }
+          },
+          onTitleUpdated: (nextTitle, updatedConvId) => {
+            if (!alive()) return
+            if (attached() && (!updatedConvId || convRef.current === updatedConvId)) {
+              setConversationTitle(nextTitle)
+            }
+            void qc.invalidateQueries({ queryKey: ['conversations'] })
           },
           onDone: () => {
             if (alive()) delivered = true
