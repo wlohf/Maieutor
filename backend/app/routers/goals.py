@@ -3,6 +3,7 @@ from app.services.user_today import user_today
 from app.i18n import t, user_locale
 from app.utils.utc import utc_today
 from datetime import date, datetime, timedelta
+import logging
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
@@ -24,6 +25,8 @@ from app.services.task_completion import complete_task
 from app.utils.pydantic_compat import provided_model_fields
 from app.utils.sync import begin_idempotent_operation, complete_idempotent_operation, flush_sync_mutation, require_matching_version
 from app.utils.utc import to_utc_iso, utc_now_db
+
+logger = logging.getLogger(__name__)
 
 
 async def _ensure_user_chapter(db: AsyncSession, chapter_id: int, user_id: int) -> Chapter:
@@ -232,14 +235,15 @@ async def create_goal(
     try:
         from app.services.anchor_case_service import ensure_anchor_case_for_goal
 
-        await ensure_anchor_case_for_goal(
-            db,
-            user_id=int(current_user.id),
-            goal=goal,
-            material_title=material_title,
-        )
-    except Exception:
-        pass
+        async with db.begin_nested():
+            await ensure_anchor_case_for_goal(
+                db,
+                user_id=int(current_user.id),
+                goal=goal,
+                material_title=material_title,
+            )
+    except Exception as exc:
+        logger.warning("创建目标后自动路由主线案例失败，已降级跳过: %s", exc)
     item = _goal_item(goal, material_title=material_title)
     await complete_idempotent_operation(db, operation, item)
     return item

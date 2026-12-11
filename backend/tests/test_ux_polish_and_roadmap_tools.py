@@ -483,3 +483,129 @@ async def test_main_coach_can_read_and_prepare_roadmap_without_slash_skill(tmp_p
                 await custom_dispatcher("prepare_roadmap_changes", {"goal_id": gid, "expected_active_version_id": 0, "operations": []})
     finally:
         await engine.dispose()
+
+
+def test_prune_non_knowledge_mindmap_source_preserves_hierarchy_and_is_idempotent():
+    from app.services.chapter_mindmap_service import prune_non_knowledge_mindmap_source
+
+    raw = (
+        "```mermaid\n"
+        "mindmap\n"
+        "  root((第2章 上下文工程))\n"
+        "    ::icon(fa fa-book)\n"
+        "    id1[核心机制]:::core\n"
+        "      ::icon(fa fa-cogs)\n"
+        "      (前缀缓存)\n"
+        "      {{实验2-1}}\n"
+        "        ::icon(fa fa-flask)\n"
+        "      实验2-4：环境配置\n"
+        "      [研究延伸]\n"
+        "    课后习题\n"
+        "      习题1\n"
+        "      思考题\n"
+        "    研究延伸\n"
+        "      延伸阅读\n"
+        "        参考文献\n"
+        "    拓展阅读\n"
+        "      KV Cache 稀疏淘汰\n"
+        "      Lab 2\n"
+        "    %% link: 核心机制 -> 前缀缓存 | 核心路径\n"
+        "```"
+    )
+
+    pruned = prune_non_knowledge_mindmap_source(raw, fallback_root="第2章 上下文工程")
+    # Root, valid knowledge nodes, shapes, classes, icons, and comments are preserved
+    assert "  root((第2章 上下文工程))" in pruned
+    assert "    ::icon(fa fa-book)" in pruned
+    assert "    id1[核心机制]:::core" in pruned
+    assert "      ::icon(fa fa-cogs)" in pruned
+    assert "      (前缀缓存)" in pruned
+    assert "      KV Cache 稀疏淘汰" in pruned
+    assert "%% link: 核心机制 -> 前缀缓存 | 核心路径" in pruned
+
+    # Fluff leaves, their icons, and emptied fluff subtrees are stripped
+    for forbidden in (
+        "实验2-1",
+        "fa-flask",
+        "实验2-4",
+        "研究延伸",
+        "课后习题",
+        "习题1",
+        "思考题",
+        "延伸阅读",
+        "参考文献",
+        "Lab 2",
+    ):
+        assert forbidden not in pruned
+
+    # Idempotency
+    assert prune_non_knowledge_mindmap_source(pruned, fallback_root="第2章 上下文工程") == pruned
+
+    # Root node is never removed even when root label itself matches a non-knowledge term
+    root_fluff = "mindmap\n  root((研究延伸))\n    实验2-1\n    思考题\n"
+    root_only = prune_non_knowledge_mindmap_source(root_fluff, fallback_root="研究延伸")
+    assert root_only == "mindmap\n  root((研究延伸))"
+
+
+def test_book_outline_and_merge_mindmaps_filter_non_knowledge_chapters_and_leaves():
+    from app.services.chapter_mindmap_service import (
+        build_book_outline_mindmap,
+        merge_material_mindmaps,
+    )
+
+    chapters = [
+        SimpleNamespace(id=1, parent_id=None, order_index=1, title="第1章 Agent 架构", page_start=1, page_end=20, mindmap_source=None),
+        SimpleNamespace(id=11, parent_id=1, order_index=1, title="1.1 工具调用循环", page_start=2, page_end=10, mindmap_source=None),
+        SimpleNamespace(id=12, parent_id=1, order_index=2, title="实验1-1", page_start=11, page_end=15, mindmap_source=None),
+        SimpleNamespace(id=13, parent_id=1, order_index=3, title="研究延伸", page_start=16, page_end=20, mindmap_source=None),
+        SimpleNamespace(
+            id=2,
+            parent_id=None,
+            order_index=2,
+            title="第2章 上下文工程",
+            page_start=21,
+            page_end=45,
+            mindmap_source=(
+                "mindmap\n"
+                "  root((第2章 上下文工程))\n"
+                "    前缀缓存机制\n"
+                "      稳定前缀与动态历史\n"
+                "      实验2-1\n"
+                "    课后习题\n"
+                "      思考题\n"
+                "    研究延伸\n"
+            ),
+        ),
+        SimpleNamespace(id=3, parent_id=None, order_index=3, title="思考题", page_start=46, page_end=48, mindmap_source=None),
+        SimpleNamespace(id=4, parent_id=None, order_index=4, title="研究延伸", page_start=49, page_end=55, mindmap_source=None),
+        SimpleNamespace(id=41, parent_id=4, order_index=1, title="多模态记忆架构", page_start=49, page_end=55, mindmap_source=None),
+    ]
+
+    outline = build_book_outline_mindmap("深入理解Agent", chapters)
+    assert "第1章 Agent 架构 P.1-20" in outline
+    assert "1.1 工具调用循环" in outline
+    assert "第2章 上下文工程 P.21-45" in outline
+    assert "多模态记忆架构" in outline
+    assert "实验1-1" not in outline
+    assert "思考题" not in outline
+
+    merged = merge_material_mindmaps("深入理解Agent", chapters)
+    src = merged["merged_mindmap_source"]
+    assert merged["chapters_with_mindmap"] == 1
+    assert "第1章 Agent 架构" in src
+    assert "1.1 工具调用循环" in src
+    assert "前缀缓存机制" in src
+    assert "稳定前缀与动态历史" in src
+    assert "多模态记忆架构" in src
+    for forbidden in ("实验1-1", "实验2-1", "课后习题", "思考题"):
+        assert forbidden not in src
+
+    # Fallback when every chapter in the material is non-knowledge fluff: never empty/broken
+    only_fluff = [
+        SimpleNamespace(id=101, parent_id=None, order_index=1, title="实验2-1", page_start=1, page_end=5, mindmap_source=None),
+        SimpleNamespace(id=102, parent_id=None, order_index=2, title="思考题", page_start=6, page_end=8, mindmap_source=None),
+    ]
+    fluff_outline = build_book_outline_mindmap("纯练习册", only_fluff)
+    assert fluff_outline == "mindmap\n  root((纯练习册))\n    待拆解章节"
+    fluff_merged = merge_material_mindmaps("纯练习册", only_fluff)
+    assert fluff_merged["merged_mindmap_source"] == "mindmap\n  root((纯练习册))\n    待拆解章节"

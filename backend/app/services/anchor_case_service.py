@@ -24,6 +24,7 @@ from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.anchor_case import AnchorCase, AnchorCaseRevision
+from app.models.chat import ChatConversation
 from app.models.concept import Concept, ConceptAlias
 from app.models.goal import Goal
 from app.models.learner_model import LearnerEvidence, UserConceptState
@@ -1370,9 +1371,29 @@ async def confirm_anchor_case_revision(
         raise HTTPException(409, "该演进草案已失效")
 
     now = utc_now_db()
+    changes = rev.changes_json if isinstance(rev.changes_json, dict) else {}
+    is_reconfigure = bool(changes.get("reconfigured"))
+
     if rev.proposed_blueprint_json:
         case.blueprint_json = normalize_blueprint(rev.proposed_blueprint_json)
-    next_ver = max(int(case.current_version) + 1, int(rev.to_version)) if rev.change_kind in ("evolve", "refactor") else int(case.current_version)
+
+    if is_reconfigure:
+        to_mode = changes.get("to_mode")
+        if isinstance(to_mode, str) and to_mode in VALID_ANCHOR_MODES:
+            case.anchor_mode = to_mode
+        proposed_title = changes.get("proposed_title")
+        if isinstance(proposed_title, str) and proposed_title.strip():
+            case.title = " ".join(proposed_title.split()).strip()[:200]
+        proposed_goal_summary = changes.get("proposed_goal_summary")
+        if isinstance(proposed_goal_summary, str) and proposed_goal_summary.strip():
+            case.goal_summary = " ".join(proposed_goal_summary.split()).strip()[:1000]
+        next_ver = int(case.current_version)
+    else:
+        next_ver = (
+            max(int(case.current_version) + 1, int(rev.to_version))
+            if rev.change_kind in ("evolve", "refactor")
+            else int(case.current_version)
+        )
     case.current_version = next_ver
     case.version_label = _format_version_label(next_ver)
     case.revision = int(case.revision) + 1
@@ -1484,6 +1505,27 @@ async def reconfigure_anchor_case(
 
     now = utc_now_db()
     must_draft = bool(source != "user" and touched_locked)
+    cleaned_title = (
+        " ".join(str(title).split()).strip()[:200]
+        if (title is not None and str(title).strip())
+        else None
+    )
+    cleaned_goal_summary = (
+        " ".join(str(goal_summary).split()).strip()[:1000]
+        if (goal_summary is not None and str(goal_summary).strip())
+        else None
+    )
+
+    changes_payload: dict[str, Any] = {
+        "reconfigured": True,
+        "from_mode": old_mode,
+        "to_mode": new_mode,
+        "touched_locked_modules": touched_locked,
+    }
+    if cleaned_title:
+        changes_payload["proposed_title"] = cleaned_title
+    if cleaned_goal_summary:
+        changes_payload["proposed_goal_summary"] = cleaned_goal_summary
 
     rev = AnchorCaseRevision(
         user_id=int(user_id),
@@ -1496,12 +1538,7 @@ async def reconfigure_anchor_case(
         trigger_problem=(
             trigger_problem or f"教练根据当前学习内容自动路由模式：{MODE_LABELS.get(old_mode, old_mode)} → {MODE_LABELS.get(new_mode, new_mode)}"
         )[:600],
-        changes_json={
-            "reconfigured": True,
-            "from_mode": old_mode,
-            "to_mode": new_mode,
-            "touched_locked_modules": touched_locked,
-        },
+        changes_json=changes_payload,
         proposed_blueprint_json=bp,
         user_summary=(
             user_summary
@@ -1516,10 +1553,10 @@ async def reconfigure_anchor_case(
 
     if not must_draft:
         case.anchor_mode = new_mode
-        if title is not None and title.strip():
-            case.title = " ".join(title.split()).strip()[:200]
-        if goal_summary is not None and goal_summary.strip():
-            case.goal_summary = " ".join(goal_summary.split()).strip()[:1000]
+        if cleaned_title:
+            case.title = cleaned_title
+        if cleaned_goal_summary:
+            case.goal_summary = cleaned_goal_summary
         case.blueprint_json = bp
         case.revision = int(case.revision) + 1
         case.updated_at = now
@@ -1532,41 +1569,36 @@ async def reconfigure_anchor_case(
     }
 
 
-async def resolve_or_ensure_anchor_case_for_context(
+async def _resolve_conversation_scope(
     db: AsyncSession,
     *,
     user_id: int,
-    goal_id: int | None = None,
+    conversation_id: int | None,
+) -> tuple[int | None, int | None]:
+    """Return owner-scoped (material_id, chapter_id) attached to a conversation."""
+    if conversation_id is None:
+        return None, None
+    conv = await db.scalar(
+        select(ChatConversation).where(
+            ChatConversation.id == int(conversation_id),
+            ChatConversation.user_id == int(user_id),
+        )
+    )
+    if conv is None:
+        return None, None
+    material_id = int(conv.material_id) if getattr(conv, "material_id", None) else None
+    chapter_id = int(conv.chapter_id) if getattr(conv, "chapter_id", None) else None
+    return material_id, chapter_id
+
+
+async def _match_active_goal_for_context(
+    db: AsyncSession,
+    *,
+    user_id: int,
     material_id: int | None = None,
     chapter_id: int | None = None,
-    query: str = "",
-    auto_ensure: bool = False,
-) -> tuple[AnchorCase | None, bool]:
-    """Resolve the active AnchorCase matching context, auto-creating one for active goals when enabled."""
-    if goal_id is not None:
-        existing = await db.scalar(
-            select(AnchorCase).where(
-                AnchorCase.user_id == int(user_id),
-                AnchorCase.owner_type == "goal",
-                AnchorCase.owner_id == int(goal_id),
-            )
-        )
-        if existing is not None:
-            return (existing if existing.status == "active" else None), False
-        if not auto_ensure:
-            return None, False
-        goal = await db.scalar(
-            select(Goal).where(
-                Goal.id == int(goal_id),
-                Goal.user_id == int(user_id),
-                Goal.status == "active",
-            )
-        )
-        if goal is None:
-            return None, False
-        created, created_now = await ensure_anchor_case_for_goal(db, user_id=user_id, goal=goal, query=query)
-        return (created if (created and created.status == "active") else None), created_now
-
+) -> tuple[Goal | None, str | None, list[Goal]]:
+    """Match an active Goal from material/chapter context (direct material_id or folder_path)."""
     eff_material_id = material_id
     if eff_material_id is None and chapter_id is not None:
         eff_material_id = await db.scalar(
@@ -1604,6 +1636,51 @@ async def resolve_or_ensure_anchor_case_for_context(
                 if fp and material_matches_folder(mat_title, fp, include_subfolders=True):
                     matched_goal = g
                     break
+
+    return matched_goal, mat_title, goals
+
+
+async def resolve_or_ensure_anchor_case_for_context(
+    db: AsyncSession,
+    *,
+    user_id: int,
+    goal_id: int | None = None,
+    material_id: int | None = None,
+    chapter_id: int | None = None,
+    query: str = "",
+    auto_ensure: bool = False,
+) -> tuple[AnchorCase | None, bool]:
+    """Resolve the active AnchorCase matching context, auto-creating one for active goals when enabled."""
+    if goal_id is not None:
+        existing = await db.scalar(
+            select(AnchorCase).where(
+                AnchorCase.user_id == int(user_id),
+                AnchorCase.owner_type == "goal",
+                AnchorCase.owner_id == int(goal_id),
+            )
+        )
+        if existing is not None:
+            return (existing if existing.status == "active" else None), False
+        if not auto_ensure:
+            return None, False
+        goal = await db.scalar(
+            select(Goal).where(
+                Goal.id == int(goal_id),
+                Goal.user_id == int(user_id),
+                Goal.status == "active",
+            )
+        )
+        if goal is None:
+            return None, False
+        created, created_now = await ensure_anchor_case_for_goal(db, user_id=user_id, goal=goal, query=query)
+        return (created if (created and created.status == "active") else None), created_now
+
+    matched_goal, mat_title, goals = await _match_active_goal_for_context(
+        db,
+        user_id=user_id,
+        material_id=material_id,
+        chapter_id=chapter_id,
+    )
 
     if matched_goal is None and len(goals) == 1:
         matched_goal = goals[0]
@@ -1812,10 +1889,20 @@ async def execute_anchor_case_tool(
         if name == "get_anchor_case":
             goal_id = args.get("goal_id")
             include_history = bool(args.get("include_history", False))
+            conv_material_id: int | None = None
+            conv_chapter_id: int | None = None
+            if not goal_id and conversation_id is not None:
+                conv_material_id, conv_chapter_id = await _resolve_conversation_scope(
+                    db,
+                    user_id=user_id,
+                    conversation_id=conversation_id,
+                )
             case, created_now = await resolve_or_ensure_anchor_case_for_context(
                 db,
                 user_id=user_id,
                 goal_id=int(goal_id) if goal_id else None,
+                material_id=conv_material_id,
+                chapter_id=conv_chapter_id,
                 auto_ensure=True,
             )
             if created_now:
@@ -1849,6 +1936,22 @@ async def execute_anchor_case_tool(
 
             if action == "init":
                 if goal_id is None:
+                    if conversation_id is not None:
+                        conv_material_id, conv_chapter_id = await _resolve_conversation_scope(
+                            db,
+                            user_id=user_id,
+                            conversation_id=conversation_id,
+                        )
+                        if conv_material_id is not None or conv_chapter_id is not None:
+                            matched_goal, _, _ = await _match_active_goal_for_context(
+                                db,
+                                user_id=user_id,
+                                material_id=conv_material_id,
+                                chapter_id=conv_chapter_id,
+                            )
+                            if matched_goal is not None:
+                                goal_id = int(matched_goal.id)
+                if goal_id is None:
                     first_goal = await db.scalar(
                         select(Goal)
                         .where(Goal.user_id == int(user_id), Goal.status == "active")
@@ -1876,10 +1979,20 @@ async def execute_anchor_case_tool(
                     select(AnchorCase).where(AnchorCase.id == int(case_id), AnchorCase.user_id == int(user_id))
                 )
             else:
+                conv_material_id = None
+                conv_chapter_id = None
+                if not goal_id and conversation_id is not None:
+                    conv_material_id, conv_chapter_id = await _resolve_conversation_scope(
+                        db,
+                        user_id=user_id,
+                        conversation_id=conversation_id,
+                    )
                 target_case, _ = await resolve_or_ensure_anchor_case_for_context(
                     db,
                     user_id=user_id,
                     goal_id=int(goal_id) if goal_id else None,
+                    material_id=conv_material_id,
+                    chapter_id=conv_chapter_id,
                     auto_ensure=True,
                 )
             if target_case is None:
@@ -1905,6 +2018,7 @@ async def execute_anchor_case_tool(
                     "status": "reconfigured" if res["applied"] else "draft_created",
                     "applied": res["applied"],
                     "anchor_mode": res["case"]["anchor_mode"],
+                    "revision_record": res["revision_record"],
                     "case": res["case"],
                     "message": (
                         f"已自动路由切换为「{res['case']['anchor_mode_label']}」。"

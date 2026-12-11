@@ -393,19 +393,20 @@ async def settle_conversation_session(
     try:
         from app.services.anchor_case_service import normalize_blueprint, resolve_anchor_case_for_context
 
-        active_case = await resolve_anchor_case_for_context(
-            db,
-            user_id=user_id,
-            material_id=material_id,
-            chapter_id=chapter_id,
-        )
-        if active_case is not None:
-            anchor_case_id = int(active_case.id)
-            bp = normalize_blueprint(active_case.blueprint_json)
-            mod_brief = "、".join(f"{m['key']}({m['name']}:{m['case_status']})" for m in bp["modules"][:8])
-            anchor_case_summary = (
-                f"「{active_case.title}」({active_case.version_label}；模块：{mod_brief})"
+        async with db.begin_nested():
+            active_case = await resolve_anchor_case_for_context(
+                db,
+                user_id=user_id,
+                material_id=material_id,
+                chapter_id=chapter_id,
             )
+            if active_case is not None and active_case.anchor_mode != "framework_only":
+                anchor_case_id = int(active_case.id)
+                bp = normalize_blueprint(active_case.blueprint_json)
+                mod_brief = "、".join(f"{m['key']}({m['name']}:{m['case_status']})" for m in bp["modules"][:8])
+                anchor_case_summary = (
+                    f"「{active_case.title}」({active_case.version_label}；模块：{mod_brief})"
+                )
     except Exception as exc:
         logger.warning("Resolve anchor case during settlement skipped: %s", exc)
 
@@ -901,20 +902,21 @@ async def settle_conversation_session(
             try:
                 from app.services.anchor_case_service import evolve_anchor_case
 
-                res = await evolve_anchor_case(
-                    db,
-                    user_id=user_id,
-                    case_id=anchor_case_id,
-                    change_kind=patch.change_kind,
-                    trigger_problem=patch.trigger_problem,
-                    module_updates=patch.module_updates or None,
-                    open_tensions=patch.open_tensions if patch.open_tensions else None,
-                    user_summary=patch.user_summary or summary_note,
-                    source="settlement",
-                    idempotency_key=f"settlement:{conversation_id}:{latest_msg_id}",
-                    linked_chapter_id=chapter_id,
-                    linked_conversation_id=conversation_id,
-                )
+                async with db.begin_nested():
+                    res = await evolve_anchor_case(
+                        db,
+                        user_id=user_id,
+                        case_id=anchor_case_id,
+                        change_kind=patch.change_kind,
+                        trigger_problem=patch.trigger_problem,
+                        module_updates=patch.module_updates or None,
+                        open_tensions=patch.open_tensions if patch.open_tensions else None,
+                        user_summary=patch.user_summary or summary_note,
+                        source="settlement",
+                        idempotency_key=f"settlement:{conversation_id}:{latest_msg_id}",
+                        linked_chapter_id=chapter_id,
+                        linked_conversation_id=conversation_id,
+                    )
                 anchor_case_settlement_out = {
                     "case_id": anchor_case_id,
                     "change_kind": patch.change_kind,

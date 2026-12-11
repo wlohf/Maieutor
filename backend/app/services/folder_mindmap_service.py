@@ -33,7 +33,9 @@ from app.models.note import Note
 from app.services.chapter_mindmap_service import (
     _extract_mindmap_children,
     _group_chapter_tree,
+    is_non_knowledge_mindmap_label,
     normalize_mindmap_source,
+    prune_non_knowledge_mindmap_source,
     sanitize_mindmap_label,
 )
 from app.services.doc_role_service import extract_leaf_stem, normalize_doc_role
@@ -207,7 +209,6 @@ def extract_markdown_headings(
         text = _clean_markdown_heading_text(m.group(2))
         if not text:
             continue
-        from app.services.chapter_mindmap_service import is_non_knowledge_mindmap_label
         if is_non_knowledge_mindmap_label(text):
             continue
         raw_headings.append((level, text))
@@ -261,28 +262,44 @@ def _collect_material_detail_lines(
     details: list[tuple[int, str]] = []
     if chapters:
         roots, children_map = _group_chapter_tree(chapters)
-        for ch in roots[:24]:
-            ch_label = sanitize_mindmap_label(getattr(ch, "title", ""), max_len=38)
-            details.append((0, ch_label))
+        kept_root_count = 0
+        for ch in roots:
+            ch_title = getattr(ch, "title", "")
             ch_src = (getattr(ch, "mindmap_source", None) or "").strip()
-            if ch_src:
-                sub_lines = _extract_mindmap_children(ch_src, base_indent=0)
-                for line in sub_lines[:16]:
-                    lead = len(line) - len(line.lstrip(" "))
-                    depth_step = min(3, 1 + max(0, round(lead / 2)))
-                    details.append((depth_step, line.strip()))
+            ch_sub_lines = _extract_mindmap_children(ch_src, base_indent=0) if ch_src else []
+
             ch_id = getattr(ch, "id", None)
-            subs = children_map.get(int(ch_id), []) if ch_id is not None else []
-            for sub in subs[:12]:
+            raw_subs = children_map.get(int(ch_id), []) if ch_id is not None else []
+            kept_subs: list[tuple[Any, list[str]]] = []
+            for sub in raw_subs:
+                sub_title = getattr(sub, "title", "")
+                sub_src = (getattr(sub, "mindmap_source", None) or "").strip()
+                nested = _extract_mindmap_children(sub_src, base_indent=0) if sub_src else []
+                if not nested and is_non_knowledge_mindmap_label(sub_title):
+                    continue
+                kept_subs.append((sub, nested))
+                if len(kept_subs) >= 12:
+                    break
+
+            if not ch_sub_lines and not kept_subs and is_non_knowledge_mindmap_label(ch_title):
+                continue
+
+            ch_label = sanitize_mindmap_label(ch_title, max_len=38)
+            details.append((0, ch_label))
+            for line in ch_sub_lines[:16]:
+                lead = len(line) - len(line.lstrip(" "))
+                depth_step = min(3, 1 + max(0, round(lead / 2)))
+                details.append((depth_step, line.strip()))
+            for sub, nested in kept_subs:
                 sub_label = sanitize_mindmap_label(getattr(sub, "title", ""), max_len=34)
                 details.append((1, sub_label))
-                sub_src = (getattr(sub, "mindmap_source", None) or "").strip()
-                if sub_src:
-                    nested = _extract_mindmap_children(sub_src, base_indent=0)
-                    for line in nested[:10]:
-                        lead = len(line) - len(line.lstrip(" "))
-                        depth_step = min(3, 2 + max(0, round(lead / 2)))
-                        details.append((depth_step, line.strip()))
+                for line in nested[:10]:
+                    lead = len(line) - len(line.lstrip(" "))
+                    depth_step = min(3, 2 + max(0, round(lead / 2)))
+                    details.append((depth_step, line.strip()))
+            kept_root_count += 1
+            if kept_root_count >= 24:
+                break
         return details
 
     headings = extract_markdown_headings(
@@ -855,6 +872,9 @@ async def reorganize_folder_mindmap_with_ai(
         if not isinstance(raw_reply, str) or not _is_valid_ai_mindmap_response(raw_reply):
             raise ValueError("AI response did not contain a valid Mermaid mindmap")
         normalized = normalize_mindmap_source(raw_reply, fallback_root=folder_name)
+        normalized = prune_non_knowledge_mindmap_source(normalized, fallback_root=folder_name)
+        if not _is_valid_ai_mindmap_response(normalized):
+            raise ValueError("AI response contained no knowledge nodes after pruning")
     except Exception as exc:
         logger.warning(
             "AI folder mindmap reorganization fallback for %s: %s",
