@@ -54,16 +54,19 @@ function safeParse<T>(json: string | null | undefined, fallback: T): T {
   }
 }
 
+const EMPTY_LOCAL_NOTES: LocalNote[] = []
+
 export function useOfflineNotes(params?: { q?: string; tag?: string }) {
   const db = activeDb
   const allNotes = useLiveQuery(
     () => db.notes.where('_syncStatus').notEqual('pending_delete').toArray().catch(() => [] as LocalNote[]),
     [db],
-    [] as LocalNote[],
+    undefined as LocalNote[] | undefined,
   )
+  const loaded = allNotes !== undefined
 
   const notes: OfflineNoteItem[] = useMemo(() => {
-    let filtered = allNotes
+    let filtered = allNotes ?? EMPTY_LOCAL_NOTES
     if (params?.q) {
       const lower = params.q.toLowerCase()
       filtered = filtered.filter(
@@ -135,5 +138,5 @@ export function useOfflineNotes(params?: { q?: string; tag?: string }) {
     return saved !== undefined
   }
 
-  return { notes, createNote, updateNote, deleteNote }
+  return { notes, loaded, createNote, updateNote, deleteNote }
 }

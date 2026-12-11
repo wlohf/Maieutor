@@ -20,6 +20,7 @@ const {
 const { createDesktopAuthStore } = require('./desktopAuth')
 const { normalizeCoachNotificationPayload } = require('./desktopCoach')
 const { createDesktopPreferenceStore } = require('./desktopPreferences')
+const { resolveSafeUploadPath, showUploadInFolder } = require('./desktopFiles')
 const { createReminderManager } = require('./desktopReminder')
 const { isSafeExternalUrl, isTrustedRendererUrl } = require('./desktopSecurity')
 const {
@@ -493,6 +494,14 @@ function registerDesktopCoachNotifications() {
   })
 }
 
+function registerDesktopFiles() {
+  const options = { userData: app.getPath('userData') }
+  handleTrustedIpc('desktop-files:resolve-path', (filePath) => resolveSafeUploadPath(filePath, options))
+  handleTrustedIpc('desktop-files:show-in-folder', (filePath) =>
+    showUploadInFolder(filePath, { ...options, shellImpl: shell }),
+  )
+}
+
 async function maybeAutoCheckForUpdates() {
   const { autoCheck, intervalMinutes, lastCheckedAt } = readUpdateSettings(updateSettingsPath)
 
@@ -534,6 +543,7 @@ if (singleInstanceLock) {
       await startBackend()
       registerAutoUpdater()
       registerDesktopAuth()
+      registerDesktopFiles()
       registerDesktopReminder()
       registerDesktopCoachNotifications()
       splashState.markBackendReady()

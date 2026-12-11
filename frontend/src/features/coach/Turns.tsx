@@ -9,7 +9,6 @@ import { materialAssetUrl } from '../../services/materialApi'
 import type { ChatMessage } from '../../services/chatApi'
 import type { TurnContext } from './useChatController'
 import s from './coach.module.css'
-import timelineStyles from './executionTimeline.module.css'
 import { ThinkingStep, TurnProcess } from './TurnProcess'
 import { MemoryChips } from './MemoryChips'
 import { QuestionSetCard, readQuestionSets } from './QuestionSetCard'
@@ -455,7 +454,6 @@ export const CoachTurn = memo(function CoachTurn({
           <div className={s.proseWrap}>
             <div data-coach-prose-body={!streaming ? 'true' : undefined} data-turn-index={turnIndex}>
               {timeline.map((item, idx) => {
-                const prev = idx > 0 ? timeline[idx - 1] : null
                 if (item.type === 'thinking') {
                   return (
                     <ThinkingStep
@@ -484,9 +482,6 @@ export const CoachTurn = memo(function CoachTurn({
                 }
                 return (
                   <div key={item.id}>
-                    {prev && (prev.type === 'tools' || prev.type === 'thinking') && (
-                      <div className={timelineStyles.segmentDivider} aria-hidden />
-                    )}
                     <Prose
                       streaming={!!streaming && idx === timeline.length - 1}
                       resolveImageSrc={resolveCoachImageSrc}

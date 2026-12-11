@@ -9,6 +9,16 @@ let host: HTMLDivElement
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  if (typeof Range !== 'undefined' && !Range.prototype.getClientRects) {
+    Range.prototype.getClientRects = (() => ({
+      length: 0,
+      item: () => null,
+      [Symbol.iterator]: function* () {},
+    })) as unknown as typeof Range.prototype.getClientRects
+  }
+  if (typeof Range !== 'undefined' && !Range.prototype.getBoundingClientRect) {
+    Range.prototype.getBoundingClientRect = () => new DOMRect(0, 0, 0, 0)
+  }
   host = document.createElement('div'); document.body.append(host); root = createRoot(host)
 })
 afterEach(() => { act(() => root.unmount()); host.remove(); vi.unstubAllGlobals() })
@@ -101,4 +111,56 @@ it('hides the formatting toolbar by default and renders Mermaid/Mindmap in-place
 
   // Markdown round-trips cleanly without losing the mindmap fence
   expect(ref.current?.getMarkdown()).toContain('root((上下文工程))')
+})
+
+it('allows inserting a paragraph above a leading mindmap block via hotzone click and editor focus()', async () => {
+  const ref = createRef<MarkdownLiveEditorHandle>()
+  const md = ['```mindmap', 'mindmap', '  root((第2章 上下文工程))', '    提示工程', '```'].join('\n')
+
+  await act(async () => {
+    root.render(<MarkdownLiveEditor ref={ref} value={md} onChange={() => {}} />)
+    await new Promise(r => setTimeout(r, 40))
+  })
+
+  const insertBeforeBtn = host.querySelector<HTMLButtonElement>('.mx-live-visual-insert-before')
+  expect(insertBeforeBtn).toBeTruthy()
+  expect(insertBeforeBtn?.style.display).toBe('flex')
+
+  // Clicking the top insertion hotzone creates an editable paragraph before the mindmap
+  await act(async () => {
+    insertBeforeBtn!.click()
+    await new Promise(r => setTimeout(r, 20))
+  })
+
+  const wwContents = host.querySelector('.toastui-editor-ww-container .toastui-editor-contents')
+  expect(wwContents?.firstElementChild?.tagName.toLowerCase()).toBe('p')
+
+  // Typing / inserting text now lands cleanly BEFORE the mindmap fence in Markdown output
+  await act(async () => {
+    ref.current?.insertText('导图前置说明文字')
+    await new Promise(r => setTimeout(r, 20))
+  })
+  const nextMd = ref.current?.getMarkdown() || ''
+  expect(nextMd.indexOf('导图前置说明文字')).toBeGreaterThanOrEqual(0)
+  expect(nextMd.indexOf('导图前置说明文字')).toBeLessThan(nextMd.indexOf('root((第2章 上下文工程))'))
+})
+
+it('inserts a paragraph above a leading mindmap when ArrowUp is pressed from the paragraph below', async () => {
+  const ref = createRef<MarkdownLiveEditorHandle>()
+  const md = ['```mindmap', 'mindmap', '  root((导图根))', '    分支A', '```', '', '下方正文'].join('\n')
+
+  await act(async () => {
+    root.render(<MarkdownLiveEditor ref={ref} value={md} onChange={() => {}} />)
+    await new Promise(r => setTimeout(r, 40))
+  })
+
+  const wwContents = host.querySelector<HTMLElement>('.toastui-editor-ww-container .toastui-editor-contents')!
+  expect(wwContents.firstElementChild?.classList.contains('mx-live-code')).toBe(true)
+
+  // Calling focus() on an editor starting with a rendered visual block ensures an editable paragraph exists at top
+  await act(async () => {
+    ref.current?.focus()
+    await new Promise(r => setTimeout(r, 20))
+  })
+  expect(wwContents.firstElementChild?.tagName.toLowerCase()).toBe('p')
 })

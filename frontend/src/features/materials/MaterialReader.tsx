@@ -6,6 +6,7 @@ import { useRightRailObstruction } from '../../app/shell/shellStore'
 import { getCurrentStudySession } from '../../services/studySessionApi'
 import { createSideThread } from '../../services/sideThreadsApi'
 import { createNote } from '../../services/noteApi'
+import { adoptServerNote } from '../../sync/adoptServerNote'
 import { uploadImage } from '../../services/imageApi'
 import { ChapterQuizDialog } from '../learning/ChapterQuizDialog'
 import { MaterialWorkspacePanel } from './MaterialWorkspacePanel'
@@ -916,14 +917,17 @@ export const MaterialReader = memo(function MaterialReader({
   const handleSelectionAddNote = async (excerpt: string) => {
     const snippetTitle = excerpt.length <= 28 ? excerpt : `${excerpt.slice(0, 28)}…`
     try {
-      await createNote({
+      const created = await createNote({
         title: `${title} · ${snippetTitle}`.slice(0, 120),
         content: `> ${excerpt}\n\n来源：《${title}》`,
         note_type: 'reading',
         material_id: material.id,
       })
+      if (created) {
+        await adoptServerNote(created)
+      }
       toast.success('已摘录到笔记', {
-        actions: [{ label: '查看笔记', onClick: () => navigate('/notes') }],
+        actions: [{ label: '打开笔记', onClick: () => navigate(created ? `/notes?noteId=${created.id}` : '/notes') }],
       })
     } catch (error) {
       toast.error(getApiErrorMessage(error, '保存到笔记失败，请稍后重试'))

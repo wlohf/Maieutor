@@ -1,11 +1,12 @@
 import { Suspense, lazy, useEffect } from 'react'
-import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom'
+import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { Spinner, Toaster, TooltipProvider, toast } from './ui'
 import { queryClient } from './app/queryClient'
 import { useUpdateCheck } from './app/shell/globalBehaviours'
 import { useNewVersionPrompt } from './app/useNewVersionPrompt'
 import { setNotifySink } from './services/notify'
+import { setAppNavigate } from './app/appNavigation'
 import { syncEngine } from './sync/SyncEngine'
 import { notesSyncAdapter } from './sync/adapters/notesSyncAdapter'
 import { goalsSyncAdapter } from './sync/adapters/goalsSyncAdapter'
@@ -109,6 +110,15 @@ function AppBootFallback() {
   )
 }
 
+function RouterNavigationBridge() {
+  const navigate = useNavigate()
+  useEffect(() => {
+    setAppNavigate(to => navigate(to))
+    return () => setAppNavigate(null)
+  }, [navigate])
+  return null
+}
+
 function App() {
   // Subscribe at the root so in-place locale switches re-render every mounted
   // route without remounting or discarding unsaved drafts.
@@ -157,6 +167,7 @@ function App() {
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <BrowserRouter>
+          <RouterNavigationBridge />
           <PomodoroTicker />
           <ScrollReset />
           <FolioIntroHost />

@@ -18,6 +18,9 @@ import {
 import { qk } from '../../app/queryClient'
 import { tr, trf } from '../../i18n'
 import { getApiErrorMessage } from '../../services/apiClient'
+import { getNote } from '../../services/noteApi'
+import { adoptServerNote } from '../../sync/adoptServerNote'
+import { syncEngine } from '../../sync/SyncEngine'
 import {
   exportFolderMindmapToNote,
   getFolderMindmap,
@@ -207,13 +210,20 @@ export function FolderMindmapView({
     setBusy('export')
     try {
       const res = await exportFolderMindmapToNote(folderPath)
+      const fetched = res?.note_id ? await getNote(res.note_id) : null
+      if (fetched) {
+        await adoptServerNote(fetched)
+      } else {
+        void syncEngine.syncAll()
+      }
       void qc.invalidateQueries({ queryKey: ['notes'] })
+      const targetRoute = res?.note_id ? `/notes?noteId=${res.note_id}` : (res.route || '/notes')
       toast.success(tr('已导出到笔记'), {
         description: res.title,
         actions: [
           {
-            label: tr('查看笔记'),
-            onClick: () => navigate(res.route || '/notes'),
+            label: tr('打开笔记'),
+            onClick: () => navigate(targetRoute),
             variant: 'secondary',
           },
         ],

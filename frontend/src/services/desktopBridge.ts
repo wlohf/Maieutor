@@ -25,6 +25,12 @@ export interface CoachNotificationRoutePayload {
   route: string
 }
 
+export interface DesktopFileResult {
+  ok: boolean
+  path?: string
+  error?: string
+}
+
 export interface MnemoxDesktopBridge {
   checkForUpdates?: () => Promise<DesktopUpdateState>
   getUpdateState?: () => Promise<DesktopUpdateState>
@@ -41,6 +47,8 @@ export interface MnemoxDesktopBridge {
   setPomodoroReminder?: (payload: PomodoroReminderPayload) => Promise<void>
   clearPomodoroReminder?: () => Promise<void>
   showCoachNotification?: (payload: CoachNotificationPayload) => Promise<void>
+  resolveDataFilePath?: (filePath: string) => Promise<DesktopFileResult>
+  showDataFileInFolder?: (filePath: string) => Promise<DesktopFileResult>
   onReminderTriggered?: (callback: (payload: PomodoroReminderPayload) => void) => () => void
   onCoachNotificationRoute?: (callback: (payload: CoachNotificationRoutePayload) => void) => () => void
 }

@@ -1,4 +1,5 @@
 import { createRoot, type Root } from 'react-dom/client'
+import { tr } from '../i18n'
 import { classifyVisualBlock, RichVisualBlock } from './RichVisualBlock'
 import { isMindmapSource } from './MindmapCanvas'
 
@@ -40,8 +41,13 @@ interface ToastPluginContext {
   }
 }
 
+export interface ObsidianLiveHelpers {
+  ensureEditableFocus: () => boolean
+}
+
 export interface ObsidianLivePluginOptions {
   getResolveImageSrc?: () => ((src: string) => string) | undefined
+  onRegisterHelpers?: (helpers: ObsidianLiveHelpers | null) => void
 }
 
 const CALLOUT_PREFIX_RE = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:\s|$)/i
@@ -113,6 +119,7 @@ class VisualCodeBlockNodeView {
   private getResolveImageSrc?: () => ((src: string) => string) | undefined
   private registry: Set<VisualCodeBlockNodeView>
 
+  private insertBeforeBar: HTMLButtonElement
   private visualHost: HTMLDivElement
   private sourceWrap: HTMLDivElement
   private headerBar: HTMLDivElement
@@ -143,6 +150,42 @@ class VisualCodeBlockNodeView {
     // Outer container
     this.dom = document.createElement('div')
     this.dom.className = 'mx-live-code toastui-editor-ww-code-block'
+
+    // Quiet top insertion hotzone so users can always place a cursor above rendered visual blocks
+    this.insertBeforeBar = document.createElement('button')
+    this.insertBeforeBar.type = 'button'
+    this.insertBeforeBar.className = 'mx-live-visual-insert-before'
+    this.insertBeforeBar.setAttribute('contenteditable', 'false')
+    this.insertBeforeBar.setAttribute('aria-label', tr('在导图上方插入文字'))
+    this.insertBeforeBar.title = tr('在上方输入文字')
+    const leftLine = document.createElement('span')
+    leftLine.className = 'mx-live-visual-insert-line'
+    leftLine.setAttribute('aria-hidden', 'true')
+    const insertLabel = document.createElement('span')
+    insertLabel.className = 'mx-live-visual-insert-label'
+    insertLabel.textContent = tr('+ 在上方输入文字')
+    const rightLine = document.createElement('span')
+    rightLine.className = 'mx-live-visual-insert-line'
+    rightLine.setAttribute('aria-hidden', 'true')
+    this.insertBeforeBar.appendChild(leftLine)
+    this.insertBeforeBar.appendChild(insertLabel)
+    this.insertBeforeBar.appendChild(rightLine)
+    this.insertBeforeBar.addEventListener('mousedown', e => {
+      e.preventDefault()
+      e.stopPropagation()
+      const pos = this.getPos()
+      if (typeof pos === 'number') {
+        focusOrInsertParagraphBefore(this.view, this.pmState, pos, this.registry)
+      }
+    })
+    this.insertBeforeBar.addEventListener('click', e => {
+      e.preventDefault()
+      e.stopPropagation()
+      const pos = this.getPos()
+      if (typeof pos === 'number') {
+        focusOrInsertParagraphBefore(this.view, this.pmState, pos, this.registry)
+      }
+    })
 
     // Rendered visual widget host (isolated from ProseMirror)
     this.visualHost = document.createElement('div')
@@ -223,6 +266,7 @@ class VisualCodeBlockNodeView {
     this.sourceWrap.appendChild(this.headerBar)
     this.sourceWrap.appendChild(pre)
 
+    this.dom.appendChild(this.insertBeforeBar)
     this.dom.appendChild(this.visualHost)
     this.dom.appendChild(this.sourceWrap)
 
@@ -238,6 +282,10 @@ class VisualCodeBlockNodeView {
 
   getNodePos(): number | undefined {
     return this.getPos()
+  }
+
+  isVisualRendered(): boolean {
+    return Boolean(this.classify() && !this.editingSource && String(this.node.textContent || '').trim().length > 0)
   }
 
   private getLang(): string {
@@ -391,10 +439,12 @@ class VisualCodeBlockNodeView {
     this.renderDoneBtn.style.display = visual && this.editingSource && text.trim().length > 0 ? 'inline-flex' : 'none'
 
     if (showRenderedVisual && visual) {
+      this.insertBeforeBar.style.display = 'flex'
       this.sourceWrap.style.display = 'none'
       this.visualHost.style.display = 'block'
       this.renderVisualWidget(lang, text)
     } else {
+      this.insertBeforeBar.style.display = 'none'
       this.visualHost.style.display = 'none'
       this.sourceWrap.style.display = 'block'
     }
@@ -445,6 +495,7 @@ class VisualCodeBlockNodeView {
   stopEvent(event: Event): boolean {
     const target = event.target as Node | null
     if (!target) return false
+    if (this.insertBeforeBar.contains(target)) return true
     if (this.visualHost.contains(target)) return true
     if (this.headerBar.contains(target)) return true
     return false
@@ -618,6 +669,99 @@ function createMarkdownInputRulesPlugin(context: ToastPluginContext) {
   return inputRules({ rules })
 }
 
+function findRenderedViewAtPos(
+  registry: Set<VisualCodeBlockNodeView>,
+  blockPos: number,
+): VisualCodeBlockNodeView | null {
+  for (const nv of registry) {
+    if (nv.getNodePos() === blockPos && nv.isVisualRendered()) {
+      return nv
+    }
+  }
+  return null
+}
+
+function isRenderedVisualBlock(
+  node: any,
+  blockPos: number,
+  registry: Set<VisualCodeBlockNodeView>,
+): boolean {
+  if (!node || node.type?.name !== 'codeBlock') return false
+  if (findRenderedViewAtPos(registry, blockPos)) return true
+  const lang = String(node.attrs?.language || '').trim().toLowerCase()
+  const text = String(node.textContent || '')
+  const hit = classifyVisualBlock(lang, text)
+  return Boolean(hit && hit.kind === 'mermaid' && text.trim().length > 0)
+}
+
+function focusOrInsertParagraphBefore(
+  view: any,
+  pmState: ToastPluginContext['pmState'],
+  blockPos: number,
+  registry: Set<VisualCodeBlockNodeView>,
+): boolean {
+  const { state } = view
+  const pType = state.schema.nodes.paragraph
+  if (!pType) return false
+  const $pos = state.doc.resolve(blockPos)
+  const prevNode = $pos.nodeBefore
+  const prevPos = prevNode ? blockPos - prevNode.nodeSize : -1
+  if (
+    prevNode
+    && prevNode.type.name !== 'thematicBreak'
+    && !isRenderedVisualBlock(prevNode, prevPos, registry)
+  ) {
+    try {
+      const targetPos = Math.max(0, blockPos - 1)
+      const tr = state.tr.setSelection(pmState.TextSelection.near(state.doc.resolve(targetPos), -1))
+      view.dispatch(tr)
+      view.focus()
+      return true
+    } catch {
+      // Fall through to inserting a fresh paragraph
+    }
+  }
+  const tr = state.tr.insert(blockPos, pType.create())
+  tr.setSelection(pmState.TextSelection.create(tr.doc, blockPos + 1))
+  view.dispatch(tr)
+  view.focus()
+  return true
+}
+
+function focusOrInsertParagraphAfter(
+  view: any,
+  pmState: ToastPluginContext['pmState'],
+  blockPos: number,
+  nodeSize: number,
+  registry: Set<VisualCodeBlockNodeView>,
+): boolean {
+  const { state } = view
+  const pType = state.schema.nodes.paragraph
+  const afterPos = Math.min(blockPos + nodeSize, state.doc.content.size)
+  const $after = state.doc.resolve(afterPos)
+  const nextNode = $after.nodeAfter
+  if (
+    nextNode
+    && nextNode.type.name !== 'thematicBreak'
+    && !isRenderedVisualBlock(nextNode, afterPos, registry)
+  ) {
+    try {
+      const tr = state.tr.setSelection(pmState.TextSelection.near(state.doc.resolve(afterPos), 1))
+      view.dispatch(tr)
+      view.focus()
+      return true
+    } catch {
+      // Fall through to inserting a fresh paragraph
+    }
+  }
+  if (!pType) return false
+  const tr = state.tr.insert(afterPos, pType.create())
+  tr.setSelection(pmState.TextSelection.create(tr.doc, afterPos + 1))
+  view.dispatch(tr)
+  view.focus()
+  return true
+}
+
 export function createObsidianLivePlugin(options: ObsidianLivePluginOptions = {}) {
   return (context: ToastPluginContext) => {
     const activeViews = new Set<VisualCodeBlockNodeView>()
@@ -625,11 +769,28 @@ export function createObsidianLivePlugin(options: ObsidianLivePluginOptions = {}
     const { Decoration, DecorationSet } = context.pmView
 
     const liveBehaviorPlugin = new Plugin({
-      view() {
+      view(editorView: any) {
+        const helpers: ObsidianLiveHelpers = {
+          ensureEditableFocus: () => {
+            const first = editorView.state.doc.firstChild
+            if (first && isRenderedVisualBlock(first, 0, activeViews)) {
+              const { from, to } = editorView.state.selection
+              const insideFirst = from >= 0 && to <= first.nodeSize
+              if (insideFirst || !editorView.hasFocus?.()) {
+                return focusOrInsertParagraphBefore(editorView, context.pmState, 0, activeViews)
+              }
+            }
+            return false
+          },
+        }
+        options.onRegisterHelpers?.(helpers)
         return {
           update(view: any) {
             const { from, to } = view.state.selection
             activeViews.forEach(nv => nv.syncSelectionOutside(from, to))
+          },
+          destroy() {
+            options.onRegisterHelpers?.(null)
           },
         }
       },
@@ -653,12 +814,15 @@ export function createObsidianLivePlugin(options: ObsidianLivePluginOptions = {}
           return decos.length ? DecorationSet.create(state.doc, decos) : null
         },
 
-        // Enter key triggers for ```mermaid / ```mindmap / --- and Mod+Enter to render diagram
+        // Enter key triggers for ```mermaid / ```mindmap / ---, Mod+Enter to render diagram,
+        // and ArrowUp/ArrowLeft/ArrowDown/ArrowRight traversal around rendered visual blocks
         handleKeyDown(view: any, event: KeyboardEvent) {
           if (event.isComposing) return false
 
+          const { state } = view
+          const { $from, empty } = state.selection
+
           if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
-            const { $from } = view.state.selection
             if ($from.parent.type.name === 'codeBlock') {
               const blockPos = $from.before()
               for (const nv of activeViews) {
@@ -672,12 +836,75 @@ export function createObsidianLivePlugin(options: ObsidianLivePluginOptions = {}
             return false
           }
 
+          // Guard against cursor trapped inside hidden contentDOM of a rendered visual block
+          if ($from.parent.type.name === 'codeBlock' && $from.depth >= 1) {
+            const blockPos = $from.before(1)
+            const rendered = findRenderedViewAtPos(activeViews, blockPos)
+            if (rendered) {
+              if (event.key === 'ArrowUp' || event.key === 'ArrowLeft' || (event.key === 'Enter' && !event.shiftKey)) {
+                event.preventDefault()
+                return focusOrInsertParagraphBefore(view, context.pmState, blockPos, activeViews)
+              }
+              if (event.key === 'ArrowDown' || event.key === 'ArrowRight') {
+                event.preventDefault()
+                return focusOrInsertParagraphAfter(view, context.pmState, blockPos, $from.parent.nodeSize, activeViews)
+              }
+            }
+          }
+
+          // Navigate upward / left across a preceding rendered visual block (auto-inserts paragraph if at doc start)
+          if (
+            empty
+            && !event.shiftKey
+            && !event.metaKey
+            && !event.ctrlKey
+            && !event.altKey
+            && (event.key === 'ArrowUp' || event.key === 'ArrowLeft')
+            && $from.depth >= 1
+          ) {
+            const atStartOfBlock =
+              $from.parentOffset === 0
+              || (event.key === 'ArrowUp' && typeof view.endOfTextblock === 'function' && view.endOfTextblock('up'))
+            if (atStartOfBlock) {
+              const topBlockStart = $from.before(1)
+              const prevSibling = topBlockStart > 0 ? state.doc.resolve(topBlockStart).nodeBefore : null
+              if (prevSibling) {
+                const prevPos = topBlockStart - prevSibling.nodeSize
+                if (findRenderedViewAtPos(activeViews, prevPos)) {
+                  event.preventDefault()
+                  return focusOrInsertParagraphBefore(view, context.pmState, prevPos, activeViews)
+                }
+              }
+            }
+          }
+
+          // Navigate downward / right across a following rendered visual block
+          if (
+            empty
+            && !event.shiftKey
+            && !event.metaKey
+            && !event.ctrlKey
+            && !event.altKey
+            && (event.key === 'ArrowDown' || event.key === 'ArrowRight')
+            && $from.depth >= 1
+          ) {
+            const atEndOfBlock =
+              $from.parentOffset === $from.parent.content.size
+              || (event.key === 'ArrowDown' && typeof view.endOfTextblock === 'function' && view.endOfTextblock('down'))
+            if (atEndOfBlock) {
+              const topBlockEnd = $from.after(1)
+              const nextSibling = topBlockEnd < state.doc.content.size ? state.doc.resolve(topBlockEnd).nodeAfter : null
+              if (nextSibling && findRenderedViewAtPos(activeViews, topBlockEnd)) {
+                event.preventDefault()
+                return focusOrInsertParagraphAfter(view, context.pmState, topBlockEnd, nextSibling.nodeSize, activeViews)
+              }
+            }
+          }
+
           if (event.key !== 'Enter' || event.shiftKey || event.metaKey || event.ctrlKey || event.altKey) {
             return false
           }
 
-          const { state } = view
-          const { $from, empty } = state.selection
           if (!empty || $from.parent.type.name !== 'paragraph') return false
 
           const lineText = $from.parent.textContent
@@ -710,6 +937,19 @@ export function createObsidianLivePlugin(options: ObsidianLivePluginOptions = {}
         },
 
         handleDOMEvents: {
+          mousedown(view: any, event: MouseEvent) {
+            if (event.target !== view.dom) return false
+            const first = view.state.doc.firstChild
+            if (!first || !findRenderedViewAtPos(activeViews, 0)) return false
+            const firstDom = view.dom.firstElementChild as HTMLElement | null
+            if (!firstDom) return false
+            const rect = firstDom.getBoundingClientRect()
+            if (event.clientY <= rect.top + 8) {
+              event.preventDefault()
+              return focusOrInsertParagraphBefore(view, context.pmState, 0, activeViews)
+            }
+            return false
+          },
           blur() {
             window.setTimeout(() => {
               activeViews.forEach(nv => nv.collapseOnBlurIfOutside())

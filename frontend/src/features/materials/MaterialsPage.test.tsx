@@ -199,4 +199,84 @@ describe('MaterialsPage Obsidian-style tree and markdown workflow', () => {
     )
     expect(host.querySelector('[data-testid="md-editor"]')).not.toBeNull()
   })
+
+  it('omits 新建文档 from document menus and shows desktop explorer/copy-path actions only on Electron', async () => {
+    const pdfDoc: MaterialItem = {
+      ...makeMaterial(10, 'Projects / 论文.pdf', 'pdf', ''),
+      file_path: 'data/uploads/paper.pdf',
+    }
+    const mdDoc = makeMaterial(11, 'Projects / 纯文本草稿', 'md', '# 草稿')
+
+    // 1. Pure web mode: document menu has no 新建文档 and no 在系统资源管理器打开
+    delete window.mnemoxDesktop
+    await renderPage([pdfDoc, mdDoc])
+    const expandAllBtn = host.querySelector('button[aria-label="全部展开"]') as HTMLButtonElement | null
+    await act(async () => {
+      expandAllBtn?.click()
+    })
+
+    const pdfMore = host.querySelector('button[aria-label="管理资料：论文"]') as HTMLButtonElement | null
+    expect(pdfMore).toBeTruthy()
+    await act(async () => {
+      pdfMore!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
+      pdfMore!.click()
+      await new Promise(r => setTimeout(r, 30))
+    })
+    expect(document.body.textContent).not.toContain('在系统资源管理器打开')
+    expect(document.body.textContent).toContain('重命名')
+    expect(document.body.textContent).toContain('删除资料')
+    const menuItemsWeb = [...document.querySelectorAll('[role="menuitem"]')].map(el => el.textContent?.trim())
+    expect(menuItemsWeb).not.toContain('新建文档')
+
+    // Close menu and remount under Electron desktop bridge
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      root.unmount()
+    })
+    root = createRoot(host)
+
+    const showInFolder = vi.fn().mockResolvedValue({ ok: true, path: 'C:\\Users\\demo\\data\\uploads\\paper.pdf' })
+    const resolvePath = vi.fn().mockResolvedValue({ ok: true, path: 'C:\\Users\\demo\\data\\uploads\\paper.pdf' })
+    window.mnemoxDesktop = {
+      showDataFileInFolder: showInFolder,
+      resolveDataFilePath: resolvePath,
+    }
+    try {
+      await renderPage([pdfDoc, mdDoc])
+      const expandAllDesktop = host.querySelector('button[aria-label="全部展开"]') as HTMLButtonElement | null
+      await act(async () => {
+        expandAllDesktop?.click()
+      })
+
+      // File-backed PDF shows 在系统资源管理器打开 and 复制路径
+      const pdfMoreDesktop = host.querySelector('button[aria-label="管理资料：论文"]') as HTMLButtonElement | null
+      await act(async () => {
+        pdfMoreDesktop!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
+        pdfMoreDesktop!.click()
+        await new Promise(r => setTimeout(r, 30))
+      })
+      const pdfMenuItems = [...document.querySelectorAll('[role="menuitem"]')].map(el => el.textContent?.trim())
+      expect(pdfMenuItems).not.toContain('新建文档')
+      expect(pdfMenuItems).toContain('在系统资源管理器打开')
+      expect(pdfMenuItems).toContain('复制路径')
+
+      // In-app MD without file_path hides 在系统资源管理器打开 but keeps 复制路径
+      await act(async () => {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+        await new Promise(r => setTimeout(r, 20))
+      })
+      const mdMoreDesktop = host.querySelector('button[aria-label="管理资料：纯文本草稿"]') as HTMLButtonElement | null
+      await act(async () => {
+        mdMoreDesktop!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
+        mdMoreDesktop!.click()
+        await new Promise(r => setTimeout(r, 30))
+      })
+      const mdMenuItems = [...document.querySelectorAll('[role="menuitem"]')].map(el => el.textContent?.trim())
+      expect(mdMenuItems).not.toContain('新建文档')
+      expect(mdMenuItems).not.toContain('在系统资源管理器打开')
+      expect(mdMenuItems).toContain('复制路径')
+    } finally {
+      delete window.mnemoxDesktop
+    }
+  })
 })

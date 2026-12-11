@@ -3,7 +3,9 @@ import { BookmarkPlus, Check, Code2, Copy, Download, Eye, Loader2, Maximize2, Mi
 import DOMPurify from 'dompurify'
 import { tr } from '../i18n'
 import { appendToQuickNote } from '../app/shell/RightUtilityRail'
+import { navigateApp } from '../app/appNavigation'
 import { createNote } from '../services/noteApi'
+import { adoptServerNote } from '../sync/adoptServerNote'
 import { toast } from './toast'
 import {
   MindmapCanvas,
@@ -462,8 +464,18 @@ export function RichVisualBlock({
         tags: ['思维导图'],
       })
       if (created) {
+        await adoptServerNote(created)
         setSavedNote(true)
-        toast.success('已保存到笔记', { description: created.title })
+        toast.success(tr('已保存到笔记'), {
+          description: created.title,
+          actions: [
+            {
+              label: tr('打开笔记'),
+              onClick: () => navigateApp(`/notes?noteId=${created.id}`),
+              variant: 'secondary',
+            },
+          ],
+        })
       } else {
         toast.error('保存到笔记失败，请稍后重试')
       }
@@ -631,6 +643,7 @@ export function RichVisualBlock({
                   </button>
                 </>
               )}
+              <span className={s.actionSep} aria-hidden />
               <button type="button" className={s.iconBtn} title={tr('导出 SVG')} aria-label={tr('导出 SVG')}
                 onClick={downloadSvg}>
                 <Download size={13} aria-hidden />

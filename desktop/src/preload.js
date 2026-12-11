@@ -15,6 +15,8 @@ contextBridge.exposeInMainWorld('mnemoxDesktop', {
   setPomodoroReminder: (payload) => ipcRenderer.invoke('desktop-reminder:set', payload),
   clearPomodoroReminder: () => ipcRenderer.invoke('desktop-reminder:clear'),
   showCoachNotification: (payload) => ipcRenderer.invoke('desktop-coach:notify', payload),
+  resolveDataFilePath: (filePath) => ipcRenderer.invoke('desktop-files:resolve-path', filePath),
+  showDataFileInFolder: (filePath) => ipcRenderer.invoke('desktop-files:show-in-folder', filePath),
   onUpdateState: (callback) => {
     const handler = (_event, payload) => callback(payload)
     ipcRenderer.on('desktop-updater:state', handler)

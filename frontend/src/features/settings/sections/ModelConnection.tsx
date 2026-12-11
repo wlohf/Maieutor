@@ -110,7 +110,7 @@ export function ModelConnection({
   const [baseUrl, setBaseUrl] = useState(initialUrl)
   const [urlTouched, setUrlTouched] = useState(false)
   const [key, setKey] = useState('')
-  const [name, setName] = useState('')
+  const [name, setName] = useState(provider?.display_name ?? '')
   const [identifier, setIdentifier] = useState('')
   const [selected, setSelected] = useState(() => provider ? getProviderModels(provider) : [])
   const [preferred, setPreferred] = useState(provider?.model || selected[0] || '')
@@ -173,6 +173,10 @@ export function ModelConnection({
   }, [provider?.provider_name, provider?.model_limits])
 
   useEffect(() => {
+    setName(provider?.display_name ?? '')
+  }, [provider?.provider_name, provider?.display_name])
+
+  useEffect(() => {
     setReplaceProvider(scenarioRoute?.provider_name ?? '__active__')
     setReplaceModel(scenarioRoute?.model ?? '__provider_default__')
     setInspectRecovered(false)
@@ -184,7 +188,8 @@ export function ModelConnection({
   const canConnect = Boolean(url && (key.trim() || (savedKey && !originChanged)))
   const enabled = provider?.enabled !== false
   const useAsPrimary = enabled && (provider?.is_active || !primary || promote)
-  const ready = canConnect && Boolean(preferred)
+  const nameValid = !provider || Boolean(name.trim()) || !provider.display_name.trim()
+  const ready = canConnect && Boolean(preferred) && nameValid
 
   function clearDiscovery() {
     setCatalog(null)
@@ -297,8 +302,15 @@ export function ModelConnection({
           return
         }
       }
+      const trimmedName = name.trim()
+      if (provider && !trimmedName && provider.display_name.trim()) {
+        setFeedback({ success: false, message: tr('显示名称不能为空') })
+        return
+      }
       const data = {
-        ...connection(), model: preferred, available_models: selected,
+        ...connection(),
+        ...(provider && trimmedName && trimmedName !== provider.display_name ? { display_name: trimmedName } : {}),
+        model: preferred, available_models: selected,
         ...(useAsPrimary && !provider?.is_active ? { make_active: true } : {}),
       }
       // Persisting configuration is not a cancellable probe.
@@ -468,6 +480,27 @@ export function ModelConnection({
         </a>
       </div>
       <div className={s.credentials}>
+        {provider && (
+          <div className={s.address}>
+            <Field
+              label="显示名称"
+              htmlFor="ai-name"
+              error={provider.display_name.trim() && !name.trim() ? tr('显示名称不能为空') : undefined}
+            >
+              <Input
+                id="ai-name"
+                value={name}
+                maxLength={100}
+                disabled={busy}
+                placeholder={provider.display_name || url?.host || tr('默认使用服务地址')}
+                onChange={event => { setName(event.target.value); setFeedback(null) }}
+              />
+            </Field>
+            <Field label="标识" htmlFor="ai-identifier">
+              <Input id="ai-identifier" value={provider.provider_name} disabled readOnly />
+            </Field>
+          </div>
+        )}
         {!provider && (
           <div className={s.presetRow} aria-label={tr('常用服务商预设')}>
             <span className={s.presetLabel}>{tr('快捷预设')}</span>

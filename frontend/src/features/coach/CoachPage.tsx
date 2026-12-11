@@ -12,6 +12,7 @@ import { listConversations, listProjects, type ChatProject } from '../../service
 import { saveChapterMindmap } from '../../services/materialApi'
 import { getLearningFocus, type LearningFocusHook } from '../../services/coachApi'
 import { createNote, dismissNoteDiagnosisProbe, resolveNoteDiagnosisProbe, suggestNoteMetadata } from '../../services/noteApi'
+import { adoptServerNote } from '../../sync/adoptServerNote'
 import { mergeQuoteMetadata, type QuoteDraft } from './quoteMetadata'
 import { formatMonthDay, localDay } from '../../lib/dates'
 import { tr, trf } from '../../i18n'
@@ -732,7 +733,8 @@ export function CoachPage() {
       tags: quote.tags.map(t => t.trim()).filter(Boolean).slice(0, 8),
     })
     if (created) {
-      toast.success('已摘录到笔记', { actions: [{ label: '打开笔记', onClick: () => navigate('/notes') }] })
+      await adoptServerNote(created)
+      toast.success('已摘录到笔记', { actions: [{ label: '打开笔记', onClick: () => navigate(`/notes?noteId=${created.id}`) }] })
       setQuote(null)
     } else {
       toast.error('创建笔记失败，请稍后重试')

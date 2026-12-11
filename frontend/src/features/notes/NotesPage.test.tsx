@@ -29,11 +29,11 @@ vi.mock('../../ui/MarkdownLiveEditor', () => ({
 let root: Root
 let host: HTMLDivElement
 
-async function renderNotesPage() {
+async function renderNotesPage(initialPath = '/notes') {
   await act(async () => {
     root.render(
       <TooltipProvider>
-        <MemoryRouter initialEntries={['/notes']}>
+        <MemoryRouter initialEntries={[initialPath]}>
           <NotesPage />
         </MemoryRouter>
       </TooltipProvider>,
@@ -171,5 +171,21 @@ describe('NotesPage always-tree sidebar and chrome-free silent autosave', () => 
     const saved = await db.notes.get('n-save')
     expect(saved?.content).toBe('通过后台自动保存的新内容')
     expect(host.querySelector('button[aria-label="放弃未保存的修改"]')).toBeNull()
+  })
+
+  it('opens the exact target note immediately when navigated with ?noteId=<serverId>', async () => {
+    const olderTs = '2026-12-10T09:00:00Z'
+    const newerTs = '2026-12-10T11:00:00Z'
+    await db.notes.bulkPut([
+      { _localId: 'n-newer', _serverId: 91, _syncStatus: 'synced', _updatedAt: newerTs, _lastSyncedAt: newerTs, _conflictAt: null, _conflictServerData: null, title: '最新普通笔记', content: '最新正文', note_type: 'general', folder_path: null, material_id: null, chapter_id: null, tags: '[]', links: '[]', created_at: newerTs },
+      { _localId: 'n-target', _serverId: 88, _syncStatus: 'synced', _updatedAt: olderTs, _lastSyncedAt: olderTs, _conflictAt: null, _conflictServerData: null, title: '思维导图：第2章', content: '```mindmap\nmindmap\n  root((第2章))\n```', note_type: 'summary', folder_path: '导图', material_id: null, chapter_id: null, tags: '["思维导图"]', links: '[]', created_at: olderTs },
+    ])
+
+    await renderNotesPage('/notes?noteId=88')
+
+    const titleInput = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="笔记标题"]')
+    const editor = host.querySelector<HTMLTextAreaElement>('[data-testid="notes-md-editor"]')
+    expect(titleInput?.value).toBe('思维导图：第2章')
+    expect(editor?.value).toContain('root((第2章))')
   })
 })

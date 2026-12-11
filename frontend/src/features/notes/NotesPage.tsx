@@ -7,7 +7,9 @@ import { FOLDER_SEP, buildNoteTree, normalizeFolderPath, type MaterialTreeNode }
 import { NoteTreeSection } from '../materials/NoteTreeSection'
 import { NoteTreeDialogs } from '../materials/NoteTreeDialogs'
 import type { OfflineNoteItem } from '../../hooks/useOfflineNotes'
-import { renameNoteFolder } from '../../services/noteApi'
+import { getNote, renameNoteFolder } from '../../services/noteApi'
+import { adoptServerNote } from '../../sync/adoptServerNote'
+import { syncEngine } from '../../sync/SyncEngine'
 import { useReadingPrefs } from '../../ui/useReadingPrefs'
 import { ReadingPrefsPopover } from '../../ui/ReadingPrefsPopover'
 import { CompactOutlinePopover, DocumentOutlineRail, useOutlineScrollSpy } from '../../ui/DocumentOutline'
@@ -112,7 +114,7 @@ export function NotesPage() {
     })
   }
 
-  const expandFolderAncestors = (path: string) => {
+  const expandFolderAncestors = useCallback((path: string) => {
     const segs = normalizeFolderPath(path).split(FOLDER_SEP).filter(Boolean)
     if (segs.length === 0) return
     setExpandedFolders(prev => {
@@ -120,7 +122,7 @@ export function NotesPage() {
       for (let i = 1; i <= segs.length; i++) next.add(segs.slice(0, i).join(FOLDER_SEP))
       return next
     })
-  }
+  }, [])
 
   const createFolder = () => {
     const cleanInput = normalizeFolderPath(newFolderName)
@@ -334,6 +336,11 @@ export function NotesPage() {
     }
   }, [ed.saveError])
 
+  // Trigger a background refresh on mount so externally created/synced notes stay up to date.
+  useEffect(() => {
+    void syncEngine.syncAll()
+  }, [])
+
   // /notes?new=1 from the command palette
   useEffect(() => {
     if (params.get('new') !== '1') return
@@ -342,6 +349,49 @@ export function NotesPage() {
     setParams(next, { replace: true })
     void ed.create()
   }, [])
+
+  // /notes?noteId=<serverId|localId> from toast actions or deep links
+  const requestedNoteId = params.get('noteId')?.trim() || ''
+  const fetchedNoteIdRef = useRef<string | null>(null)
+  const { openCreated: openCreatedNote } = ed
+  useEffect(() => {
+    if (!requestedNoteId) {
+      fetchedNoteIdRef.current = null
+      return
+    }
+    const target = ed.notes.find(
+      n => n._localId === requestedNoteId || (n._serverId != null && String(n._serverId) === requestedNoteId),
+    )
+    if (target) {
+      fetchedNoteIdRef.current = null
+      openCreatedNote(target)
+      if (target.folder_path) expandFolderAncestors(target.folder_path)
+      setListOpen(false)
+      const next = new URLSearchParams(params)
+      next.delete('noteId')
+      setParams(next, { replace: true })
+      return
+    }
+    if (!ed.loaded || fetchedNoteIdRef.current === requestedNoteId) return
+    fetchedNoteIdRef.current = requestedNoteId
+    const numericId = Number(requestedNoteId)
+    let cancelled = false
+    void (async () => {
+      if (Number.isSafeInteger(numericId) && numericId > 0) {
+        const fetched = await getNote(numericId)
+        if (cancelled) return
+        if (fetched) {
+          const adopted = await adoptServerNote(fetched)
+          if (cancelled) return
+          if (adopted) return
+        }
+      }
+      await syncEngine.syncAll()
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [requestedNoteId, ed.notes, ed.loaded, openCreatedNote, expandFolderAncestors, params, setParams])
 
   const { active: activeNote, save: saveActiveNote, setContent: setActiveContent } = ed
   const flushSaveNow = useCallback(async (): Promise<boolean> => {

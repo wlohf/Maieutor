@@ -72,7 +72,7 @@
   stroke-width: 1.8;
 }
 
-.relToggle {
+.viewport .relToggle {
   position: absolute;
   left: 10px;
   bottom: 8px;
@@ -80,19 +80,22 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 3px 9px;
+  height: 1.5rem;
+  padding: 0 9px;
   border-radius: 999px;
   border: 1px solid var(--mx-hairline);
   background: var(--mx-glass-strong, var(--mx-surface));
   backdrop-filter: var(--mx-glass-blur, blur(14px));
   -webkit-backdrop-filter: var(--mx-glass-blur, blur(14px));
   color: var(--mx-text-3);
+  font-family: var(--mx-font-sans);
   font-size: 11px;
+  line-height: 1;
   cursor: pointer;
   transition: border-color 140ms ease, color 140ms ease, background 140ms ease;
 }
 
-.relToggle[data-active='true'] {
+.viewport .relToggle[data-active='true'] {
   border-color: var(--mx-evidence, #b4691e);
   color: var(--mx-evidence, #b4691e);
 }
@@ -135,7 +138,7 @@
   color: var(--mx-text);
 }
 
-.inspectorClose {
+.viewport .inspectorClose {
   flex: none;
   display: inline-flex;
   align-items: center;
@@ -149,7 +152,7 @@
   cursor: pointer;
 }
 
-.inspectorClose:hover {
+.viewport .inspectorClose:hover {
   background: var(--mx-sunken);
   color: var(--mx-text);
 }
@@ -170,7 +173,7 @@
   cursor: zoom-in;
 }
 
-.inspectorZoomBtn {
+.viewport .inspectorZoomBtn {
   position: absolute;
   right: 6px;
   bottom: 6px;
@@ -200,12 +203,13 @@
   white-space: pre-wrap;
 }
 
-.inspectorLink {
+.viewport .inspectorLink {
   align-self: flex-start;
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 4px 8px;
+  height: 1.625rem;
+  padding: 0 8px;
   border-radius: 6px;
   border: 1px solid var(--mx-hairline);
   background: var(--mx-sunken);
@@ -214,7 +218,7 @@
   cursor: pointer;
 }
 
-.inspectorLink:hover {
+.viewport .inspectorLink:hover {
   color: var(--mx-text);
   border-color: var(--mx-border);
 }
@@ -306,9 +310,11 @@
     0 10px 26px -6px rgba(0, 0, 0, 0.52);
 }
 
-.microBtn {
+.viewport .microBtn,
+.historyPill .microBtn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 3px;
   height: 22px;
   padding: 0 7px;
@@ -316,42 +322,55 @@
   border: none;
   background: transparent;
   color: var(--mx-text);
+  font-family: var(--mx-font-sans);
   font-size: 11px;
   font-weight: 500;
+  line-height: 1;
   cursor: pointer;
   transition: background 120ms ease, color 120ms ease, transform 90ms ease;
 }
 
-.microBtn:hover:not(:disabled) {
+.viewport .microBtn:hover:not(:disabled),
+.historyPill .microBtn:hover:not(:disabled) {
   background: rgba(0, 0, 0, 0.065);
 }
 
-:global([data-mx-theme='dark']) .microBtn:hover:not(:disabled),
-:global([data-theme='dark']) .microBtn:hover:not(:disabled),
-:global(.dark) .microBtn:hover:not(:disabled) {
+:global([data-mx-theme='dark']) .viewport .microBtn:hover:not(:disabled),
+:global([data-theme='dark']) .viewport .microBtn:hover:not(:disabled),
+:global(.dark) .viewport .microBtn:hover:not(:disabled),
+:global([data-mx-theme='dark']) .historyPill .microBtn:hover:not(:disabled),
+:global([data-theme='dark']) .historyPill .microBtn:hover:not(:disabled),
+:global(.dark) .historyPill .microBtn:hover:not(:disabled) {
   background: rgba(255, 255, 255, 0.11);
 }
 
-.microBtn:active:not(:disabled) {
+.viewport .microBtn:active:not(:disabled),
+.historyPill .microBtn:active:not(:disabled) {
   transform: scale(0.95);
 }
 
-.microBtn:disabled {
+.viewport .microBtn:disabled,
+.historyPill .microBtn:disabled {
   opacity: 0.35;
   cursor: not-allowed;
 }
 
-.microBtnDanger {
+.viewport .microBtnDanger,
+.historyPill .microBtnDanger {
   color: #c9342c;
 }
 
-.microBtnDanger:hover:not(:disabled) {
+.viewport .microBtnDanger:hover:not(:disabled),
+.historyPill .microBtnDanger:hover:not(:disabled) {
   background: rgba(220, 53, 45, 0.1);
 }
 
-:global([data-mx-theme='dark']) .microBtnDanger,
-:global([data-theme='dark']) .microBtnDanger,
-:global(.dark) .microBtnDanger {
+:global([data-mx-theme='dark']) .viewport .microBtnDanger,
+:global([data-theme='dark']) .viewport .microBtnDanger,
+:global(.dark) .viewport .microBtnDanger,
+:global([data-mx-theme='dark']) .historyPill .microBtnDanger,
+:global([data-theme='dark']) .historyPill .microBtnDanger,
+:global(.dark) .historyPill .microBtnDanger {
   color: #ff6961;
 }
 
@@ -427,12 +446,12 @@
   gap: 5px;
 }
 
-.microBtnPrimary {
+.viewport .microBtnPrimary {
   background: linear-gradient(180deg, #0a84ff 0%, #006ee6 100%);
   color: #ffffff;
 }
 
-.microBtnPrimary:hover:not(:disabled) {
+.viewport .microBtnPrimary:hover:not(:disabled) {
   background: linear-gradient(180deg, #1b8eff 0%, #0074f0 100%);
   color: #ffffff;
 }

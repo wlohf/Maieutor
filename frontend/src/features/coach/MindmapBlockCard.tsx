@@ -29,8 +29,10 @@ import {
   normalizeMindmapTree,
   serializeMindmapToMermaid,
 } from '../../ui/mindmapTree'
+import { navigateApp } from '../../app/appNavigation'
 import { toast } from '../../ui/toast'
 import { createNote } from '../../services/noteApi'
+import { adoptServerNote } from '../../sync/adoptServerNote'
 import { updateMindmapUiBlock } from '../../services/chatApi'
 import { tr } from '../../i18n'
 import s from '../../ui/richVisual.module.css'
@@ -274,8 +276,18 @@ export function MindmapBlockCard({
         tags: ['思维导图'],
       })
       if (created) {
+        await adoptServerNote(created)
         setSavedNote(true)
-        toast.success('已保存到笔记', { description: created.title })
+        toast.success(tr('已保存到笔记'), {
+          description: created.title,
+          actions: [
+            {
+              label: tr('打开笔记'),
+              onClick: () => navigateApp(`/notes?noteId=${created.id}`),
+              variant: 'secondary',
+            },
+          ],
+        })
       } else {
         toast.error('保存到笔记失败，请稍后重试')
       }
@@ -299,7 +311,7 @@ export function MindmapBlockCard({
             <>
               <button
                 type="button"
-                className={s.btn}
+                className={s.toolBtn}
                 data-active={editing || undefined}
                 onClick={() => setEditing(v => !v)}
                 title={editing ? '退出图形编辑' : '在画布上直接增、删、改节点'}
@@ -321,7 +333,7 @@ export function MindmapBlockCard({
               )}
               <button
                 type="button"
-                className={s.btn}
+                className={s.toolBtn}
                 onClick={() => setLayoutMode(m => (m === 'balanced' ? 'right' : 'balanced'))}
                 title={layoutMode === 'balanced' ? '切换为单侧向右展开' : '切换为左右均衡布局'}
               >
@@ -329,19 +341,20 @@ export function MindmapBlockCard({
               </button>
               <button
                 type="button"
-                className={s.btn}
+                className={s.toolBtn}
                 onClick={toggleAllBranches}
                 title={hasCollapsed ? '展开全部分支' : '折叠一级分支'}
               >
                 <span>{hasCollapsed ? '全部展开' : '一键折叠'}</span>
               </button>
-              <button type="button" className={s.btn} onClick={() => canvasRef.current?.zoomBy(0.85)} aria-label="缩小">
+              <span className={s.actionSep} aria-hidden />
+              <button type="button" className={s.iconBtn} onClick={() => canvasRef.current?.zoomBy(0.85)} aria-label="缩小">
                 <ZoomOut size={13} />
               </button>
-              <button type="button" className={s.btn} onClick={() => canvasRef.current?.zoomBy(1.18)} aria-label="放大">
+              <button type="button" className={s.iconBtn} onClick={() => canvasRef.current?.zoomBy(1.18)} aria-label="放大">
                 <ZoomIn size={13} />
               </button>
-              <button type="button" className={s.btn} onClick={() => canvasRef.current?.fitView()} aria-label="重置视图" title="重置视图">
+              <button type="button" className={s.iconBtn} onClick={() => canvasRef.current?.fitView()} aria-label="重置视图" title="重置视图">
                 <RotateCcw size={12} />
               </button>
             </>
@@ -371,7 +384,7 @@ export function MindmapBlockCard({
           {onSaveMindmap && (
             <button
               type="button"
-              className={s.btn}
+              className={s.toolBtn}
               onClick={saveToChapter}
               disabled={savingChapter}
               title="保存为当前章节思维导图"
@@ -382,7 +395,7 @@ export function MindmapBlockCard({
           )}
           <button
             type="button"
-            className={s.btn}
+            className={s.toolBtn}
             onClick={saveToNote}
             disabled={savingNote}
             title="保存到我的笔记"
@@ -390,15 +403,16 @@ export function MindmapBlockCard({
             {savingNote ? <Loader2 size={13} className={s.spinner} /> : savedNote ? <Check size={13} /> : <NotebookPen size={13} />}
             <span>{savedNote ? '已存笔记' : '存为笔记'}</span>
           </button>
-          <button type="button" className={s.btn} onClick={downloadSvg} title="下载 SVG">
+          <span className={s.actionSep} aria-hidden />
+          <button type="button" className={s.iconBtn} onClick={downloadSvg} title="下载 SVG" aria-label="下载 SVG">
             <Download size={13} />
           </button>
-          <button type="button" className={s.btn} onClick={copySource} title="复制 Mermaid 源码">
+          <button type="button" className={s.iconBtn} onClick={copySource} title="复制 Mermaid 源码" aria-label="复制 Mermaid 源码">
             {copied ? <Check size={13} /> : <Copy size={13} />}
           </button>
           <button
             type="button"
-            className={s.btn}
+            className={s.iconBtn}
             onClick={() => setExpanded(v => !v)}
             aria-label={expanded ? '退出全屏' : '全屏查看'}
             title={expanded ? '退出全屏' : '全屏查看'}

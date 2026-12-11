@@ -39,6 +39,7 @@ import { listDailyTasks, updateGoalTask } from '../../services/goalApi'
 import { getPlan, savePlan } from '../../services/planApi'
 import { createMaterial } from '../../services/materialApi'
 import { createNote } from '../../services/noteApi'
+import { adoptServerNote } from '../../sync/adoptServerNote'
 import { uploadImage } from '../../services/imageApi'
 import type { MarkdownLiveEditorImageResult } from '../../ui/MarkdownLiveEditor'
 import { getDueReviewCount } from '../../services/reviewApi'
@@ -328,6 +329,7 @@ export function RightUtilityRail({ ready }: { ready: boolean }) {
           ...(links ? { links } : {}),
         })
         if (!saved) throw new Error(tr('保存笔记失败'))
+        await adoptServerNote(saved)
         void qc.invalidateQueries({ queryKey: ['notes'] })
         const empty = { title: '', content: '' }
         setNoteDraft(empty)
@@ -337,7 +339,7 @@ export function RightUtilityRail({ ready }: { ready: boolean }) {
           actions: [
             {
               label: tr('打开笔记'),
-              onClick: () => navigate('/notes'),
+              onClick: () => navigate(`/notes?noteId=${saved.id}`),
               variant: 'secondary',
             },
           ],

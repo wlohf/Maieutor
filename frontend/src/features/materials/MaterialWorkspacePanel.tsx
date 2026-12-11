@@ -23,6 +23,9 @@ import {
   type MaterialWorkspace,
 } from '../../services/materialApi'
 import { getApiErrorMessage } from '../../services/apiClient'
+import { getNote } from '../../services/noteApi'
+import { adoptServerNote } from '../../sync/adoptServerNote'
+import { syncEngine } from '../../sync/SyncEngine'
 import { Button, Notice, Segmented, Skeleton, toast } from '../../ui'
 import { RichVisualBlock } from '../../ui/RichVisualBlock'
 import s from './materialWorkspace.module.css'
@@ -125,13 +128,19 @@ export function MaterialWorkspacePanel({
     setExporting(true)
     try {
       const res = await exportMaterialMindmapToNote(materialId, { scope: 'merged' })
+      const fetched = res?.note_id ? await getNote(res.note_id) : null
+      if (fetched) {
+        await adoptServerNote(fetched)
+      } else {
+        void syncEngine.syncAll()
+      }
       void qc.invalidateQueries({ queryKey: ['notes'] })
       toast.success(tr('已导出全书总导图到笔记'), {
         description: res.title,
         actions: [
           {
             label: tr('打开笔记'),
-            onClick: () => navigate('/notes'),
+            onClick: () => navigate(res?.note_id ? `/notes?noteId=${res.note_id}` : '/notes'),
             variant: 'secondary',
           },
         ],

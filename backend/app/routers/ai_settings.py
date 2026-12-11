@@ -95,6 +95,7 @@ class ProviderOut(BaseModel):
 
 class ProviderUpdate(BaseModel):
     make_active: bool = False
+    display_name: Optional[str] = Field(default=None, max_length=100)
     api_protocol: Optional[str] = None
     api_key: Optional[str] = None
     base_url: Optional[str] = None
@@ -1314,6 +1315,11 @@ async def update_provider(
         row.credential_source = "user"
         connection_changed = True
 
+    if body.display_name is not None:
+        cleaned_display_name = body.display_name.strip()
+        if not cleaned_display_name:
+            raise HTTPException(status_code=400, detail="display_name 不能为空")
+        row.display_name = cleaned_display_name
     if body.api_protocol is not None:
         next_protocol = _request_api_protocol(
             body.api_protocol,

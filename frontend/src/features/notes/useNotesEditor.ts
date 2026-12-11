@@ -121,6 +121,7 @@ export function excerpt(content: string): string {
 export function useNotesEditor() {
   const {
     notes,
+    loaded,
     createNote,
     updateNote: rawUpdateNote,
     deleteNote: rawDeleteNote,
@@ -716,6 +717,7 @@ export function useNotesEditor() {
 
   return {
     notes,
+    loaded,
     visible,
     tagStats,
     query,

@@ -254,6 +254,54 @@
   user-select: none;
 }
 
+.markdown-live-editor .toastui-editor-defaultUI .mx-live-visual-host button {
+  font-family: var(--mx-font-sans);
+}
+
+.markdown-live-editor .toastui-editor-defaultUI .mx-live-visual-insert-before {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  width: 100%;
+  height: 1.25rem;
+  margin: -0.35rem 0 0.25rem;
+  padding: 0 0.25rem;
+  border: 0;
+  border-radius: var(--mx-r-full);
+  background: transparent;
+  color: var(--mx-text-3);
+  font-family: var(--mx-font-sans);
+  font-size: var(--mx-type-xs);
+  line-height: 1;
+  cursor: text;
+  opacity: 0;
+  transition: opacity var(--mx-t-fast) var(--mx-ease), color var(--mx-t-fast) var(--mx-ease);
+}
+
+.markdown-live-editor .toastui-editor-defaultUI .mx-live-visual-insert-before:hover,
+.markdown-live-editor .toastui-editor-defaultUI .mx-live-visual-insert-before:focus-visible {
+  opacity: 1;
+  color: var(--mx-text-2);
+  outline: none;
+}
+
+.markdown-live-editor .toastui-editor-defaultUI .mx-live-visual-insert-line {
+  flex: 1;
+  height: 1px;
+  background: var(--mx-border-strong);
+  opacity: 0.65;
+}
+
+.markdown-live-editor .toastui-editor-defaultUI .mx-live-visual-insert-label {
+  flex: none;
+  padding: 0.125rem 0.5rem;
+  border-radius: var(--mx-r-full);
+  background: var(--mx-surface-2);
+  font-weight: 520;
+  white-space: nowrap;
+}
+
 .markdown-live-editor .toastui-editor-contents .mx-live-source-wrap {
   overflow: hidden;
   border-radius: var(--mx-r-md);

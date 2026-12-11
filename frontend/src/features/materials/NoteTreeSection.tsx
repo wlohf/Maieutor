@@ -1,6 +1,7 @@
 import { useState, type DragEvent } from 'react'
 import {
   ChevronRight,
+  Copy,
   FolderInput,
   FolderPlus,
   MoreHorizontal,
@@ -8,8 +9,10 @@ import {
   Plus,
   Trash2,
 } from 'lucide-react'
+import { tr } from '../../i18n'
 import type { OfflineNoteItem } from '../../hooks/useOfflineNotes'
-import { Menu } from '../../ui'
+import { getDesktopBridge } from '../../services/desktopBridge'
+import { Menu, toast, type MenuEntry } from '../../ui'
 import { buildNoteTree, type MaterialTreeNode } from './folderDrop'
 import s from './materials.module.css'
 
@@ -367,6 +370,45 @@ function NoteTreeFileRow({
   onDragEnd: () => void
 }) {
   const title = note.title?.trim() || '未命名笔记'
+  const desktop = getDesktopBridge()
+  const virtualPath = note.folder_path ? `${note.folder_path} / ${title}` : title
+  const menuItems: MenuEntry[] = [
+    {
+      key: 'rename',
+      label: '重命名',
+      icon: <Pencil />,
+      onSelect: onRename,
+    },
+    {
+      key: 'move',
+      label: '移动到文件夹',
+      icon: <FolderInput />,
+      onSelect: onMove,
+    },
+    ...(desktop
+      ? [
+          {
+            key: 'copy-path',
+            label: tr('复制路径'),
+            icon: <Copy />,
+            onSelect: () => {
+              void navigator.clipboard
+                ?.writeText(virtualPath)
+                .then(() => toast.success(tr('已复制路径')))
+                .catch(() => toast.error(tr('复制路径失败')))
+            },
+          } as MenuEntry,
+        ]
+      : []),
+    { key: 'sep', type: 'separator' },
+    {
+      key: 'delete',
+      label: '删除笔记',
+      icon: <Trash2 />,
+      tone: 'danger',
+      onSelect: onDelete,
+    },
+  ]
   return (
     <li
       className={s.treeFileRow}
@@ -400,28 +442,7 @@ function NoteTreeFileRow({
               <MoreHorizontal />
             </button>
           }
-          items={[
-            {
-              key: 'rename',
-              label: '重命名',
-              icon: <Pencil />,
-              onSelect: onRename,
-            },
-            {
-              key: 'move',
-              label: '移动到文件夹',
-              icon: <FolderInput />,
-              onSelect: onMove,
-            },
-            { key: 'sep', type: 'separator' },
-            {
-              key: 'delete',
-              label: '删除笔记',
-              icon: <Trash2 />,
-              tone: 'danger',
-              onSelect: onDelete,
-            },
-          ]}
+          items={menuItems}
         />
       </span>
     </li>

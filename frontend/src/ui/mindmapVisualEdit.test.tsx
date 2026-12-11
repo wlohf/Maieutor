@@ -248,4 +248,35 @@ describe('Graphical mindmap editing inside RichVisualBlock & MindmapBlockCard', 
     expect(input).not.toBeNull()
     expect(input!.value).toBe('因果掩码')
   })
+
+  it('renders valid CSS module classes on every MindmapBlockCard toolbar button', async () => {
+    const payload: MindmapBlockPayload = {
+      kind: 'mindmap',
+      block_id: 'blk-style-1',
+      title: '上下文工程',
+      mermaid_source: 'mindmap\n  root((上下文工程))\n    提示工程\n    压缩',
+      root: {
+        id: 'root',
+        label: '上下文工程',
+        depth: 0,
+        branchIndex: -1,
+        children: [
+          { id: 'c1', label: '提示工程', depth: 1, branchIndex: 0, children: [] },
+          { id: 'c2', label: '压缩', depth: 1, branchIndex: 1, children: [] },
+        ],
+      },
+      relations: [],
+    }
+    await act(async () => {
+      root.render(<MindmapBlockCard block={payload} />)
+    })
+    const toolbar = host.querySelector('[class*="toolbar"]')
+    expect(toolbar).not.toBeNull()
+    const buttons = [...toolbar!.querySelectorAll('button')]
+    expect(buttons.length).toBeGreaterThanOrEqual(8)
+    for (const btn of buttons) {
+      expect(btn.className.trim().length).toBeGreaterThan(0)
+      expect(btn.className).not.toContain('undefined')
+    }
+  })
 })

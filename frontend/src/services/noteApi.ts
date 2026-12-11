@@ -29,6 +29,7 @@ export interface NoteItem {
   links: NoteLink[]
   created_at?: string | null
   updated_at?: string | null
+  sync_version?: number | null
 }
 
 export async function listNotes(params?: {
@@ -51,6 +52,14 @@ export async function listNotes(params?: {
     return await apiFetch<NoteItem[]>(`/api/notes${qs ? `?${qs}` : ''}`)
   } catch {
     return []
+  }
+}
+
+export async function getNote(id: number): Promise<NoteItem | null> {
+  try {
+    return await apiFetch<NoteItem>(`/api/notes/${id}`)
+  } catch {
+    return null
   }
 }
 

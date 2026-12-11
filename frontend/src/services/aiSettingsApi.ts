@@ -70,6 +70,7 @@ export interface ModelSearchResult {
 
 export interface ProviderUpdate {
   make_active?: boolean
+  display_name?: string
   api_protocol?: AIProtocol
   api_key?: string
   base_url?: string

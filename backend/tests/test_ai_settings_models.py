@@ -17,7 +17,9 @@ from app.routers.ai_settings import (
     _probe_provider_name,
     probe_provider_connection,
     probe_provider_models,
+    update_provider,
 )
+from fastapi import HTTPException
 from pydantic import ValidationError
 
 
@@ -206,6 +208,86 @@ class AISettingsModelCatalogTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_connection_value_can_treat_blank_key_as_explicitly_empty(self):
         self.assertEqual(_connection_value("saved", "", use_saved_for_blank=False), "")
+
+    async def test_update_provider_display_name_keeps_identifier_key_and_availability(self):
+        row = AIProviderSetting(
+            user_id=7,
+            provider_name="custom-relay",
+            display_name="Old Relay Name",
+            api_protocol="chat_completions",
+            api_key="enc:secret-key",
+            credential_source="user",
+            base_url="https://relay.example.com/v1",
+            model="gpt-5",
+            available_models='["gpt-5"]',
+            is_active=True,
+            enabled=True,
+        )
+        fake_db = SimpleNamespace(
+            execute=AsyncMock(return_value=SimpleNamespace(scalar_one_or_none=lambda: row)),
+            commit=AsyncMock(),
+            refresh=AsyncMock(),
+        )
+        fake_user = SimpleNamespace(id=7, is_demo=False)
+
+        with (
+            patch("app.routers.ai_settings.ensure_not_locked_demo_account"),
+            patch("app.routers.ai_settings._get_effective_values", return_value=("plain-key", row.base_url, row.model)),
+            patch("app.routers.ai_settings.user_provider_key", return_value="plain-key"),
+            patch("app.routers.ai_settings.clear_provider_availability", new_callable=AsyncMock) as clear_avail,
+            patch("app.routers.ai_settings._load_provider_model_preferences", new_callable=AsyncMock, return_value=({}, {})),
+            patch("app.services.ai_issue_service.recover_user_issues", new_callable=AsyncMock),
+        ):
+            out = await update_provider(
+                "custom-relay",
+                ProviderUpdate(display_name="  My Renamed Relay  "),
+                db=fake_db,
+                current_user=fake_user,
+            )
+
+        self.assertEqual(row.display_name, "My Renamed Relay")
+        self.assertEqual(row.provider_name, "custom-relay")
+        self.assertEqual(row.api_key, "enc:secret-key")
+        self.assertEqual(out.display_name, "My Renamed Relay")
+        clear_avail.assert_not_awaited()
+        fake_db.commit.assert_awaited_once()
+
+    async def test_update_provider_rejects_blank_display_name(self):
+        row = AIProviderSetting(
+            user_id=7,
+            provider_name="custom-relay",
+            display_name="Old Relay Name",
+            api_protocol="chat_completions",
+            api_key="enc:secret-key",
+            credential_source="user",
+            base_url="https://relay.example.com/v1",
+            model="gpt-5",
+            available_models='["gpt-5"]',
+            is_active=True,
+            enabled=True,
+        )
+        fake_db = SimpleNamespace(
+            execute=AsyncMock(return_value=SimpleNamespace(scalar_one_or_none=lambda: row)),
+            commit=AsyncMock(),
+            refresh=AsyncMock(),
+        )
+        fake_user = SimpleNamespace(id=7, is_demo=False)
+
+        with (
+            patch("app.routers.ai_settings.ensure_not_locked_demo_account"),
+            patch("app.routers.ai_settings._get_effective_values", return_value=("plain-key", row.base_url, row.model)),
+        ):
+            with self.assertRaises(HTTPException) as ctx:
+                await update_provider(
+                    "custom-relay",
+                    ProviderUpdate(display_name="   "),
+                    db=fake_db,
+                    current_user=fake_user,
+                )
+
+        self.assertEqual(ctx.exception.status_code, 400)
+        self.assertEqual(row.display_name, "Old Relay Name")
+        fake_db.commit.assert_not_awaited()
 
 
 if __name__ == "__main__":

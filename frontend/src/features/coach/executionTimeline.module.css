@@ -9,7 +9,7 @@
   line-height: 1.6;
 }
 .timeline[data-compact='true'] {
-  margin: 3px 0 6px;
+  margin: 3px 0 10px;
   padding: 0;
   background: transparent;
 }
@@ -65,12 +65,6 @@
   overflow-wrap: anywhere;
   max-height: 240px;
   overflow-y: auto;
-}
-.segmentDivider {
-  height: 1px;
-  margin: 10px 0;
-  background: var(--mx-hairline, var(--mx-border, #e5e7eb));
-  opacity: 0.7;
 }
 .toggle {
   display: inline-flex;

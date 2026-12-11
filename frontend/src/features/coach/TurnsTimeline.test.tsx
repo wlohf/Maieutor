@@ -193,3 +193,33 @@ it('shows at most 3 consulted sources by default and toggles the rest via the el
 
   expect(host.textContent).not.toContain('希望将20张英语卡片导入')
 })
+
+it('renders interleaved agent steps and prose without horizontal segmentDivider lines', async () => {
+  const context: TurnContext = {
+    memories: [],
+    notes: [],
+    web: [],
+    materials: [],
+    process: [],
+    drafts: [],
+    timeline: [
+      { id: 't1', type: 'text', text: '先查看目录结构。' },
+      { id: 'tools1', type: 'tools', steps: [{ call_id: 'c1', tool: 'read_material', label: '读取资料', status: 'done' }] },
+      { id: 't2', type: 'text', text: '继续往下翻。' },
+    ],
+  }
+
+  await act(async () => {
+    root.render(
+      <MemoryRouter>
+        <TooltipProvider>
+          <CoachTurn content="先查看目录结构。\n\n继续往下翻。" context={context} />
+        </TooltipProvider>
+      </MemoryRouter>,
+    )
+  })
+
+  expect(host.textContent).toContain('先查看目录结构。')
+  expect(host.textContent).toContain('继续往下翻。')
+  expect(host.querySelector('[class*="segmentDivider"]')).toBeNull()
+})

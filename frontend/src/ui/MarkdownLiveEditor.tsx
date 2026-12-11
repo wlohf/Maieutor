@@ -1,7 +1,7 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react'
 import ToastUIEditor from '@toast-ui/editor'
 import { toEditorMarkdown, fromEditorMarkdown, taskMarkerRule, taskMarkerDOM } from '../lib/editorTaskMarkers'
-import { createObsidianLivePlugin } from './obsidianLivePlugin'
+import { createObsidianLivePlugin, type ObsidianLiveHelpers } from './obsidianLivePlugin'
 import { toast } from './toast'
 import '@toast-ui/editor/dist/toastui-editor.css'
 import './MarkdownLiveEditor.css'
@@ -93,6 +93,7 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
     const onChangeRef = useRef(onChange)
     const onUploadImageRef = useRef(onUploadImage)
     const resolveImageSrcRef = useRef(resolveImageSrc)
+    const liveHelpersRef = useRef<ObsidianLiveHelpers | null>(null)
 
     useEffect(() => {
       onChangeRef.current = onChange
@@ -119,6 +120,9 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
         plugins: [
           createObsidianLivePlugin({
             getResolveImageSrc: () => resolveImageSrcRef.current,
+            onRegisterHelpers: helpers => {
+              liveHelpersRef.current = helpers
+            },
           }),
         ],
         initialEditType: 'wysiwyg',
@@ -317,6 +321,7 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
       ref,
       () => ({
         focus: () => {
+          if (liveHelpersRef.current?.ensureEditableFocus()) return
           editorRef.current?.focus()
         },
         insertText: (text: string) => {

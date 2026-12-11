@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
-import { CheckCircle2, ChevronRight, ChevronsDownUp, ChevronsUpDown, CircleAlert, FilePlus2, FileSearch, FileUp, Folder, FolderInput, FolderKanban, FolderPlus, FolderUp, GitBranch, Library, Link2, ListChecks, Loader2, MessageSquareText, MoreHorizontal, Pencil, Plus, RefreshCw, Search, SquarePen, TextSearch, Trash2, Upload, X } from 'lucide-react'
+import { CheckCircle2, ChevronRight, ChevronsDownUp, ChevronsUpDown, CircleAlert, Copy, FilePlus2, FileSearch, FileUp, Folder, FolderInput, FolderKanban, FolderOpen, FolderPlus, FolderUp, GitBranch, Library, Link2, ListChecks, Loader2, MessageSquareText, MoreHorizontal, Pencil, Plus, RefreshCw, Search, SquarePen, TextSearch, Trash2, Upload, X } from 'lucide-react'
 import { tr, trf } from '../../i18n'
 import { useAuthStore } from '../../stores/authStore'
 import { qk } from '../../app/queryClient'
 import { renameBoundProjectFolders, type ChatProject } from '../../services/conversationApi'
-import { Button, Confirm, Dialog, Empty, Field, IconButton, Input, Menu, Notice, Segmented, Select, Skeleton, toast } from '../../ui'
+import { Button, Confirm, Dialog, Empty, Field, IconButton, Input, Menu, Notice, Segmented, Select, Skeleton, toast, type MenuEntry } from '../../ui'
+import { getDesktopBridge } from '../../services/desktopBridge'
 import { getApiErrorMessage } from '../../services/apiClient'
 import type { MaterialItem } from '../../services/materialApi'
 import { usePageChrome } from '../../app/shell/shellStore'
@@ -1019,7 +1020,6 @@ export function MaterialsPage() {
                     dragging={draggingMaterialId === m.id}
                     onOpen={() => select(m.id)}
                     onToggleBulk={checked => toggleBulkSelected(m.id, checked)}
-                    onNewDoc={() => void handleCreateMarkdown(parseMaterialPath(m.title).folder)}
                     onRename={() => {
                       setRenamingMaterial(m)
                       setRenameMaterialName(displayTitle(parseMaterialPath(m.title).name))
@@ -1093,40 +1093,17 @@ export function MaterialsPage() {
                             <MoreHorizontal />
                           </button>
                         }
-                        items={[
-                          {
-                            key: 'new-file',
-                            label: '新建文档',
-                            icon: <FilePlus2 />,
-                            onSelect: () => void handleCreateMarkdown(parseMaterialPath(m.title).folder),
+                        items={buildMaterialDocumentMenuItems(m, {
+                          onRename: () => {
+                            setRenamingMaterial(m)
+                            setRenameMaterialName(displayTitle(parseMaterialPath(m.title).name))
                           },
-                          {
-                            key: 'rename',
-                            label: '重命名',
-                            icon: <Pencil />,
-                            onSelect: () => {
-                              setRenamingMaterial(m)
-                              setRenameMaterialName(displayTitle(parseMaterialPath(m.title).name))
-                            },
+                          onMove: () => {
+                            setMovingMaterials([m])
+                            setMoveCustomFolder('')
                           },
-                          {
-                            key: 'move',
-                            label: '移动到文件夹',
-                            icon: <FolderInput />,
-                            onSelect: () => {
-                              setMovingMaterials([m])
-                              setMoveCustomFolder('')
-                            },
-                          },
-                          { key: 'sep', type: 'separator' },
-                          {
-                            key: 'delete',
-                            label: '删除资料',
-                            icon: <Trash2 />,
-                            tone: 'danger',
-                            onSelect: () => setDeletingMaterial(m),
-                          },
-                        ]}
+                          onDelete: () => setDeletingMaterial(m),
+                        })}
                       />
                     </span>
                   )}
@@ -2086,7 +2063,6 @@ function MaterialTreeBranch({
               dragging={draggingMaterialId === m.id}
               onOpen={() => onOpen(m.id)}
               onToggleBulk={checked => onToggleBulk(m.id, checked)}
-              onNewDoc={() => onCreateFileInFolder(node.path)}
               onRename={() => onRenameMaterial(m)}
               onMove={() => onMoveMaterial(m)}
               onDelete={() => onDeleteMaterial(m)}
@@ -2108,6 +2084,97 @@ function MaterialTreeBranch({
   )
 }
 
+function buildMaterialDocumentMenuItems(
+  material: MaterialItem,
+  handlers: {
+    onRename: () => void
+    onMove: () => void
+    onDelete: () => void
+  },
+): MenuEntry[] {
+  const desktop = getDesktopBridge()
+  const rawFilePath = material.file_path?.trim() || ''
+  const hasDiskFile = Boolean(rawFilePath)
+  const items: MenuEntry[] = [
+    {
+      key: 'rename',
+      label: '重命名',
+      icon: <Pencil />,
+      onSelect: handlers.onRename,
+    },
+    {
+      key: 'move',
+      label: '移动到文件夹',
+      icon: <FolderInput />,
+      onSelect: handlers.onMove,
+    },
+  ]
+
+  if (desktop && hasDiskFile && desktop.showDataFileInFolder) {
+    items.push({
+      key: 'reveal-in-folder',
+      label: tr('在系统资源管理器打开'),
+      icon: <FolderOpen />,
+      onSelect: () => {
+        void desktop
+          .showDataFileInFolder!(rawFilePath)
+          .then(res => {
+            if (!res?.ok) {
+              toast.error(res?.error || tr('无法在系统资源管理器中打开该文件'))
+            }
+          })
+          .catch(() => {
+            toast.error(tr('无法在系统资源管理器中打开该文件'))
+          })
+      },
+    })
+  }
+
+  if (desktop) {
+    items.push({
+      key: 'copy-path',
+      label: tr('复制路径'),
+      icon: <Copy />,
+      onSelect: () => {
+        void (async () => {
+          let targetPath = material.title
+          let isLocalFilePath = false
+          if (hasDiskFile && desktop.resolveDataFilePath) {
+            try {
+              const resolved = await desktop.resolveDataFilePath(rawFilePath)
+              if (resolved?.ok && resolved.path) {
+                targetPath = resolved.path
+                isLocalFilePath = true
+              }
+            } catch {
+              // Fall back to virtual library path
+            }
+          }
+          try {
+            await navigator.clipboard.writeText(targetPath)
+            toast.success(isLocalFilePath ? tr('已复制文件路径') : tr('已复制路径'))
+          } catch {
+            toast.error(tr('复制路径失败'))
+          }
+        })()
+      },
+    })
+  }
+
+  items.push(
+    { key: 'sep', type: 'separator' },
+    {
+      key: 'delete',
+      label: '删除资料',
+      icon: <Trash2 />,
+      tone: 'danger',
+      onSelect: handlers.onDelete,
+    },
+  )
+
+  return items
+}
+
 function TreeFileRow({
   material,
   semantic,
@@ -2117,7 +2184,6 @@ function TreeFileRow({
   dragging,
   onOpen,
   onToggleBulk,
-  onNewDoc,
   onRename,
   onMove,
   onDelete,
@@ -2132,7 +2198,6 @@ function TreeFileRow({
   dragging: boolean
   onOpen: () => void
   onToggleBulk: (checked: boolean) => void
-  onNewDoc: () => void
   onRename: () => void
   onMove: () => void
   onDelete: () => void
@@ -2191,34 +2256,11 @@ function TreeFileRow({
                 <MoreHorizontal />
               </button>
             }
-            items={[
-              {
-                key: 'new-file',
-                label: '新建文档',
-                icon: <FilePlus2 />,
-                onSelect: onNewDoc,
-              },
-              {
-                key: 'rename',
-                label: '重命名',
-                icon: <Pencil />,
-                onSelect: onRename,
-              },
-              {
-                key: 'move',
-                label: '移动到文件夹',
-                icon: <FolderInput />,
-                onSelect: onMove,
-              },
-              { key: 'sep', type: 'separator' },
-              {
-                key: 'delete',
-                label: '删除资料',
-                icon: <Trash2 />,
-                tone: 'danger',
-                onSelect: onDelete,
-              },
-            ]}
+            items={buildMaterialDocumentMenuItems(material, {
+              onRename,
+              onMove,
+              onDelete,
+            })}
           />
         </span>
       )}
