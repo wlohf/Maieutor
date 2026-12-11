@@ -27,9 +27,13 @@ async def get_mcp_learning_state(db, user_id: int) -> dict:
     resume = await read_handoff(db, user_id)
     if resume["handoff"]:
         resume["handoff"] = resume_pointer(resume["handoff"])
+    from app.services.anchor_case_service import build_anchor_case_hot_card
+
+    anchor_card = await build_anchor_case_hot_card(db, user_id=user_id)
     return {
         "teaching_resume": resume, "generated_at": snapshot["generated_at"], "time_zone": snapshot["time_zone"],
         "current_focus": focus,
+        "active_anchor_case": anchor_card,
         "recent_topics": [],  # No canonical topic list; do not invent a summary.
         "weak_concepts": [{"concept_id": concept.id, "name": concept.name,
             "mastery_estimate": state.mastery_estimate, "confidence": state.confidence,

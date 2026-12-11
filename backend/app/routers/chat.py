@@ -1152,6 +1152,20 @@ async def chat_send(
                 system_prompt += "\n" + chapter_cont["prompt_block"]
         except Exception:
             logger.debug("跳过章节跨窗口续接上下文组装")
+    try:
+        from app.services.anchor_case_service import build_anchor_case_hot_card
+
+        anchor_card = await build_anchor_case_hot_card(
+            db,
+            user_id=user_id,
+            material_id=(int(conv_obj.material_id) if (conv_obj and conv_obj.material_id) else (body.material_id or (manual_ids[0] if manual_ids else None))),
+            chapter_id=(int(conv_obj.chapter_id) if (conv_obj and conv_obj.chapter_id) else None),
+            query=body.message or "",
+        )
+        if anchor_card and anchor_card.get("prompt_block"):
+            system_prompt += "\n" + anchor_card["prompt_block"]
+    except Exception:
+        logger.debug("跳过主线演进案例热卡组装")
     from app.services.coach_conversation_search import recent_conversations_block
     recent = ("" if context_builder.source_diagnostics.get("zero_hit") else
               await recent_conversations_block(db, user_id, body.conversation_id))
@@ -1772,6 +1786,20 @@ async def chat_send_sync(
                 system_prompt += "\n" + chapter_cont["prompt_block"]
         except Exception:
             logger.debug("跳过同步章节跨窗口续接上下文组装")
+    try:
+        from app.services.anchor_case_service import build_anchor_case_hot_card
+
+        anchor_card_sync = await build_anchor_case_hot_card(
+            db,
+            user_id=user_id,
+            material_id=(int(conv_obj_sync.material_id) if (conv_obj_sync and conv_obj_sync.material_id) else body.material_id),
+            chapter_id=(int(conv_obj_sync.chapter_id) if (conv_obj_sync and conv_obj_sync.chapter_id) else None),
+            query=body.message or "",
+        )
+        if anchor_card_sync and anchor_card_sync.get("prompt_block"):
+            system_prompt += "\n" + anchor_card_sync["prompt_block"]
+    except Exception:
+        logger.debug("跳过同步主线演进案例热卡组装")
     from app.services.coach_conversation_search import recent_conversations_block
     recent = ("" if context_builder.source_diagnostics.get("zero_hit") else
               await recent_conversations_block(db, user_id, body.conversation_id))

@@ -85,6 +85,14 @@ class ChapterStatePatch(BaseModel):
     preferred_example_style: str = Field(default="", max_length=240)
 
 
+class AnchorCaseSettlementPatch(BaseModel):
+    change_kind: Literal["no_case_change", "evolve", "refactor"] = "no_case_change"
+    trigger_problem: str = Field(default="", max_length=600)
+    module_updates: list[dict[str, Any]] = Field(default_factory=list)
+    open_tensions: Optional[list[str]] = None
+    user_summary: str = Field(default="", max_length=800)
+
+
 class SettlementPayload(BaseModel):
     cards: list[SettledCardCandidate] = Field(default_factory=list)
     wrong_questions: list[SettledWrongQuestionCandidate] = Field(default_factory=list)
@@ -93,6 +101,7 @@ class SettlementPayload(BaseModel):
     retract_reason: str = Field(default="", max_length=300)
     summary_note: str = Field(default="", max_length=400)
     chapter_state: Optional[ChapterStatePatch] = None
+    anchor_case_update: Optional[AnchorCaseSettlementPatch] = None
 
 
 def _normalize_topic(text: str) -> str:
@@ -181,6 +190,12 @@ def _parse_settlement_payload(raw: str) -> SettlementPayload:
                 chapter_state = ChapterStatePatch.model_validate(data["chapter_state"])
             except ValidationError:
                 chapter_state = None
+        anchor_case_update = None
+        if isinstance(data.get("anchor_case_update"), dict):
+            try:
+                anchor_case_update = AnchorCaseSettlementPatch.model_validate(data["anchor_case_update"])
+            except ValidationError:
+                anchor_case_update = None
         return SettlementPayload(
             cards=safe_cards,
             wrong_questions=safe_wqs,
@@ -189,6 +204,7 @@ def _parse_settlement_payload(raw: str) -> SettlementPayload:
             retract_reason=str(data.get("retract_reason") or "")[:300],
             summary_note=str(data.get("summary_note") or "")[:400],
             chapter_state=chapter_state,
+            anchor_case_update=anchor_case_update,
         )
 
 
@@ -265,6 +281,7 @@ def _build_settlement_prompt(
     retracted_wqs: list[dict[str, Any]],
     chapter_title: str | None,
     has_chapter: bool,
+    anchor_case_summary: str | None = None,
 ) -> str:
     transcript_lines = []
     tier1_hint_ids: list[int] = []
@@ -294,6 +311,19 @@ def _build_settlement_prompt(
         if has_chapter
         else "当前会话未绑定特定章节，chapter_state 可设为 null。"
     )
+    anchor_case_instruction = (
+        f"\n当前活跃主线演进案例：{anchor_case_summary}。仅当本段对话明确推进、重构或深化了该案例时，"
+        "可选输出 anchor_case_update 字段（change_kind 取 no_case_change/evolve/refactor，trigger_problem，"
+        "module_updates[{key,name,case_status,design_decision}]，open_tensions，user_summary）；"
+        "若仅为原理理解深化而不必改架构，请用 change_kind=\"no_case_change\"；若对话与案例无关，设为 null。"
+        if anchor_case_summary
+        else ""
+    )
+    anchor_schema_line = (
+        ',\n  "anchor_case_update": null\n'
+        if anchor_case_summary
+        else "\n"
+    )
 
     instruction = (
         "你是严谨的学习会话无损结算器。请通读下方完整原始对话后再做终态裁决，只提取真正有价值的复习沉淀。\n"
@@ -303,7 +333,7 @@ def _build_settlement_prompt(
         "3. 【Tier-1 高敏感薄弱信号优先 · 语义判定而非死板字面匹配】只要用户在原文中以任何相近语义暴露了对某个具体知识点的薄弱（包括直接认错「弄错了/忘了/搞混了」，以及委婉表达「不太清楚/不太了解/模棱两可/有点模糊/没把握/似懂非懂/说不清区别/大概猜的」等），这属于极高价值的真实反馈，**绝不能遗漏**，优先提炼为误区对比型 Anki 卡并填 distill_tier=\"explicit_self_report\"（除非后续轮次用户已独立完整讲透并通过检验）；front 写场景对比问句，back 采用「常见直觉误区/模糊点：...\\n正确本质：...」结构。经过多轮确认仍有真实理解缺口且未被后续澄清的，distill_tier 填 \"verified_gap\"。\n"
         "4. 【强溯源 + 去重 + 封顶】每条 card 和 wrong_question 必须填写来自本批原文的真实整数 evidence_message_ids（绝不可编造 ID）；严禁与 active_* 或 retracted_* 语义重复；本批 cards 与 wrong_questions 总数最多 3 条，宁缺毋滥（无真正错点时返回空数组 []）。\n"
         f"5. {tier1_note}\n"
-        f"{chapter_instruction}\n\n"
+        f"{chapter_instruction}{anchor_case_instruction}\n\n"
         "仅输出合法 JSON 对象，字段结构：\n"
         "{\n"
         '  "cards": [{"front": "...", "back": "...", "distill_tier": "explicit_self_report|verified_gap", "tags": "逗号标签", "evidence_message_ids": [12, 13]}],\n'
@@ -312,8 +342,9 @@ def _build_settlement_prompt(
         '  "retract_wrong_question_ids": [],\n'
         '  "retract_reason": "",\n'
         '  "summary_note": "一句本节小结",\n'
-        '  "chapter_state": {"mastered_points": [], "current_stop_point": "", "unresolved_confusions": [{"topic": "", "message_ids": []}], "pending_checks": [], "preferred_example_style": ""}\n'
-        "}\n"
+        '  "chapter_state": {"mastered_points": [], "current_stop_point": "", "unresolved_confusions": [{"topic": "", "message_ids": []}], "pending_checks": [], "preferred_example_style": ""}'
+        + anchor_schema_line
+        + "}\n"
     )
     return (
         instruction
@@ -352,9 +383,31 @@ async def settle_conversation_session(
         return {"status": "missing"}
 
     chapter_id = int(conv.chapter_id) if conv.chapter_id else None
+    material_id = int(conv.material_id) if conv.material_id else None
     chapter_title: str | None = None
     if chapter_id is not None:
         chapter_title = await db.scalar(select(Chapter.title).where(Chapter.id == chapter_id))
+
+    anchor_case_id: int | None = None
+    anchor_case_summary: str | None = None
+    try:
+        from app.services.anchor_case_service import normalize_blueprint, resolve_anchor_case_for_context
+
+        active_case = await resolve_anchor_case_for_context(
+            db,
+            user_id=user_id,
+            material_id=material_id,
+            chapter_id=chapter_id,
+        )
+        if active_case is not None:
+            anchor_case_id = int(active_case.id)
+            bp = normalize_blueprint(active_case.blueprint_json)
+            mod_brief = "、".join(f"{m['key']}({m['name']}:{m['case_status']})" for m in bp["modules"][:8])
+            anchor_case_summary = (
+                f"「{active_case.title}」({active_case.version_label}；模块：{mod_brief})"
+            )
+    except Exception as exc:
+        logger.warning("Resolve anchor case during settlement skipped: %s", exc)
 
     summary, prev_watermark, raw_rows = await _load_unsettled_raw_messages(db, user_id, conversation_id)
     if not raw_rows:
@@ -472,6 +525,8 @@ async def settle_conversation_session(
     retract_reason = ""
     summary_note = ""
     merged_chapter_state: ChapterStatePatch | None = None
+    merged_anchor_case_update: AnchorCaseSettlementPatch | None = None
+    _change_priority = {"no_case_change": 1, "evolve": 2, "refactor": 3}
 
     old_limit = getattr(provider, "max_output_tokens", 2048)
     try:
@@ -486,6 +541,7 @@ async def settle_conversation_session(
                 retracted_wqs=retracted_wqs_ctx,
                 chapter_title=chapter_title,
                 has_chapter=(chapter_id is not None),
+                anchor_case_summary=anchor_case_summary,
             )
             response = await provider.chat(
                 messages=[{"role": "user", "content": prompt}],
@@ -504,6 +560,12 @@ async def settle_conversation_session(
                 retract_reason = payload.retract_reason
             if payload.summary_note:
                 summary_note = payload.summary_note
+            if payload.anchor_case_update is not None:
+                if merged_anchor_case_update is None or (
+                    _change_priority.get(payload.anchor_case_update.change_kind, 0)
+                    >= _change_priority.get(merged_anchor_case_update.change_kind, 0)
+                ):
+                    merged_anchor_case_update = payload.anchor_case_update
             if payload.chapter_state is not None:
                 if merged_chapter_state is None:
                     merged_chapter_state = payload.chapter_state
@@ -824,6 +886,45 @@ async def settle_conversation_session(
             ),
         )
 
+    # 6. Optional P0-b linkage: record AnchorCase evolution / deepening idempotently without ever breaking settlement
+    anchor_case_settlement_out = None
+    if anchor_case_id is not None and merged_anchor_case_update is not None:
+        patch = merged_anchor_case_update
+        has_substance = bool(
+            patch.change_kind == "no_case_change"
+            and (patch.trigger_problem.strip() or patch.user_summary.strip())
+        ) or bool(
+            patch.change_kind in ("evolve", "refactor")
+            and (patch.module_updates or patch.open_tensions or patch.trigger_problem.strip())
+        )
+        if has_substance:
+            try:
+                from app.services.anchor_case_service import evolve_anchor_case
+
+                res = await evolve_anchor_case(
+                    db,
+                    user_id=user_id,
+                    case_id=anchor_case_id,
+                    change_kind=patch.change_kind,
+                    trigger_problem=patch.trigger_problem,
+                    module_updates=patch.module_updates or None,
+                    open_tensions=patch.open_tensions if patch.open_tensions else None,
+                    user_summary=patch.user_summary or summary_note,
+                    source="settlement",
+                    idempotency_key=f"settlement:{conversation_id}:{latest_msg_id}",
+                    linked_chapter_id=chapter_id,
+                    linked_conversation_id=conversation_id,
+                )
+                anchor_case_settlement_out = {
+                    "case_id": anchor_case_id,
+                    "change_kind": patch.change_kind,
+                    "applied": bool(res.get("applied")),
+                    "idempotent_replay": bool(res.get("idempotent_replay")),
+                    "revision_record": res.get("revision_record"),
+                }
+            except Exception as exc:
+                logger.warning("Anchor case settlement linkage skipped: %s", exc)
+
     return {
         "status": "settled",
         "conversation_id": conversation_id,
@@ -838,6 +939,7 @@ async def settle_conversation_session(
         "retract_reason": retract_reason if (applied_retract_cards or applied_retract_wqs) else "",
         "summary_note": summary_note,
         "chapter_state": chapter_state_out,
+        "anchor_case_settlement": anchor_case_settlement_out,
     }
 
 

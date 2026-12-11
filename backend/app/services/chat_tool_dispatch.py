@@ -153,6 +153,12 @@ def build_coach_tool_dispatcher(
             from app.services.distillation_policy_service import execute_distillation_policy_tool
 
             return await execute_distillation_policy_tool(user_id, name, args)
+        if name in ("get_anchor_case", "update_anchor_case"):
+            from app.services.anchor_case_service import execute_anchor_case_tool
+
+            return await execute_anchor_case_tool(
+                user_id, name, args, conversation_id=conversation_id
+            )
         if name in COACH_ROADMAP_TOOLS:
             is_builtin_roadmap_skill = (
                 selected_skill is not None

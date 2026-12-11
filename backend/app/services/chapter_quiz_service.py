@@ -214,6 +214,8 @@ async def start_quiz(db, uid, chapter_id, attempt_id, session_id=None):
         linked = [{"id": c.id, "name": c.name} for c in concepts]
         followup = await quiz_followup(db, uid, chapter, linked)
         exam_reference = await get_sibling_exam_reference(db, uid, chapter.material_id)
+        from app.services.anchor_case_service import build_anchor_case_quiz_snapshot
+        anchor_case_snapshot = await build_anchor_case_quiz_snapshot(db, user_id=uid, chapter_id=chapter_id)
         excerpt = chapter.content[:16000]
         source_payload = {
             "chapter_id": chapter_id, "chapter_title": chapter.title, "content": excerpt,
@@ -224,6 +226,8 @@ async def start_quiz(db, uid, chapter_id, attempt_id, session_id=None):
         }
         if exam_reference:
             source_payload["exam_reference"] = exam_reference
+        if anchor_case_snapshot:
+            source_payload["anchor_case"] = anchor_case_snapshot
         row = ChapterQuizAttempt(user_id=uid, chapter_id=chapter_id, study_session_id=session_id,
             attempt_id=attempt_id, questions_json=[], answers_json={}, wrong_question_ids_json={},
             source_json=source_payload)

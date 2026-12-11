@@ -317,6 +317,69 @@ class UpdateDistillationPolicyArguments(ToolArguments):
     reason: str = Field(min_length=1, max_length=300)
 
 
+class GetAnchorCaseArguments(ToolArguments):
+    goal_id: int | None = Field(default=None, gt=0)
+    include_history: bool = False
+
+
+class AnchorAlternativeArg(ToolArguments):
+    option: str = Field(min_length=1, max_length=100)
+    pros: str = Field(default="", max_length=180)
+    cons: str = Field(default="", max_length=180)
+    why_not_chosen: str = Field(default="", max_length=200)
+
+
+class AnchorModuleUpdateArg(ToolArguments):
+    key: str = Field(min_length=1, max_length=48)
+    name: str | None = Field(default=None, max_length=80)
+    case_status: Literal["unbuilt", "assumed", "in_progress", "designed", "needs_refactor"] | None = None
+    design_decision: str | None = Field(default=None, max_length=500)
+    refactor_reason: str | None = Field(default=None, max_length=240)
+    concept_names: list[str] | None = Field(default=None, max_length=12)
+    considered_alternatives: list[AnchorAlternativeArg] | None = Field(default=None, max_length=6)
+
+
+class UpdateAnchorCaseArguments(ToolArguments):
+    action: Literal["init", "evolve", "refactor", "no_case_change"] = "evolve"
+    goal_id: int | None = Field(default=None, gt=0)
+    case_id: int | None = Field(default=None, gt=0)
+    title: str | None = Field(default=None, max_length=200)
+    goal_summary: str | None = Field(default=None, max_length=1000)
+    anchor_mode: Literal["evolving_system", "problem_chain", "recurring_scenario", "framework_only"] | None = None
+    origin: Literal["pedagogical_sandbox", "user_real_project"] | None = None
+    trigger_problem: str = Field(default="", max_length=600)
+    module_updates: list[AnchorModuleUpdateArg] | None = Field(default=None, max_length=12)
+    open_tensions: list[str] | None = Field(default=None, max_length=8)
+    user_summary: str = Field(default="", max_length=800)
+    expected_revision: int | None = Field(default=None, ge=1)
+    idempotency_key: str | None = Field(default=None, max_length=120)
+    require_confirmation: bool | None = None
+
+
+COACH_READ_TOOLS['get_anchor_case'] = ToolSpec(
+    'get_anchor_case',
+    '读取当前目标的主线演进案例蓝图（含各模块的案例状态、用户真实掌握投影、关键设计决策、备选方案与待解隐患）；'
+    '传 include_history=true 可按需查看历史演进 Diff（不默认塞进上下文）。',
+    GetAnchorCaseArguments,
+    permission='owner_read',
+    risk_level='read_only',
+    kind='read',
+    parallel_safe=True,
+    label='查看主线演进案例',
+)
+
+COACH_READ_TOOLS['update_anchor_case'] = ToolSpec(
+    'update_anchor_case',
+    '推进或记录当前目标的主线演进案例（支持 init 初始化、evolve 演进、refactor 推翻重构、以及一等合法结果 no_case_change 原理深化保持版本不变）。'
+    '涉及关键架构决策或重构、或触及用户锁定模块时自动进入待确认草案，绝不静默覆盖用户决策，也不会把案例状态伪造成用户已掌握。',
+    UpdateAnchorCaseArguments,
+    permission='owner_write_explicit',
+    risk_level='bounded_write',
+    kind='case_evolution',
+    parallel_safe=False,
+    label='更新主线演进案例',
+)
+
 COACH_READ_TOOLS['get_distillation_policy'] = ToolSpec(
     'get_distillation_policy',
     '读取当前用户的后台摘要提炼详细度、旁观者洞察侧重与每日「需决策」记忆上限策略，用于在调整前确认现状',

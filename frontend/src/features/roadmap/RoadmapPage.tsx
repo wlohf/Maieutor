@@ -25,6 +25,7 @@ import { InterviewPracticePanel } from './InterviewPracticePanel'
 import { confirmedAiCourseV2 } from './courseLabel'
 import { GoalOutcomePanel } from './GoalOutcomePanel'
 import { MaterialMasteryPanel } from './MaterialMasteryPanel'
+import { AnchorCaseCard } from './AnchorCaseCard'
 
 const STATE_ICON: Record<RoadmapStatus, typeof CircleHelp> = {
   needs_diagnosis: CircleHelp,
@@ -307,6 +308,10 @@ export function RoadmapPage() {
                 {activeNode && <NodeDetails node={activeNode} onNavigate={navigate} />}
               </div>
             </div>
+
+            {data.goal?.id ? (
+              <AnchorCaseCard key={data.goal.id} goalId={data.goal.id} goalTitle={data.goal.title} />
+            ) : null}
 
             {/* Unified Management Dialog: keeps all low-frequency settings off the main stage */}
             <Dialog
