@@ -2,7 +2,7 @@
 #   cp .env.example .env   # set strong DB_PASSWORD and SECRET_KEY
 #   docker compose -f docker-compose.yml -f docker-compose.prebuilt.yml -f docker-compose.local.yml up -d
 #
-# To pin a specific release, set MAIEUTOR_IMAGE_TAG=v2.2.0 in .env.
+# To pin a specific release, set MAIEUTOR_IMAGE_TAG=v2.3.0 in .env.
 services:
   backend:
     image: ghcr.io/wlohf/maieutor-backend:${MAIEUTOR_IMAGE_TAG:-latest}

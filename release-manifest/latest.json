@@ -1,9 +1,9 @@
 {
-  "latest_version": "2.2.0",
-  "release_notes": "启问 Maieutor v2.2.0：全新官网与四幕学习闭环、交互式思维导图与原理图解、10+ 内置学习 Skill、划词临时概念追问小窗与一键制卡、多格式资料/ZIP/网页剪藏与 PDF [P.N] 页码精读、自适应学习路线画布、知识星图、桌面端启动画面与生命周期管理，以及多项安全与凭据边界加固。",
-  "release_page": "https://github.com/wlohf/Maieutor/releases/tag/v2.2.0",
-  "published_at": "2026-11-30T00:00:00+08:00",
+  "latest_version": "2.3.0",
+  "release_notes": "启问 Maieutor v2.3.0：月/周/日三层学习计划与习惯感知 AI 分层规划器、统一资料库与笔记文件树及 Obsidian 风格无工具栏实时 Markdown 编辑器、XMind 风格零弹窗画布思维导图与文件夹级导图、长 PDF P0/P1/P2 章节优先预处理与扫描版懒视觉 OCR、AI 静默自动分类打标与夜间笔记诊断、长期记忆治理与教练自主调优、流式会话摘要三段超时与前测/反测分诊，以及 PostgreSQL 单一存储收敛（移除 ChromaDB/Neo4j/Graphiti，102 版迁移）。",
+  "release_page": "https://github.com/wlohf/Maieutor/releases/tag/v2.3.0",
+  "published_at": "2026-12-11T06:50:00Z",
   "downloads": {
-    "windows": "https://github.com/wlohf/Maieutor/releases/download/v2.2.0/Maieutor-Setup-2.2.0.exe"
+    "windows": "https://github.com/wlohf/Maieutor/releases/download/v2.3.0/Maieutor-Setup-2.3.0.exe"
   }
 }

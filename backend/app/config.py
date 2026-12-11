@@ -367,7 +367,7 @@ class Settings(BaseSettings):
     CHAPTER_SUBSPLIT_CHARS: int = Field(default=25_000, ge=4_000, le=200_000)
 
     # App Update
-    APP_VERSION: str = "2.2.0"
+    APP_VERSION: str = "2.3.0"
     SOURCE_CODE_URL: str = "https://github.com/wlohf/Maieutor"
     AI_SETUP_GUIDE_URL: str = ""
     AI_SETUP_GUIDE_NAME: str = ""
