@@ -89,6 +89,7 @@ class RetrievalProjectionChunk(Base):
     __tablename__ = "retrieval_projection_chunks"
     __table_args__ = (
         UniqueConstraint("projection_id", "chunk_index", name="uq_retrieval_projection_chunk"),
+        Index("ix_retrieval_chunks_projection_chapter", "projection_id", "chapter_id"),
         CheckConstraint("chunk_index >= 0", name="ck_retrieval_projection_chunk_index"),
         CheckConstraint("source_version >= 1", name="ck_retrieval_chunk_source_version"),
         Index("ix_retrieval_projection_chunks_user_source", "user_id", "source_type", "source_id"),
@@ -112,6 +113,9 @@ class RetrievalProjectionChunk(Base):
     source_type = Column(String(30), nullable=False, default="material", server_default="material")
     source_id = Column(Integer, nullable=False)
     source_version = Column(Integer, nullable=False, default=1, server_default="1")
+    chapter_id = Column(Integer, ForeignKey("chapters.id", ondelete="CASCADE", name="fk_retrieval_chunk_chapter"), nullable=True)
+    page_start = Column(Integer, nullable=True)
+    page_end = Column(Integer, nullable=True)
     chunk_index = Column(Integer, nullable=False)
     chunk_hash = Column(String(64), nullable=False)
     text = Column(Text, nullable=False)

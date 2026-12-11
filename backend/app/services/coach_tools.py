@@ -173,7 +173,19 @@ async def execute_coach_read_tool(user_id: int, name: str, args: dict[str, Any],
                 Material.id == args['material_id'], Material.user_id == user_id))
             if row is None:
                 return {'error': 'not_found'}
-            text = row.content or ''
+            chapter_result = None
+            if args.get('chapter_id') is not None:
+                from app.models.material import Chapter
+                chapter = await db.scalar(select(Chapter).where(
+                    Chapter.id == int(args['chapter_id']), Chapter.material_id == int(row.id)))
+                if chapter is None:
+                    return {'error': 'not_found'}
+                from app.services.chapter_prep_service import schedule_chapter_prefetch
+                from app.services.material_service import MaterialService
+                await schedule_chapter_prefetch(db, int(row.id), int(chapter.id), user_id=int(user_id))
+                chapter_result = await MaterialService(db).ensure_chapter_content(
+                    int(row.id), int(chapter.id), user_id=int(user_id))
+            text = chapter_result['content'] if chapter_result is not None else row.content or ''
             offset, length = args.get('offset', 0), args.get('length', 4000)
             from app.services.material_image_service import list_material_images, rewrite_material_image_links
             payload = {'material_id': row.id, 'title': row.title,
@@ -182,6 +194,25 @@ async def execute_coach_read_tool(user_id: int, name: str, args: dict[str, Any],
                     'images': (await list_material_images(
                         db, user_id=user_id, material_id=int(row.id), include_dimensions=False))[:20],
                     'total_chars': len(text), 'content_status': row.content_status}
+            if chapter_result is not None:
+                payload.update({key: chapter_result[key] for key in (
+                    'chapter_id', 'page_start', 'page_end', 'content_status', 'is_scanned')})
+                import re
+                start_page, end_page = chapter_result['page_start'], chapter_result['page_end']
+                if start_page is not None:
+                    payload['images'] = [image for image in payload['images']
+                        if (match := re.match(r'pdf_images/p(\d+)_', image.get('asset_path', '')))
+                        and int(start_page) <= int(match.group(1)) <= int(end_page or start_page)]
+            elif row.content_status == 'partial':
+                from app.models.material import Chapter
+                chapters = (await db.scalars(select(Chapter).where(
+                    Chapter.material_id == row.id, Chapter.parent_id.is_(None)
+                ).order_by(Chapter.order_index, Chapter.id))).all()
+                payload['is_excerpt'] = True
+                payload['chapters'] = [{'chapter_id': ch.id, 'title': ch.title,
+                    'page_start': ch.page_start, 'page_end': ch.page_end,
+                    'content_status': ch.content_status} for ch in chapters]
+                payload['hint'] = '这是长 PDF 的目录/样本，不是全文；请指定 chapter_id 按需读取目标章。'
             if row.content_status == 'image':
                 payload['hint'] = f"调用 inspect_material_image(material_id={row.id}) 直接查看原图。"
             return payload

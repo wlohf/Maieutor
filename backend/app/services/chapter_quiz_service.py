@@ -163,6 +163,13 @@ async def _failure(db, uid, row_id, token, status):
 
 
 async def start_quiz(db, uid, chapter_id, attempt_id, session_id=None):
+    chapter = await owned_chapter(db, uid, chapter_id)
+    if not (chapter.content or "").strip():
+        from app.services.chapter_prep_service import schedule_chapter_prefetch
+        from app.services.material_service import MaterialService
+        await schedule_chapter_prefetch(db, int(chapter.material_id), int(chapter.id), user_id=int(uid))
+        await MaterialService(db).ensure_chapter_content(int(chapter.material_id), int(chapter.id), user_id=int(uid))
+    # Preparation commits separately; acquire the quiz mutation lock afterwards.
     await lock_user_mutation(db, uid)
     chapter = await owned_chapter(db, uid, chapter_id)
     if session_id is not None:

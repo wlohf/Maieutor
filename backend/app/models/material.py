@@ -1,7 +1,7 @@
 """学习资料相关模型"""
 import hashlib
 
-from sqlalchemy import Boolean, Column, Integer, JSON, String, Text, DateTime, ForeignKey, Float, UniqueConstraint, event
+from sqlalchemy import Boolean, Column, Integer, JSON, String, Text, DateTime, ForeignKey, Float, UniqueConstraint, event, SmallInteger, Index, CheckConstraint
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func, false
 from app.database import Base
@@ -31,6 +31,7 @@ class Material(Base):
     doc_role = Column(String(24), nullable=False, default="textbook", server_default="textbook", index=True, comment="资料角色: textbook, notes, exam, reference")
     doc_role_source = Column(String(16), nullable=False, default="auto", server_default="auto", comment="角色来源: auto, manual")
     page_count = Column(Integer, nullable=True, comment="PDF 总页数")
+    pdf_text_layer = Column(Boolean, nullable=True, comment="Native text-layer probe; NULL means unverified")
     book_mindmap_source = Column(Text, nullable=True, comment="全书静态大纲思维导图源码")
     dynamic_roadmap_json = Column(Text, nullable=True, comment="AI 动态推荐学习路线 JSON")
     created_at = Column(DateTime, server_default=func.now(), comment="创建时间")
@@ -63,6 +64,7 @@ class Chapter(Base):
     page_start = Column(Integer, nullable=True, comment="PDF 起始页（1-based）")
     page_end = Column(Integer, nullable=True, comment="PDF 结束页（1-based）")
     content_status = Column(String(20), nullable=False, default="ready", server_default="ready", comment="章节正文提取状态: pending, ready, scanned, failed")
+    prepared_content_hash = Column(String(64), nullable=True)
     mindmap_source = Column(Text, nullable=True, comment="本章定稿细粒度思维导图源码")
     mindmap_updated_at = Column(DateTime, nullable=True, comment="本章导图最后更新时间")
     order_index = Column(Integer, comment="章节顺序")
@@ -77,6 +79,33 @@ class Chapter(Base):
     study_sessions = relationship("StudySession", back_populates="chapter")
     pomodoros = relationship("Pomodoro", back_populates="chapter")
     notes = relationship("Note", back_populates="chapter")
+
+
+class ChapterPrepJob(Base):
+    """Restart-safe local PDF preparation; no model calls in this queue."""
+    __tablename__ = "chapter_prep_jobs"
+    __table_args__ = (
+        UniqueConstraint("material_id", "chapter_id", "stage", name="uq_chapter_prep_job_stage"),
+        CheckConstraint("status IN ('queued', 'running', 'ready', 'failed', 'cancelled')", name="ck_chapter_prep_job_status"),
+        CheckConstraint("attempts >= 0", name="ck_chapter_prep_job_attempts"),
+        Index("ix_chapter_prep_claim", "status", "priority", "sequence_hint", "available_at"),
+        Index("ix_chapter_prep_lease", "status", "lease_expires_at"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    material_id = Column(Integer, ForeignKey("materials.id", ondelete="CASCADE"), nullable=False, index=True)
+    chapter_id = Column(Integer, ForeignKey("chapters.id", ondelete="CASCADE"), nullable=False, index=True)
+    stage = Column(String(24), nullable=False, default="prepare", server_default="prepare")
+    priority = Column(SmallInteger, nullable=False, default=50, server_default="50")
+    sequence_hint = Column(Integer, nullable=False, default=0, server_default="0")
+    status = Column(String(16), nullable=False, default="queued", server_default="queued")
+    lease_owner = Column(String(120), nullable=True)
+    lease_expires_at = Column(DateTime, nullable=True)
+    attempts = Column(Integer, nullable=False, default=0, server_default="0")
+    last_error = Column(Text, nullable=True)
+    available_at = Column(DateTime, nullable=False, server_default=func.now())
+    created_at = Column(DateTime, nullable=False, server_default=func.now())
+    updated_at = Column(DateTime, nullable=False, server_default=func.now(), onupdate=func.now())
 
 
 class ChapterLearningState(Base):

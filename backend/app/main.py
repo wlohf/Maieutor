@@ -235,6 +235,8 @@ async def lifespan(app: FastAPI):
     knowledge_projection_worker = None
     coach_idle_digest_worker = None
     memory_index_worker = None
+    chapter_prep_worker = None
+    app.state.chapter_prep_worker = None
     app.state.memory_index_worker = None
     app.state.coach_idle_digest_worker = None
     app.state.projection_outbox_worker = None
@@ -394,6 +396,14 @@ async def lifespan(app: FastAPI):
         # Start lifecycle workers only after startup maintenance and RAG
         # initialization have completed. The surrounding finally still closes
         # the DB if setup fails after this point.
+        if settings.CHAPTER_PREP_WORKER_ENABLED and settings.ENVIRONMENT.lower() not in {"test", "testing"}:
+            from app.services.chapter_prep_worker import ChapterPrepWorker
+            chapter_prep_worker = ChapterPrepWorker(
+                async_session_maker, poll_interval_seconds=settings.CHAPTER_PREP_POLL_SECONDS,
+                idle_seconds=settings.CHAPTER_PREP_IDLE_SECONDS,
+            )
+            app.state.chapter_prep_worker = chapter_prep_worker
+            chapter_prep_worker.start()
         agent_job_recovery_worker = create_agent_job_recovery_worker(async_session_maker)
         app.state.agent_job_recovery_worker = agent_job_recovery_worker
         agent_job_recovery_worker.start()
@@ -485,6 +495,8 @@ async def lifespan(app: FastAPI):
             await drain_background_runners(timeout=BACKGROUND_DRAIN_TIMEOUT_SECONDS)
         except Exception as exc:
             logger.warning("后台任务收尾失败: %s", safe_exception_summary(exc))
+        if chapter_prep_worker is not None:
+            await chapter_prep_worker.stop()
         if coach_idle_digest_worker is not None:
             try:
                 await coach_idle_digest_worker.stop()
@@ -613,6 +625,8 @@ async def health():
         ("agent_runtime_worker", _agent_runtime_worker_allowed()),
         ("knowledge_extraction_worker", _knowledge_extraction_worker_allowed()),
         ("knowledge_projection_worker", _knowledge_projection_worker_allowed()),
+        ("chapter_prep_worker", settings.CHAPTER_PREP_WORKER_ENABLED
+         and settings.ENVIRONMENT.lower() not in {"test", "testing"}),
     )
     healthy = True
     for name, required in checks:

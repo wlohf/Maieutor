@@ -58,8 +58,14 @@ class MaterialImageEndpointsTests(archive_tests.MaterialArchiveAndFileTests):
     async def test_pdf_images_are_added_before_retrieval_projection(self):
         pdf = io.BytesIO()
         Image.new("RGB", (140, 100), "blue").save(pdf, "PDF")
-        with patch("app.services.material_service.extract_text_isolated",
-                   return_value="[第 1 页]\nA diagram explained here.\n[第 2 页]\nOther text"):
+        # This case exercises native-text upload ordering; scan detection has
+        # separate coverage. The PIL-only PDF fixture itself has no text layer.
+        with (
+            patch("app.services.material_service.extract_pdf_toc_fast_isolated",
+                  return_value={"page_count": 2, "entries": [], "is_scanned": False}),
+            patch("app.services.material_service.extract_text_isolated",
+                  return_value="[第 1 页]\nA diagram explained here.\n[第 2 页]\nOther text"),
+        ):
             response = await self.client.post("/api/materials/upload",
                 files={"file": ("book.pdf", pdf.getvalue(), "application/pdf")},
                 data={"title": "Book", "sync_to_rag": "false"})

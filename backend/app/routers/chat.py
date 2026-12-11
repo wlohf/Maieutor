@@ -272,7 +272,7 @@ async def _load_materials(ids: List[int], db: AsyncSession, user_id: int) -> Lis
     out = []
     for mid in ids:
         m = mat_map.get(mid)
-        if m and (m.content or m.content_status == "image" or
+        if m and (m.content or m.content_status in ("image", "partial") or
                   (m.file_type or "").lower() in {"png", "jpg", "jpeg", "gif", "webp", "svg"}):
             out.append({"id": m.id, "title": m.title, "content": m.content or "",
                         "file_type": m.file_type, "content_status": m.content_status})
@@ -320,8 +320,8 @@ async def _build_system_prompt_with_rag(
 
     threshold = settings.SMALL_MATERIAL_THRESHOLD
 
-    small_materials = [m for m in materials_data if len(m["content"]) <= threshold]
-    large_materials = [m for m in materials_data if len(m["content"]) > threshold]
+    small_materials = [m for m in materials_data if m.get("content_status") != "partial" and len(m["content"]) <= threshold]
+    large_materials = [m for m in materials_data if m.get("content_status") == "partial" or len(m["content"]) > threshold]
 
     builder = context_builder if context_builder is not None else ContextBuilder()
 
@@ -335,7 +335,8 @@ async def _build_system_prompt_with_rag(
             record_pages(mat["id"], excerpt)
             builder.add(f"material:{mat['id']}", "material", {"title": mat["title"],
                 "text": rewrite_material_image_links(int(mat["id"]), excerpt),
-                "truncated": len(excerpt) < len(mat["content"]),
+                "truncated": mat.get("content_status") == "partial" or len(excerpt) < len(mat["content"]),
+                "content_status": mat.get("content_status"),
                 "retrieval_mode": "fallback_excerpt"}, priority=85, truncatable=True)
 
     # 小资料：全文注入，但明确标记为不可信资料上下文，防止资料内 prompt injection 越权。

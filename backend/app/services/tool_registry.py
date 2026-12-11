@@ -132,6 +132,7 @@ COACH_READ_TOOLS['web_search'] = ToolSpec(
 
 class MaterialReadArguments(ToolArguments):
     material_id: int = Field(gt=0, description="必填：要阅读的资料ID，必须是正整数")
+    chapter_id: int | None = Field(default=None, gt=0, description="可选：按需读取本资料的指定章节")
     offset: int = Field(default=0, ge=0)
     length: int = Field(default=4000, ge=1, le=10000, description="读取字符数，最大10000")
 
@@ -221,7 +222,7 @@ COACH_READ_TOOLS.update({
         'inspect_material_image',
         '读取并视觉查看资料中的原图或局部区域（支持独立图片、Markdown/HTML 配图和 PDF 内嵌插图；传入归一化 crop=[x, y, w, h] 可放大看清局部细节；SVG 会直接返回矢量源码结构）。',
         MaterialImageInspectArguments, label='资料原图', result_cap=14000),
-    'read_material': ToolSpec('read_material', '阅读资料正文：material_id 为必填正整数，offset 从0开始，length 最大10000字符',
+    'read_material': ToolSpec('read_material', '阅读资料正文：material_id 必填；长 PDF 用 chapter_id 按需提取并阅读指定章，offset 从0开始，length 最大10000字符',
                               MaterialReadArguments, label='读资料原文'),
     'search_conversations': ToolSpec('search_conversations',
         '搜索自己的对话记录，包括已压缩的早期消息', SearchConversationArguments, label='查历史对话'),

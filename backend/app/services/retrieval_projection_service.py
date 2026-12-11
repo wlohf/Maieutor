@@ -15,14 +15,14 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any, AsyncIterator, Optional, Sequence
 
-from sqlalchemy import delete, select, update, case
+from sqlalchemy import delete, select, update, case, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.rag_service import RAGService, get_rag_service, load_rag_settings
 from app.config import settings
 from app.services.background_runner import material_projection_runner
 from app.models.chat import ChatProject, ChatProjectMaterial
-from app.models.material import Material
+from app.models.material import Material, Chapter
 from app.models.retrieval import RetrievalProjection, RetrievalProjectionChunk
 from app.services.material_retrieval_backend import _chunk_material_text
 from app.utils.dialect import conflict_insert
@@ -363,6 +363,93 @@ class RetrievalProjectionService:
                 )
             )
 
+    async def upsert_chapter_chunks(
+        self, material: Material, chapter: Chapter, user_id: int, *, commit: bool = True, lazy_pdf: bool = False,
+    ) -> dict[str, Any]:
+        """Replace only this chapter's SQL chunks; never call embedding or AI APIs."""
+        if int(material.user_id) != int(user_id) or int(chapter.material_id) != int(material.id):
+            raise PermissionError("Chapter projection ownership mismatch")
+        async with serialized_retrieval_mutation(self.db, user_id=int(user_id)):
+            canonical = await self.db.scalar(select(Material).where(
+                Material.id == int(material.id), Material.user_id == int(user_id),
+            ).with_for_update().execution_options(populate_existing=True))
+            owned = await self.db.scalar(select(Chapter).where(
+                Chapter.id == int(chapter.id), Chapter.material_id == int(material.id),
+            ).execution_options(populate_existing=True))
+            if canonical is None or owned is None:
+                raise LookupError("Chapter or material was deleted during preparation")
+            return await self._upsert_chapter_chunks_locked(canonical, owned, int(user_id), commit=commit, lazy_pdf=lazy_pdf)
+
+    async def _upsert_chapter_chunks_locked(
+        self, material: Material, chapter: Chapter, user_id: int, *, commit: bool = True, lazy_pdf: bool = False,
+    ) -> dict[str, Any]:
+        projection = await self._ensure_projection(user_id, int(material.id), operation="refresh")
+        lazy_pdf = lazy_pdf or material.content_status == "partial" or projection.last_operation == "chapter_refresh"
+        config = retrieval_configuration(self.rag, user_id=user_id)
+        chunks = await asyncio.to_thread(_chunk_material_text, str(chapter.content or ""))
+        existing = list((await self.db.scalars(select(RetrievalProjectionChunk).where(
+            RetrievalProjectionChunk.projection_id == int(projection.id),
+            RetrievalProjectionChunk.chapter_id == int(chapter.id),
+        ).order_by(RetrievalProjectionChunk.chunk_index))).all())
+        hashes = [_sha256(text) for text in chunks]
+        unchanged = (len(existing) == len(hashes)
+                     and all(row.chunk_hash == digest and row.page_start == chapter.page_start
+                             and row.page_end == chapter.page_end
+                             for row, digest in zip(existing, hashes)))
+        content_hash = _sha256(str(material.content or "").strip())
+        signature = _source_signature(material, content_hash)
+        if projection.source_signature and projection.source_signature != signature and projection.status != "pending":
+            projection.source_version = int(projection.source_version) + 1
+        if not unchanged:
+            await self.db.execute(delete(RetrievalProjectionChunk).where(
+                RetrievalProjectionChunk.projection_id == int(projection.id),
+                RetrievalProjectionChunk.chapter_id == int(chapter.id),
+            ))
+        # Remove a lazy preview, but preserve full-body chunks of ordinary
+        # materials: preparing one chapter must not hide all the other text.
+        if lazy_pdf:
+            await self.db.execute(delete(RetrievalProjectionChunk).where(
+                RetrievalProjectionChunk.projection_id == int(projection.id),
+                RetrievalProjectionChunk.chapter_id.is_(None),
+            ))
+        if not unchanged:
+            last_index = await self.db.scalar(select(func.max(RetrievalProjectionChunk.chunk_index)).where(
+                RetrievalProjectionChunk.projection_id == int(projection.id),
+            ))
+            base = int(last_index) + 1 if last_index is not None else 0
+            for index, (text, digest) in enumerate(zip(chunks, hashes)):
+                self.db.add(RetrievalProjectionChunk(
+                    projection_id=int(projection.id), user_id=int(user_id), source_type=SOURCE_TYPE,
+                    source_id=int(material.id), source_version=int(projection.source_version),
+                    chapter_id=int(chapter.id), page_start=chapter.page_start, page_end=chapter.page_end,
+                    chunk_index=base + index, chunk_hash=digest, text=text,
+                ))
+        await self.db.flush()
+        # Completing the book changes its canonical digest, not the text in
+        # previously prepared chunks. Adopt the generation without re-extraction.
+        await self.db.execute(update(RetrievalProjectionChunk).where(
+            RetrievalProjectionChunk.projection_id == int(projection.id),
+            RetrievalProjectionChunk.source_version != int(projection.source_version),
+        ).values(source_version=int(projection.source_version)).execution_options(synchronize_session=False))
+        projection.chunk_count = int(await self.db.scalar(select(func.count()).select_from(
+            RetrievalProjectionChunk).where(RetrievalProjectionChunk.projection_id == int(projection.id))) or 0)
+        projection.content_hash = content_hash
+        projection.source_signature = signature
+        projection.configuration_fingerprint = str(config["fingerprint"])
+        projection.embedding_model = str(config["embedding_model"])
+        projection.chunk_size, projection.chunk_overlap = int(config["chunk_size"]), int(config["chunk_overlap"])
+        projection.vector_chunk_count = 0
+        projection.status = "ready"
+        projection.last_operation = "chapter_refresh" if lazy_pdf else "refresh"
+        projection.indexed_version = int(projection.source_version)
+        projection.last_error = None
+        projection.last_indexed_at = _utcnow()
+        if commit:
+            await self.db.commit()
+        else:
+            await self.db.flush()
+        return serialize_projection(projection) or {}
+
     async def _ensure_projection(
         self,
         user_id: int,
@@ -450,6 +537,28 @@ class RetrievalProjectionService:
         material_id = int(material.id)
         if int(material.user_id) != int(user_id):
             raise PermissionError("Cannot project a material owned by another user")
+
+        # A retry/rebuild must reconstruct prepared chapter manifests rather
+        # than overwrite them with the 6,000-character lazy upload preview.
+        prepared = list((await self.db.scalars(select(Chapter).where(
+            Chapter.material_id == material_id, Chapter.prepared_content_hash.is_not(None),
+            Chapter.content_status == "ready",
+        ).order_by(Chapter.order_index, Chapter.id))).all())
+        if prepared:
+            projection = await self._ensure_projection(user_id, material_id, operation=operation)
+            lazy_pdf = material.content_status == "partial" or projection.last_operation == "chapter_refresh"
+            if not lazy_pdf:
+                # Fully loaded documents retain their complete searchable body.
+                await self._replace_chunks(projection, await asyncio.to_thread(
+                    _chunk_material_text, str(material.content or "")))
+            elif force:
+                await self._replace_chunks(projection, [])
+            result = {}
+            for chapter in prepared:
+                result = await self._upsert_chapter_chunks_locked(
+                    material, chapter, user_id, commit=False, lazy_pdf=lazy_pdf)
+            await self.db.commit()
+            return result
 
         content = str(material.content or "")
         content_hash = _sha256(content.strip())

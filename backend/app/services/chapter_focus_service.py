@@ -80,6 +80,17 @@ async def build_chapter_focus_context(
     prev_title = siblings[pos_idx - 1].title if pos_idx > 0 else "无（本书起始章）"
     next_title = siblings[pos_idx + 1].title if pos_idx + 1 < len(siblings) else "无（本书末章）"
 
+    # Persist the new foreground target before extraction. A scheduler failure
+    # must not prevent the foreground request from loading its chapter.
+    try:
+        from app.services.chapter_prep_service import schedule_chapter_prefetch
+        await schedule_chapter_prefetch(db, int(material.id), int(chapter.id), user_id=int(user_id))
+    except Exception as exc:
+        await db.rollback()
+        logger.warning("章节预取调度失败: %s", safe_exception_summary(exc))
+        await db.refresh(material)
+        await db.refresh(chapter)
+
     # Lazily extract ONLY this chapter's PDF pages / slice on demand.
     subchapters: list[dict[str, Any]] = []
     is_scanned = False

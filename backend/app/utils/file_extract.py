@@ -98,6 +98,7 @@ class _XhtmlToMarkdown(HTMLParser):
 
 def extract_pdf_embedded_images(
     file_path: Path, assets_dir: Path, *, max_images: int = 40, min_dimension: int = 80,
+    page_start: int | None = None, page_end: int | None = None,
 ) -> list[dict]:
     """Best-effort bounded PDF figure extraction; malformed figures are isolated."""
     import hashlib
@@ -116,7 +117,11 @@ def extract_pdf_embedded_images(
         # Do not follow any pre-existing alias, including the extraction directory.
         if assets_dir.is_symlink() or assets_dir.parent.is_symlink() or directory.is_symlink():
             return results
-        for page_no in range(len(reader.pages)):
+        start = max(1, int(page_start)) if page_start is not None else 1
+        end = min(len(reader.pages), int(page_end)) if page_end is not None else len(reader.pages)
+        if end < start:
+            return results
+        for page_no in range(start - 1, end):
             try:
                 page_images = reader.pages[page_no].images
                 for idx in range(len(page_images)):
@@ -156,6 +161,17 @@ def extract_pdf_embedded_images(
     except Exception:
         pass
     return results
+
+
+def _extract_pdf_chapter_images(file_path, assets_dir, page_start, page_end):
+    return extract_pdf_embedded_images(file_path, assets_dir, page_start=page_start,
+                                       page_end=page_end, max_images=200)
+
+
+def extract_pdf_chapter_images_isolated(file_path, assets_dir, page_start, page_end):
+    """Bound image decoding just like text parsing, including on cancellation."""
+    return run_in_killable_subprocess(_extract_pdf_chapter_images,
+                                     (file_path, assets_dir, page_start, page_end), 15.0)
 
 
 def _extract_pptx(file_path: Path, max_chars: int) -> Optional[str]:

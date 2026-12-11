@@ -329,6 +329,9 @@ async def create_conversation(
     db.add(conv)
     await db.flush()
     await db.refresh(conv)
+    if conv.chapter_id is not None and conv.material_id is not None:
+        from app.services.chapter_prep_service import schedule_chapter_prefetch
+        await schedule_chapter_prefetch(db, int(conv.material_id), int(conv.chapter_id), user_id=int(current_user.id))
     return {
         "id": conv.id,
         "title": conv.title,
@@ -691,6 +694,9 @@ async def update_conversation(
 
     await db.flush()
     await db.refresh(conv)
+    if ("chapter_id" in fields_set or "material_id" in fields_set) and conv.chapter_id is not None:
+        from app.services.chapter_prep_service import schedule_chapter_prefetch
+        await schedule_chapter_prefetch(db, int(conv.material_id), int(conv.chapter_id), user_id=int(current_user.id))
     return {
         "id": conv.id,
         "title": conv.title,

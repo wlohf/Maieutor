@@ -361,6 +361,9 @@ class Settings(BaseSettings):
     MATERIAL_ARCHIVE_MAX_UNCOMPRESSED_MB: int = Field(default=50, ge=5, le=500)
     PDF_LAZY_PAGE_THRESHOLD: int = Field(default=40, ge=5, le=2000)
     PDF_LAZY_SIZE_MB: int = Field(default=5, ge=1, le=200)
+    CHAPTER_PREP_WORKER_ENABLED: bool = True
+    CHAPTER_PREP_POLL_SECONDS: float = Field(default=2.0, ge=0.1, le=60.0)
+    CHAPTER_PREP_IDLE_SECONDS: float = Field(default=5.0, ge=0.1, le=60.0)
     CHAPTER_SUBSPLIT_CHARS: int = Field(default=25_000, ge=4_000, le=200_000)
 
     # App Update
