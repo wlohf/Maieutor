@@ -1,40 +1,36 @@
-import { Suspense, lazy, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
-import { useNavigate, useSearchParams } from 'react-router-dom'
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { CalendarDays, CalendarRange, Check, Layers, Sparkles } from 'lucide-react'
+import { Button, Notice, ProgressBar, ProgressRing, Skeleton, Textarea, toast } from '../../ui'
 import {
-  CalendarDays,
-  CalendarPlus,
-  Check,
-  ChevronLeft,
-  ChevronRight,
-  Lightbulb,
-  ListPlus,
-  MessageSquareText,
-  NotebookPen,
-  Plus,
-  ScanEye,
-  Sparkles,
-  Undo2,
-} from 'lucide-react'
-import { Button, Empty, IconButton, Notice, ProgressBar, Skeleton, Textarea, toast } from '../../ui'
-import { listPlans, type PlanItem } from '../../services/planApi'
+  generatePeriodPlan,
+  getPeriodOverview,
+  type PlanContextSources,
+  type PlanSaveSource,
+  type PlanScope,
+} from '../../services/planApi'
 import { generateDailyPlan } from '../../services/learningApi'
-import { generateFeynmanProbe, type FeynmanProbeResult } from '../../services/feynmanProbeApi'
 import { confirmCoachNudgeDraft, getCoachNudgeDraft } from '../../services/coachApi'
 import { getApiErrorMessage } from '../../services/apiClient'
 import { usePageChrome } from '../../app/shell/shellStore'
-import { addDays, formatMonth, formatWeekday, fromLocalDay, localDay } from '../../lib/dates'
+import { formatMonth, localDay } from '../../lib/dates'
+import { tr, trf } from '../../i18n'
 import type { MarkdownLiveEditorHandle } from '../../ui/MarkdownLiveEditor'
 import {
-  appendTasks,
   dayTitle,
+  formatDateRange,
+  formatWeekHeading,
+  isMonthKey,
   isPlainDay,
+  isWeekKey,
+  isoWeekBounds,
+  isoWeekKeyForDay,
   mergeGenerated,
-  monthGrid,
-  monthRange,
+  monthBounds,
   previewOf,
-  shiftMonth,
-  toggleLine,
+  primaryMonthForWeek,
+  statsOf,
 } from './planModel'
 import { usePlanDoc } from './usePlanDoc'
 import { dayPlanContents } from './planTaskSource'
@@ -42,126 +38,350 @@ import { useOfflineGoalTasks, type OfflineGoalTaskItem } from '../../hooks/useOf
 import { EvalDialog } from '../learning/EvalDialog'
 import { requiresTaskEvaluation } from '../learning/taskEvaluation'
 import { syncEngine } from '../../sync/SyncEngine'
+import { PlanRail, type DayCellMeta } from './PlanRail'
+import { AiAttributionBanner, NorthStarStrip, type AiAttributionInfo } from './PlanContextStrip'
 import s from './plans.module.css'
 
-const MarkdownLiveEditor = lazy(() => import('../../ui/MarkdownLiveEditor').then(m => ({ default: m.MarkdownLiveEditor })))
+const MarkdownLiveEditor = lazy(() =>
+  import('../../ui/MarkdownLiveEditor').then(m => ({ default: m.MarkdownLiveEditor })),
+)
 
-const WEEK = Array.from({ length: 7 }, (_, i) => formatWeekday(addDays('2026-10-12', i), 'short'))
+function parseScope(raw: string | null): PlanScope {
+  if (raw === 'month' || raw === 'week' || raw === 'day') return raw
+  return 'day'
+}
 
 export function PlansPage() {
-  const navigate = useNavigate()
   const qc = useQueryClient()
   const [params, setParams] = useSearchParams()
   const today = localDay()
+  const todayMonth = today.slice(0, 7)
+  const todayWeek = useMemo(() => isoWeekKeyForDay(today), [today])
+
+  const scope = parseScope(params.get('scope'))
   const day = isPlainDay(params.get('date')) ? params.get('date')! : today
-  const [month, setMonth] = useState(day.slice(0, 7))
+  const rawPeriod = params.get('period')
+
+  const activeMonthKey = useMemo(() => {
+    if (scope === 'month' && isMonthKey(rawPeriod)) return rawPeriod
+    if (scope === 'week' && isWeekKey(rawPeriod)) return primaryMonthForWeek(rawPeriod)
+    return day.slice(0, 7)
+  }, [scope, rawPeriod, day])
+
+  const activeWeekKey = useMemo(() => {
+    if (scope === 'week' && isWeekKey(rawPeriod)) return rawPeriod
+    return isoWeekKeyForDay(day)
+  }, [scope, rawPeriod, day])
+
+  const activeDocKey = scope === 'month' ? activeMonthKey : scope === 'week' ? activeWeekKey : day
+  const docOwnerMonth = scope === 'month' ? activeMonthKey : scope === 'week' ? primaryMonthForWeek(activeWeekKey) : day.slice(0, 7)
+
+  const [month, setMonth] = useState(docOwnerMonth)
   const [railOpen, setRailOpen] = useState(false)
   const [generating, setGenerating] = useState(false)
-  const [probing, setProbing] = useState(false)
-  const [probe, setProbe] = useState<FeynmanProbeResult | null>(null)
-  const [newTask, setNewTask] = useState('')
+  const [scrolled, setScrolled] = useState(false)
+  const [attribution, setAttribution] = useState<AiAttributionInfo | null>(null)
   const editorRef = useRef<MarkdownLiveEditorHandle | null>(null)
-  const activeDay = useRef(day)
-  activeDay.current = day
+  const scrollRef = useRef<HTMLDivElement | null>(null)
+  const activeTargetId = `${scope}:${activeDocKey}`
+  const activeTargetRef = useRef(activeTargetId)
+  activeTargetRef.current = activeTargetId
 
-  // Keep the visible month on the selected day.
-  useEffect(() => setMonth(day.slice(0, 7)), [day])
-  useEffect(() => setProbe(null), [day])
+  // Reset scroll glass & dismiss stale AI attribution when switching period.
+  useEffect(() => {
+    setScrolled(false)
+    scrollRef.current?.scrollTo?.({ top: 0 })
+    setAttribution(prev => (prev && `${prev.scope}:${prev.key}` === activeTargetId ? prev : null))
+  }, [activeTargetId])
 
-  const range = monthRange(month)
-  const rangeKey = useMemo(() => ['plans', range.start, range.end] as const, [range.start, range.end])
-  const plans = useQuery({ queryKey: rangeKey, queryFn: () => listPlans(range.start, range.end), staleTime: 30_000 })
-  // The selected day may be outside the visible month (e.g. deep link); fetch it on its own.
-  const dayInRange = day >= range.start && day <= range.end
-  const single = useQuery({
-    queryKey: ['plans', day, day],
-    queryFn: () => listPlans(day, day),
-    enabled: !dayInRange,
+  // Keep visible calendar month aligned when navigating via day/month changes.
+  useEffect(() => {
+    if (scope === 'day') {
+      setMonth(day.slice(0, 7))
+    } else if (scope === 'month') {
+      setMonth(activeMonthKey)
+    } else if (scope === 'week') {
+      // Only shift calendar month if the active week does not overlap the current visible month.
+      const bounds = isoWeekBounds(activeWeekKey)
+      setMonth(prev => {
+        if (!bounds) return primaryMonthForWeek(activeWeekKey)
+        const mBounds = monthBounds(prev)
+        const overlaps = bounds.start <= mBounds.end && bounds.end >= mBounds.start
+        return overlaps ? prev : primaryMonthForWeek(activeWeekKey)
+      })
+    }
+  }, [scope, day, activeMonthKey, activeWeekKey])
+
+  const overviewQuery = useQuery({
+    queryKey: ['plans', 'overview', month],
+    queryFn: () => getPeriodOverview(month),
     staleTime: 30_000,
   })
-  const planByDay = useMemo(() => new Map((plans.data ?? []).map(p => [p.date, p])), [plans.data])
-  const serverPlan = dayInRange ? planByDay.get(day) : single.data?.[0]
-  const loadingDoc = dayInRange ? plans.isLoading : single.isLoading
-  const docError = dayInRange ? plans.isError : single.isError
-  const doc = usePlanDoc(day, serverPlan, !loadingDoc && !docError, dayInRange ? rangeKey : ['plans', day, day])
+
+  const sameMonthAsOverview = docOwnerMonth === month
+  const docOverviewQuery = useQuery({
+    queryKey: ['plans', 'overview', docOwnerMonth],
+    queryFn: () => getPeriodOverview(docOwnerMonth),
+    enabled: !sameMonthAsOverview,
+    staleTime: 30_000,
+  })
+
+  const activeOverview = sameMonthAsOverview
+    ? overviewQuery.data
+    : (docOverviewQuery.data ?? overviewQuery.data)
+
+  const serverPlan = useMemo(() => {
+    if (!activeOverview) return undefined
+    if (scope === 'month') {
+      if (activeOverview.month_plan.period_key === activeMonthKey) {
+        return { content: activeOverview.month_plan.content, version: activeOverview.month_plan.version }
+      }
+      const match = activeOverview.recent_months.find(m => m.period_key === activeMonthKey)
+      return match ? { content: match.content, version: match.version } : undefined
+    }
+    if (scope === 'week') {
+      const fromVisible = overviewQuery.data?.weeks.find(w => w.period_key === activeWeekKey)
+      const match = fromVisible ?? activeOverview.weeks.find(w => w.period_key === activeWeekKey)
+      return match ? { content: match.content, version: match.version } : undefined
+    }
+    const dayMatch = activeOverview.days.find(d => d.date === day)
+    return dayMatch ? { content: dayMatch.content, version: dayMatch.version } : undefined
+  }, [activeOverview, overviewQuery.data, scope, activeMonthKey, activeWeekKey, day])
+
+  const activeQuery = sameMonthAsOverview ? overviewQuery : docOverviewQuery
+  const loadingDoc = activeQuery.isLoading
+  const docError = activeQuery.isError
+
+  const docTarget = useMemo(() => ({ scope, key: activeDocKey }), [scope, activeDocKey])
+  const doc = usePlanDoc(docTarget, serverPlan, !loadingDoc && !docError)
 
   const { goalTasks: offlineTasks, updateGoalTask } = useOfflineGoalTasks()
   const [evalTask, setEvalTask] = useState<OfflineGoalTaskItem | null>(null)
   const refreshEvaluation = () => {
-    for (const queryKey of [['day-progress'], ['learning'], ['goals'], ['agent', 'goal-context'], ['plans']]) {
-      void qc.invalidateQueries({ queryKey })
-    }
+    void qc.invalidateQueries({ queryKey: ['agent', 'goal-context'] })
+    void qc.invalidateQueries({ queryKey: ['learning', 'dashboard'] })
+    void qc.invalidateQueries({ queryKey: ['goals'] })
   }
-  const offlineDayTasks = offlineTasks.filter(task => task.planned_date === day)
-  const taskSource = dayPlanContents(doc.content, offlineDayTasks)
-  const taskByDay = useMemo(() => {
-    const grouped = new Map<string, typeof offlineTasks>()
+
+  const dayOfflineTasks = useMemo(
+    () => offlineTasks.filter(task => task.planned_date === day),
+    [offlineTasks, day],
+  )
+  const canonicalDay = useMemo(
+    () => (scope === 'day' ? dayPlanContents(doc.content, dayOfflineTasks) : { tasks: [], notes: [], done: 0, total: 0, ratio: 0 }),
+    [scope, doc.content, dayOfflineTasks],
+  )
+  const canonicalTasks = canonicalDay.tasks
+
+  // Aggregate per-day rail metadata from overview days + canonical offline tasks + active day live edits.
+  const dayMetaByDate = useMemo(() => {
+    const map = new Map<string, DayCellMeta>()
+    const tasksByDate = new Map<string, OfflineGoalTaskItem[]>()
     for (const task of offlineTasks) {
       if (!task.planned_date) continue
-      const list = grouped.get(task.planned_date) ?? []
+      const list = tasksByDate.get(task.planned_date) ?? []
       list.push(task)
-      grouped.set(task.planned_date, list)
+      tasksByDate.set(task.planned_date, list)
     }
-    const result = new Map<string, ReturnType<typeof dayPlanContents>>()
-    for (const date of new Set([...planByDay.keys(), ...grouped.keys()])) {
-      result.set(date, dayPlanContents(
-        planByDay.get(date)?.content || '', grouped.get(date) ?? [],
-      ))
-    }
-    return result
-  }, [offlineTasks, planByDay])
-  const { tasks, notes } = taskSource
-  const stats = taskSource
-  const title = dayTitle(day, today)
 
-  const coachAttempt = params.get('coach_attempt')?.trim() || null
-  const coachNudge = params.get('coach_nudge')?.trim() || null
+    const overviewDays = new Map((overviewQuery.data?.days ?? []).map(d => [d.date, d]))
+    const dates = new Set<string>([...overviewDays.keys(), ...tasksByDate.keys()])
+    if (scope === 'day') dates.add(day)
+
+    for (const date of dates) {
+      const isLive = scope === 'day' && date === day
+      const row = overviewDays.get(date)
+      const content = isLive ? doc.content : (row?.content ?? '')
+      const linkedTasks = tasksByDate.get(date) ?? []
+      const mdStats = isLive ? statsOf(content) : { total: row?.checklist_total ?? 0, done: row?.checklist_done ?? 0 }
+      const preview = isLive ? previewOf(content) : (row?.preview ?? previewOf(content))
+
+      // Prefer canonical goal task progress when present, otherwise Markdown checklist progress.
+      let total = mdStats.total
+      let done = mdStats.done
+      if (linkedTasks.length > 0) {
+        const canonical = dayPlanContents(content, linkedTasks)
+        total = canonical.total + canonical.notes.length
+        done = canonical.done + canonical.notes.filter(n => n.done).length
+      }
+
+      const hasPlan = Boolean(content.trim()) || linkedTasks.length > 0
+      map.set(date, {
+        hasPlan,
+        total,
+        done,
+        preview,
+        firstTaskTitle: linkedTasks[0]?.title,
+      })
+    }
+    return map
+  }, [overviewQuery.data?.days, offlineTasks, scope, day, doc.content])
+
+  // Upstream Month / Week content for the North Star context strip.
+  const upstreamMonthKey = scope === 'week' ? primaryMonthForWeek(activeWeekKey) : day.slice(0, 7)
+  const upstreamMonthContent = useMemo(() => {
+    if (!activeOverview) return ''
+    if (activeOverview.month_plan.period_key === upstreamMonthKey) {
+      return activeOverview.month_plan.content
+    }
+    return activeOverview.recent_months.find(m => m.period_key === upstreamMonthKey)?.content ?? ''
+  }, [activeOverview, upstreamMonthKey])
+
+  const upstreamWeekKey = scope === 'day' ? isoWeekKeyForDay(day) : activeWeekKey
+  const upstreamWeekContent = useMemo(() => {
+    if (scope !== 'day') return ''
+    const fromActive = activeOverview?.weeks.find(w => w.period_key === upstreamWeekKey)
+    const fromVisible = overviewQuery.data?.weeks.find(w => w.period_key === upstreamWeekKey)
+    return fromActive?.content ?? fromVisible?.content ?? ''
+  }, [scope, activeOverview, overviewQuery.data, upstreamWeekKey])
+
+  // Coach nudge draft banner (day view deep-link compatibility).
+  const coachNudge = params.get('coach_nudge')
+  const coachAttempt = params.get('coach_attempt')
   const draft = useQuery({
-    queryKey: ['coach', 'nudge-draft', coachNudge],
+    queryKey: ['coach', 'draft', coachNudge, coachAttempt],
     queryFn: () => getCoachNudgeDraft(coachNudge!),
-    enabled: Boolean(coachNudge && coachAttempt),
+    enabled: scope === 'day' && Boolean(coachNudge && coachAttempt),
+    retry: false,
   })
   const [confirming, setConfirming] = useState(false)
 
   usePageChrome({ title: '学习计划', bare: true })
 
-  const go = (next: string) => {
+  const goDay = (nextDay: string) => {
     void doc.flush()
     const p = new URLSearchParams(params)
-    p.set('date', next)
+    p.delete('scope')
+    p.delete('period')
+    p.set('date', nextDay)
     p.delete('coach_attempt')
     p.delete('coach_nudge')
     setParams(p)
     setRailOpen(false)
   }
 
-  const setDoc = (next: string) => {
-    doc.setContent(next)
+  const goWeek = (nextWeek: string) => {
+    void doc.flush()
+    const p = new URLSearchParams(params)
+    p.set('scope', 'week')
+    p.set('period', nextWeek)
+    p.delete('coach_attempt')
+    p.delete('coach_nudge')
+    setParams(p)
+    setRailOpen(false)
+  }
+
+  const goMonth = (nextMonth: string) => {
+    void doc.flush()
+    const p = new URLSearchParams(params)
+    p.set('scope', 'month')
+    p.set('period', nextMonth)
+    p.delete('coach_attempt')
+    p.delete('coach_nudge')
+    setParams(p)
+    setRailOpen(false)
+  }
+
+  const handleScopeChange = (nextScope: PlanScope) => {
+    if (nextScope === scope) return
+    if (nextScope === 'month') {
+      goMonth(scope === 'day' ? day.slice(0, 7) : primaryMonthForWeek(activeWeekKey))
+      return
+    }
+    if (nextScope === 'week') {
+      if (scope === 'day') {
+        goWeek(isoWeekKeyForDay(day))
+      } else if (day.slice(0, 7) === activeMonthKey) {
+        goWeek(isoWeekKeyForDay(day))
+      } else if (todayMonth === activeMonthKey) {
+        goWeek(todayWeek)
+      } else {
+        goWeek(isoWeekKeyForDay(`${activeMonthKey}-01`))
+      }
+      return
+    }
+    // Switching back to day view
+    if (scope === 'week') {
+      const bounds = isoWeekBounds(activeWeekKey)
+      if (bounds && day >= bounds.start && day <= bounds.end) goDay(day)
+      else if (bounds && today >= bounds.start && today <= bounds.end) goDay(today)
+      else goDay(bounds ? bounds.start : today)
+      return
+    }
+    if (day.slice(0, 7) === activeMonthKey) goDay(day)
+    else if (todayMonth === activeMonthKey) goDay(today)
+    else goDay(`${activeMonthKey}-01`)
+  }
+
+  const handleJumpToday = () => {
+    setMonth(todayMonth)
+    if (scope === 'month') goMonth(todayMonth)
+    else if (scope === 'week') goWeek(todayWeek)
+    else goDay(today)
+  }
+
+  const setDoc = (next: string, source: PlanSaveSource = 'manual') => {
+    doc.setContent(next, source)
     editorRef.current?.setMarkdown(next)
   }
 
-  // The server only drafts the plan; it is merged here and saved like any edit,
-  // so the learner's own notes and ticks are never overwritten.
   const generate = async () => {
+    const requestTarget = activeTargetId
     setGenerating(true)
     try {
-      if (!await doc.flush()) return
-      const r = await generateDailyPlan(day)
-      if (activeDay.current !== day) return
+      if (!(await doc.flush())) return
+      let generatedContent = ''
+      let generator = 'llm'
+      let fallbackReason: string | null = null
+      let contextSources: PlanContextSources | undefined
+
+      if (scope === 'month') {
+        const r = await generatePeriodPlan('month', activeMonthKey)
+        generatedContent = r.content || ''
+        generator = r.generator
+        fallbackReason = r.fallback_reason
+        contextSources = r.context_sources
+      } else if (scope === 'week') {
+        const r = await generatePeriodPlan('week', activeWeekKey)
+        generatedContent = r.content || ''
+        generator = r.generator
+        fallbackReason = r.fallback_reason
+        contextSources = r.context_sources
+      } else {
+        const r = await generateDailyPlan(day)
+        generatedContent = r.content || ''
+        generator = r.generator ?? 'llm'
+        fallbackReason = r.fallback_reason ?? null
+        contextSources = r.context_sources
+      }
+
+      if (activeTargetRef.current !== requestTarget) return
+
       const before = doc.current()
-      const { content: next, added } = mergeGenerated(before, r.content || '')
+      const { content: next, added } = mergeGenerated(before, generatedContent)
+
+      setAttribution({
+        scope,
+        key: activeDocKey,
+        generator,
+        fallbackReason,
+        contextSources,
+      })
+
       if (added === 0) {
-        toast.info('没有新的事项', { description: '生成的事项都已经在这一天的计划里了。' })
+        toast.info('没有新的事项', { description: '生成的要点都已经在这份计划里了。' })
         return
       }
-      setDoc(next)
+      setDoc(next, 'ai_apply')
       if (before.trim()) {
         toast.success(`已补充 ${added} 项`, {
-          description: '加在原有事项后面，你写的内容和勾选都保留着。',
+          description: '加在原有内容后面，你写的笔记和勾选都保留着。',
           actions: [{ label: '撤销', onClick: () => setDoc(before) }],
         })
       } else {
-        toast.success(`已生成 ${added} 项计划`, { description: '根据你的目标、到期复习和最近的学习情况。' })
+        toast.success(`已生成 ${added} 项计划`, {
+          description: '已自动保留在编辑器中，可按你的节奏随时调整。',
+        })
       }
     } catch (error) {
       toast.error(getApiErrorMessage(error, '生成计划失败'))
@@ -170,49 +390,7 @@ export function PlansPage() {
     }
   }
 
-  const runProbe = async () => {
-    const latest = doc.current()
-    if (latest.trim().length < 12) {
-      toast.warning('先写几句今天的复盘', { description: '用自己的话讲讲今天学懂了什么，小白才能追问。' })
-      return
-    }
-    setProbing(true)
-    try {
-      const r = await generateFeynmanProbe(day, latest, 4)
-      if (!r) throw new Error('追问没有生成')
-      setProbe(r)
-    } catch (error) {
-      toast.error(getApiErrorMessage(error, '追问生成失败，请稍后重试'))
-    } finally {
-      setProbing(false)
-    }
-  }
-
-  const appendProbe = () => {
-    if (!probe) return
-    const block = [
-      '',
-      '---',
-      '',
-      `## ${probe.name}`,
-      `> ${probe.tagline}`,
-      '',
-      `**讲得清楚的地方：** ${probe.strongest_part}`,
-      '',
-      '**小白会追问：**',
-      ...probe.questions.map((q, i) => `${i + 1}. **${q.type}**：${q.question}`),
-      '',
-      `- [ ] ${probe.next_focus}`,
-      '',
-    ].join('\n')
-    const next = `${doc.current().trimEnd()}\n${block}`
-    setDoc(next)
-    toast.success('已追加到今天的计划', { description: '最后一条变成了明天要补的任务。' })
-  }
-
-  const toggleCanonicalTask = async (
-    entry: (typeof tasks)[number],
-  ) => {
+  const toggleCanonicalTask = async (entry: (typeof canonicalTasks)[number]) => {
     if (entry.localId) {
       const task = offlineTasks.find(task => task._localId === entry.localId)
       if (!entry.done && task && requiresTaskEvaluation(task)) {
@@ -223,30 +401,14 @@ export function PlansPage() {
         await updateGoalTask(entry.localId, {
           status: entry.done ? 'pending' : 'completed',
         })
-        void qc.invalidateQueries({ queryKey: ['agent', 'goal-context'] })
-        void qc.invalidateQueries({ queryKey: ['learning', 'dashboard'] })
-        void qc.invalidateQueries({ queryKey: ['goals'] })
+        refreshEvaluation()
       } catch (error) {
         toast.error(getApiErrorMessage(error, '更新任务失败'))
       }
     } else if (entry.documentLine !== undefined) {
-      // Do not bypass evaluation before the canonical task/type is available.
       void syncEngine.syncAll()
-      toast.warning('任务还没同步，请稍后重试')
+      toast.warning('任务还没有同步到本机', { description: '正在同步，请稍后再勾选。' })
     }
-  }
-
-  const toggle = (line: number) => {
-    const next = toggleLine(doc.current(), line)
-    setDoc(next)
-  }
-
-  const addTask = () => {
-    const t = newTask.trim()
-    if (!t) return
-    const next = appendTasks(doc.current(), [t])
-    setDoc(next)
-    setNewTask('')
   }
 
   const confirmDraft = async () => {
@@ -260,7 +422,7 @@ export function PlansPage() {
       void qc.invalidateQueries({ queryKey: ['plans'] })
       void syncEngine.syncAll()
       void qc.invalidateQueries({ queryKey: ['agent', 'goal-context'] })
-      go(isPlainDay(planDate) ? planDate : day)
+      goDay(isPlainDay(planDate) ? planDate : day)
     } catch (error) {
       toast.error(getApiErrorMessage(error, '确认失败'))
     } finally {
@@ -268,69 +430,149 @@ export function PlansPage() {
     }
   }
 
+  // Editorial headings, breadcrumbs, placeholders & single AI button label.
+  const docStats = useMemo(() => statsOf(doc.content), [doc.content])
+  const hasDocContent = Boolean(doc.content.trim())
+
+  const headerMeta = useMemo(() => {
+    if (scope === 'month') {
+      const bounds = monthBounds(activeMonthKey)
+      return {
+        kicker: tr('月计划'),
+        kickerRange: formatDateRange(bounds.start, bounds.end),
+        primary: formatMonth(activeMonthKey),
+        secondary: formatDateRange(bounds.start, bounds.end),
+        currentTag: activeMonthKey === todayMonth ? tr('本月') : null,
+        aiLabel: hasDocContent ? tr('AI 补充本月计划') : tr('AI 拟定本月计划'),
+        placeholder: tr('写下这个月最想推进的 2–3 条主线，输入 - [ ] 可创建可勾选里程碑，或点上方按钮让 AI 帮你拟定。'),
+      }
+    }
+    if (scope === 'week') {
+      const bounds = isoWeekBounds(activeWeekKey)
+      const rangeText = bounds ? formatDateRange(bounds.start, bounds.end) : activeWeekKey
+      const weekHeading = formatWeekHeading(activeWeekKey)
+      return {
+        kicker: trf('周计划 · {0}', [weekHeading]),
+        kickerRange: rangeText,
+        primary: weekHeading,
+        secondary: rangeText,
+        currentTag: activeWeekKey === todayWeek ? tr('本周') : null,
+        aiLabel: hasDocContent ? tr('AI 补充本周计划') : tr('AI 排这一周'),
+        placeholder: tr('拆解这一周的重点与节奏，输入 - [ ] 可直接生成勾选任务，或点上方按钮让 AI 排这一周。'),
+      }
+    }
+    const title = dayTitle(day, today)
+    return {
+      kicker: tr('日计划'),
+      kickerRange: `${formatMonth(day.slice(0, 7))} · ${formatWeekHeading(isoWeekKeyForDay(day))}`,
+      primary: title.primary,
+      secondary: title.secondary,
+      currentTag: null,
+      aiLabel: hasDocContent ? tr('AI 补充这一天') : tr('AI 排这一天'),
+      placeholder: tr('写下今天的安排或学习复盘，输入 - [ ] 可直接生成勾选任务，或点上方按钮让 AI 排这一天。'),
+    }
+  }, [scope, activeMonthKey, activeWeekKey, day, today, todayMonth, todayWeek, hasDocContent])
+
   return (
     <div className={s.root} data-rail={railOpen ? 'open' : undefined}>
-      <EvalDialog open={!!evalTask} task={evalTask} onOpenChange={open => { if (!open) setEvalTask(null) }}
+      <EvalDialog
+        open={!!evalTask}
+        task={evalTask}
+        onOpenChange={open => {
+          if (!open) setEvalTask(null)
+        }}
         onEvaluated={refreshEvaluation}
         onSkip={async () => {
           if (!evalTask) return
           await updateGoalTask(evalTask._localId, { status: 'completed' })
           refreshEvaluation()
           toast.success('已完成。下次学完讲两句，就能看到自己掌握了多少。')
-        }} />
-      <PlanRail
-        month={month}
-        onMonth={setMonth}
-        day={day}
-        today={today}
-        planByDay={planByDay}
-        taskByDay={taskByDay}
-        loading={plans.isLoading}
-        onPick={go}
+        }}
       />
 
-      <section className={s.doc} aria-label="当天计划">
-        <div className={s.docBar}>
+      <PlanRail
+        scope={scope}
+        month={month}
+        activeMonthKey={activeMonthKey}
+        activeWeekKey={activeWeekKey}
+        activeDay={day}
+        today={today}
+        overview={overviewQuery.data}
+        dayMetaByDate={dayMetaByDate}
+        loading={overviewQuery.isLoading}
+        liveContent={doc.content}
+        onScopeChange={handleScopeChange}
+        onMonthChange={setMonth}
+        onPickDay={goDay}
+        onPickWeek={goWeek}
+        onPickMonth={goMonth}
+        onJumpToday={handleJumpToday}
+      />
+
+      <section className={s.doc} aria-label="计划编辑区">
+        <div className={s.docBar} data-scrolled={scrolled || undefined}>
           <span className="mx-show-compact">
             <Button size="sm" variant="secondary" icon={<CalendarDays />} onClick={() => setRailOpen(true)}>
-              选择日期
+              日历
             </Button>
           </span>
-          <div className={s.dayNav}>
-            <IconButton label="前一天" size="sm" onClick={() => go(addDays(day, -1))}>
-              <ChevronLeft />
-            </IconButton>
-            <span className={s.dayNavDate}>{day}</span>
-            <IconButton label="后一天" size="sm" onClick={() => go(addDays(day, 1))}>
-              <ChevronRight />
-            </IconButton>
+
+          <div className={s.kicker}>
+            <span className={s.kickerIcon} aria-hidden>
+              {scope === 'month' ? <Layers /> : scope === 'week' ? <CalendarRange /> : <CalendarDays />}
+            </span>
+            <span className={s.kickerLabel}>{headerMeta.kicker}</span>
+            <span className={s.kickerDot} aria-hidden>·</span>
+            <span className={s.kickerRange}>{headerMeta.kickerRange}</span>
           </div>
-          {day !== today && (
-            <Button size="sm" variant="ghost" icon={<Undo2 />} onClick={() => go(today)}>
-              回到今天
-            </Button>
-          )}
+
           <span className={s.spacer} />
           <SaveIndicator state={doc.state} error={doc.error} onRetry={() => void doc.retry()} />
         </div>
 
-        <div className={s.docScroll}>
+        <div
+          ref={scrollRef}
+          className={s.docScroll}
+          onScroll={e => {
+            const next = e.currentTarget.scrollTop > 12
+            if (next !== scrolled) setScrolled(next)
+          }}
+        >
           <div className={s.page}>
             {doc.state === 'conflict' && (
               <Notice tone="warning" title="服务器计划已更新，本机草稿仍保留" className={s.draft}>
                 <p>请先核对两份内容。合并时采用服务器最新的任务关联，本机草稿会完整保留供你整理。</p>
-                {doc.conflict ? <>
-                  <Textarea aria-label="服务器最新计划" readOnly value={doc.conflict.content} rows={5} />
-                  <Button size="sm" onClick={() => { doc.keepBoth(); editorRef.current?.setMarkdown(doc.current()) }}>保留两份并继续编辑</Button>
-                </> : <Button size="sm" onClick={() => void doc.retry()}>重新读取服务器计划</Button>}
+                {doc.conflict ? (
+                  <>
+                    <Textarea aria-label="服务器最新计划" readOnly value={doc.conflict.content} rows={5} />
+                    <Button
+                      size="sm"
+                      onClick={() => {
+                        doc.keepBoth()
+                        editorRef.current?.setMarkdown(doc.current())
+                      }}
+                    >
+                      保留两份并继续编辑
+                    </Button>
+                  </>
+                ) : (
+                  <Button size="sm" onClick={() => void doc.retry()}>
+                    重新读取服务器计划
+                  </Button>
+                )}
                 {doc.error && <p role="alert">{doc.error}</p>}
               </Notice>
             )}
-            {doc.restored && doc.state !== 'conflict' && <Notice tone="ink" className={s.draft}>已恢复本机未保存的草稿，请核对后保存。</Notice>}
-            {(draft.data || draft.isLoading) && (
+
+            {doc.restored && doc.state !== 'conflict' && (
+              <Notice tone="ink" className={s.draft}>
+                已恢复本机未保存的草稿，请核对后保存。
+              </Notice>
+            )}
+
+            {scope === 'day' && (draft.data || draft.isLoading) && (
               <Notice
                 tone="ink"
-                icon={<Sparkles />}
                 className={s.draft}
                 title={draft.data?.nudge.title || '教练准备了一份计划草案'}
                 actions={
@@ -347,53 +589,107 @@ export function PlansPage() {
               </Notice>
             )}
 
-            <header className={s.dateHead} key={day}>
-              <h1 className={s.datePrimary}>{title.primary}</h1>
-              <span className={s.dateSecondary}>{title.secondary}</span>
+            <header className={s.docHeader} key={activeTargetId}>
+              <div className={s.titleGroup}>
+                <div className={s.titleRow}>
+                  <h1 className={s.datePrimary}>{headerMeta.primary}</h1>
+                  {headerMeta.currentTag && <span className={s.headTag}>{headerMeta.currentTag}</span>}
+                  {docStats.total > 0 && (
+                    <span
+                      className={s.progressPill}
+                      data-done={docStats.done === docStats.total || undefined}
+                      aria-label={`清单已完成 ${docStats.done} 项，共 ${docStats.total} 项`}
+                    >
+                      <ProgressRing
+                        value={docStats.ratio}
+                        size={14}
+                        stroke={2}
+                        color={docStats.done === docStats.total ? 'var(--mx-success)' : 'var(--mx-ink)'}
+                      />
+                      <span>{trf('已完成 {0}/{1}', [docStats.done, docStats.total])}</span>
+                    </span>
+                  )}
+                </div>
+                <span className={s.dateSecondary}>{headerMeta.secondary}</span>
+              </div>
+
+              <div className={s.actionCluster}>
+                <Button
+                  className={s.aiBtn}
+                  data-generating={generating || undefined}
+                  variant={hasDocContent ? 'secondary' : 'primary'}
+                  icon={<Sparkles />}
+                  loading={generating}
+                  disabled={loadingDoc || docError || doc.state === 'conflict'}
+                  onClick={() => void generate()}
+                >
+                  {headerMeta.aiLabel}
+                </Button>
+              </div>
             </header>
 
-            <div className={s.dateActions}>
-              <Button variant={stats.total === 0 ? 'primary' : 'secondary'} icon={<Sparkles />} loading={generating} disabled={loadingDoc || docError || doc.state === 'conflict'} onClick={() => void generate()}>
-                {stats.total === 0 ? 'AI 排这一天' : 'AI 补充事项'}
-              </Button>
-              <Button variant="ghost" icon={<ScanEye />} loading={probing} onClick={() => void runProbe()}>
-                明镜追问
-              </Button>
-              <Button variant="ghost" icon={<MessageSquareText />} onClick={() => navigate(`/?${new URLSearchParams({ ask: '帮我看看这一天的计划排得合不合理，太满的话帮我砍到最小可完成版本。', context: `${title.primary}的学习计划` })}`)}>
-                问教练
-              </Button>
-            </div>
+            {attribution && (
+              <AiAttributionBanner info={attribution} onDismiss={() => setAttribution(null)} />
+            )}
 
-            {docError ? <Notice tone="danger" title="计划没能加载" actions={<Button size="sm" onClick={() => void (dayInRange ? plans.refetch() : single.refetch())}>重试</Button>}>本机草稿仍保留，加载成功后可继续编辑。</Notice> : loadingDoc ? (
+            {!loadingDoc && !docError && (
+              <NorthStarStrip
+                scope={scope}
+                monthKey={upstreamMonthKey}
+                monthContent={upstreamMonthContent}
+                weekKey={upstreamWeekKey}
+                weekContent={upstreamWeekContent}
+                onOpenMonth={goMonth}
+                onOpenWeek={goWeek}
+              />
+            )}
+
+            {docError ? (
+              <Notice
+                tone="danger"
+                title="计划没能加载"
+                actions={
+                  <Button size="sm" onClick={() => void activeQuery.refetch()}>
+                    重试
+                  </Button>
+                }
+              >
+                本机草稿仍保留，加载成功后可继续编辑。
+              </Notice>
+            ) : loadingDoc ? (
               <div className={s.skel} aria-busy="true" aria-label="正在加载计划">
-                <Skeleton height={120} radius={12} />
-                <Skeleton height={16} width="70%" />
-                <Skeleton height={16} width="55%" />
+                <Skeleton height={22} width="38%" radius={8} />
+                <Skeleton height={16} width="78%" radius={6} />
+                <Skeleton height={16} width="62%" radius={6} />
+                <Skeleton height={16} width="48%" radius={6} />
               </div>
             ) : (
               <>
-                <section className={s.checklist} aria-labelledby="checklist-title">
-                  <div className={s.checkHead}>
-                    <h2 id="checklist-title" className={s.checkTitle}>
-                      要做的事
-                    </h2>
-                    <span className={s.checkCount}>
-                      {stats.done} / {stats.total}
-                    </span>
-                    {stats.total > 0 && <ProgressBar className={s.checkBar} value={stats.ratio} label="完成度" color="var(--mx-success)" />}
-                  </div>
-                  {tasks.length === 0 ? (
-                    <Empty
-                      align="start"
-                      icon={<ListPlus />}
-                      title="这一天还没有任务"
-                      body="让 AI 按你的目标和到期复习排一版，或者在下面直接写。"
-                    />
-                  ) : (
+                {scope === 'day' && canonicalTasks.length > 0 && (
+                  <section className={s.goalTasks} aria-labelledby="goal-tasks-title">
+                    <div className={s.checkHead}>
+                      <h2 id="goal-tasks-title" className={s.checkTitle}>
+                        来自目标的任务
+                      </h2>
+                      <span className={s.checkCount}>
+                        {canonicalDay.done} / {canonicalDay.total}
+                      </span>
+                      <ProgressBar
+                        className={s.checkBar}
+                        value={canonicalDay.ratio}
+                        label="目标任务完成度"
+                        color="var(--mx-success)"
+                      />
+                    </div>
                     <ul className={s.tasks}>
-                      {tasks.map(t => (
+                      {canonicalTasks.map(t => (
                         <li key={t.key}>
-                          <button type="button" className={s.task} aria-pressed={t.done} onClick={() => void toggleCanonicalTask(t)}>
+                          <button
+                            type="button"
+                            className={s.task}
+                            aria-pressed={t.done}
+                            onClick={() => void toggleCanonicalTask(t)}
+                          >
                             <span className={s.box} aria-hidden>
                               <Check />
                             </span>
@@ -402,66 +698,21 @@ export function PlansPage() {
                         </li>
                       ))}
                     </ul>
-                  )}
-                  {notes.length > 0 && (
-                    <div>
-                      <p className={s.editorLabel}>
-                        <NotebookPen style={{ width: 14, height: 14 }} aria-hidden />
-                        备忘（不计入任务完成数）
-                      </p>
-                      <ul className={s.tasks}>
-                        {notes.map(note => (
-                          <li key={note.line}>
-                            <button type="button" className={s.task} aria-pressed={note.done}
-                              onClick={() => toggle(note.line)}>
-                              <span className={s.box} aria-hidden><Check /></span>
-                              <span className={s.taskText}>{note.title}</span>
-                            </button>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-                  <form
-                    className={s.addRow}
-                    onSubmit={e => {
-                      e.preventDefault()
-                      addTask()
-                    }}
-                  >
-                    <input
-                      className={s.addInput}
-                      value={newTask}
-                      placeholder="写一条备忘（不计入任务），回车确认"
-                      aria-label="新备忘"
-                      onChange={e => setNewTask(e.target.value)}
-                    />
-                    {newTask.trim() && (
-                      <IconButton label="添加" size="sm" type="submit">
-                        <Plus />
-                      </IconButton>
-                    )}
-                  </form>
-                </section>
+                  </section>
+                )}
 
-                <p className={s.editorLabel}>
-                  <NotebookPen style={{ width: 14, height: 14 }} aria-hidden />
-                  计划与复盘
-                </p>
-                <div className="mx-md">
-                  <Suspense fallback={<Skeleton height={240} radius={10} />}>
+                <div className={`${s.editorCanvas} mx-md`}>
+                  <Suspense fallback={<Skeleton height={260} radius={10} />}>
                     <MarkdownLiveEditor
-                      key={day}
+                      key={activeTargetId}
                       ref={editorRef}
                       value={doc.content}
-                      onChange={doc.setContent}
+                      onChange={next => doc.setContent(next)}
                       height="auto"
-                      placeholder={'写下今天的安排，或学完后用自己的话复盘：今天真正弄懂了什么？'}
+                      placeholder={headerMeta.placeholder}
                     />
                   </Suspense>
                 </div>
-
-                {probe && <ProbePanel probe={probe} onAppend={appendProbe} onDismiss={() => setProbe(null)} />}
               </>
             )}
           </div>
@@ -471,197 +722,34 @@ export function PlansPage() {
   )
 }
 
-function SaveIndicator({ state, error, onRetry }: { state: string; error: string | null; onRetry: () => void }) {
-  const text = state === 'saving' ? '正在保存' : state === 'dirty' ? '有改动' : state === 'conflict' ? '等待处理冲突' : state === 'error' ? error || '保存失败' : '已保存'
+function SaveIndicator({
+  state,
+  error,
+  onRetry,
+}: {
+  state: string
+  error: string | null
+  onRetry: () => void
+}) {
+  const text =
+    state === 'saving'
+      ? '正在保存…'
+      : state === 'dirty'
+        ? '有改动'
+        : state === 'conflict'
+          ? '等待处理冲突'
+          : state === 'error'
+            ? error || '保存失败'
+            : '已保存'
   return (
     <span className={s.save} data-state={state} role="status">
       <i aria-hidden />
-      {text}
+      <span>{text}</span>
       {(state === 'error' || state === 'dirty') && (
         <Button size="sm" variant="ghost" onClick={onRetry}>
           {state === 'dirty' ? '保存' : '重试'}
         </Button>
       )}
     </span>
-  )
-}
-
-/* ============================================================================
-   Rail — month calendar with per-day completion, and the month's plans
-   ========================================================================== */
-function PlanRail({
-  month,
-  onMonth,
-  day,
-  today,
-  planByDay,
-  taskByDay,
-  loading,
-  onPick,
-}: {
-  month: string
-  onMonth: (m: string) => void
-  day: string
-  today: string
-  planByDay: Map<string, PlanItem>
-  taskByDay: Map<string, ReturnType<typeof dayPlanContents>>
-  loading: boolean
-  onPick: (d: string) => void
-}) {
-  const grid = monthGrid(month, today)
-  const inMonth = Array.from(new Set([
-    ...[...planByDay.values()].filter(p => p.date.startsWith(month)
-      && p.content.trim()).map(p => p.date),
-    ...[...taskByDay.entries()].filter(([date, st]) =>
-      date.startsWith(month) && st.total > 0).map(([date]) => date),
-  ])).sort((a, b) => b.localeCompare(a))
-
-  return (
-    <aside className={s.rail} aria-label="计划日历">
-      <div className={s.railScroll}>
-        <div className={s.monthHead}>
-          <h2 className={s.monthTitle}>
-            {formatMonth(month)}
-          </h2>
-          <IconButton label="上个月" size="sm" onClick={() => onMonth(shiftMonth(month, -1))}>
-            <ChevronLeft />
-          </IconButton>
-          <IconButton label="下个月" size="sm" onClick={() => onMonth(shiftMonth(month, 1))}>
-            <ChevronRight />
-          </IconButton>
-        </div>
-        <div className={s.weekdays} aria-hidden>
-          {WEEK.map(w => (
-            <span key={w}>{w}</span>
-          ))}
-        </div>
-        <div className={s.grid} role="grid" aria-label={formatMonth(month)}>
-          {grid.map(c => {
-            const plan = planByDay.get(c.day)
-            const st = taskByDay.get(c.day)
-            const hasText = Boolean(plan?.content.trim()) || Boolean(st?.total)
-            return (
-              <button
-                key={c.day}
-                type="button"
-                className={s.cell}
-                data-out={!c.inMonth || undefined}
-                data-today={c.isToday || undefined}
-                aria-pressed={c.day === day}
-                aria-label={`${c.day}${hasText ? (st && st.total ? `，完成 ${st.done}/${st.total}` : '，有计划') : ''}`}
-                onClick={() => onPick(c.day)}
-              >
-                {Number(c.day.slice(8))}
-                {hasText ? (
-                  st && st.total > 0 ? (
-                    <span className={s.mark} style={{ '--p': st.ratio } as CSSProperties}>
-                      <i />
-                    </span>
-                  ) : (
-                    <span className={s.mark} data-empty="true" />
-                  )
-                ) : (
-                  <span className={s.markSpacer} />
-                )}
-              </button>
-            )
-          })}
-        </div>
-
-        <section className={s.railSection} aria-label="本月的计划">
-          <h3 className={s.railTitle}>
-            本月的计划 <span>{inMonth.length}</span>
-          </h3>
-          {loading ? (
-            <div className={s.skel}>
-              <Skeleton height={40} radius={9} />
-              <Skeleton height={40} radius={9} />
-            </div>
-          ) : inMonth.length === 0 ? (
-            <Empty
-              align="start"
-              icon={<CalendarPlus />}
-              title="这个月还没有计划"
-              body="点日历上的任意一天开始写，或者让 AI 帮你排。"
-            />
-          ) : (
-            <ul className={s.days}>
-              {inMonth.map(date => {
-                const st = taskByDay.get(date)
-                const plan = planByDay.get(date)
-                const [, mm, dd] = date.split('-').map(Number)
-                const dt = fromLocalDay(date)
-                return (
-                  <li key={date}>
-                    <button type="button" className={s.day} aria-current={date === day || undefined} onClick={() => onPick(date)}>
-                      <span className={s.dayDate}>
-                        <b>
-                          {mm}/{dd}
-                        </b>
-                        <span>{date === today ? '今天' : `周${'日一二三四五六'[dt.getDay()]}`}</span>
-                      </span>
-                      <span className={s.dayPreview}>{previewOf(plan?.content || '')
-                        || st?.tasks[0]?.title || '空白计划'}</span>
-                      {st && st.total > 0 && (
-                        <span className={s.dayCount} data-done={st.done === st.total || undefined}>
-                          {st.done}/{st.total}
-                        </span>
-                      )}
-                    </button>
-                  </li>
-                )
-              })}
-            </ul>
-          )}
-        </section>
-      </div>
-    </aside>
-  )
-}
-
-/* ============================================================================
-   明镜追问 — a newcomer's questions about your own reflection
-   ========================================================================== */
-function ProbePanel({ probe, onAppend, onDismiss }: { probe: FeynmanProbeResult; onAppend: () => void; onDismiss: () => void }) {
-  return (
-    <section className={s.probe} aria-labelledby="probe-title" aria-live="polite">
-      <div className={s.probeHead}>
-        <Lightbulb aria-hidden />
-        <h2 id="probe-title" className={s.probeName}>
-          {probe.name}
-        </h2>
-      </div>
-      <p className={s.probeTag}>
-        {probe.tagline}
-        {probe.fallback && '（AI 暂不可用，这是基础版追问）'}
-      </p>
-      <p className={s.strong}>
-        <b>讲得清楚的地方：</b>
-        {probe.strongest_part}
-      </p>
-      <ol className={s.questions}>
-        {probe.questions.map((q, i) => (
-          <li key={i} className={s.question}>
-            <div>
-              <span className={s.qType}>{q.type}</span>
-              <p className={s.qText}>{q.question}</p>
-              <p className={s.qWhy}>为什么问：{q.why}</p>
-            </div>
-          </li>
-        ))}
-      </ol>
-      <p className={s.next}>
-        <b>下一步最小补缺口：</b>
-        {probe.next_focus}
-      </p>
-      <div className={s.probeActions}>
-        <Button size="sm" variant="primary" onClick={onAppend}>
-          追加到计划
-        </Button>
-        <Button size="sm" variant="ghost" onClick={onDismiss}>
-          收起
-        </Button>
-      </div>
-    </section>
   )
 }

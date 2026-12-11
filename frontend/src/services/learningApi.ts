@@ -1,4 +1,5 @@
 import { apiFetch } from './apiClient'
+import type { PlanContextSources, PlanGenerateOptions } from './planApi'
 
 export interface DashboardAction {
   type: string
@@ -368,13 +369,25 @@ export async function startBatchLearningPipeline(materialIds: number[]): Promise
   })
 }
 
-export async function generateDailyPlan(date: string): Promise<{
+export interface DailyPlanGenerateResponse {
   date: string
   content: string
   item_count: number
   base_version: number
   saved: false
   items: Array<{ type: string; emoji: string; label: string; priority: number; id: number }>
-}> {
-  return await apiFetch(`/api/plans/generate/${date}`, { method: 'POST' })
+  generator?: 'llm' | 'rules' | string
+  fallback_reason?: string | null
+  context_sources?: PlanContextSources
+}
+
+export async function generateDailyPlan(
+  date: string,
+  options?: PlanGenerateOptions,
+): Promise<DailyPlanGenerateResponse> {
+  const hasBody = Boolean(options && (options.mode || options.focus_hint))
+  return await apiFetch<DailyPlanGenerateResponse>(`/api/plans/generate/${date}`, {
+    method: 'POST',
+    ...(hasBody ? { body: JSON.stringify(options) } : {}),
+  })
 }

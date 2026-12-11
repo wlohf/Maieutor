@@ -29,6 +29,7 @@ from app.models.note import Note, NoteLink  # noqa: F401
 from app.models.note_diagnosis import NoteDiagnosisRecord  # noqa: F401
 from app.models.pomodoro import Pomodoro  # noqa: F401
 from app.models.daily_plan import DailyPlan  # noqa: F401
+from app.models.period_plan import PeriodPlan, PeriodPlanRevision  # noqa: F401
 from app.models.ai_settings import AIProviderSetting  # noqa: F401
 from app.models.ai_model_capability import AIModelCapability  # noqa: F401
 from app.models.ai_model_preference import AIModelPreference, AIToolRouterSetting  # noqa: F401
@@ -97,7 +98,7 @@ from sqlalchemy.orm import Session as _Session
 # instead of silently attributing the row to another account.
 OWNER_REQUIRED_MODELS = (
     AIProviderSetting, AIRoutingSetting, AnkiCard, ChapterLearningState, ChatConversation, ChatProject,
-    ConversationSummary, ChatToolCall, ChatActionDraft, ChatMemoryEvent, DailyPlan, Goal, LearningEvent, Material, MotivationQuote,
+    ConversationSummary, ChatToolCall, ChatActionDraft, ChatMemoryEvent, DailyPlan, PeriodPlan, PeriodPlanRevision, Goal, LearningEvent, Material, MotivationQuote,
     Note, Question, ReviewSchedule, StudySession, UserMemory, WrongQuestion,
     OutputEvaluation, ChapterQuizAttempt, DayCompletionAck, DiagnosticRun, LearningRoadmapVersion,
     LearningAvailability, LearningDayOverride, ManualStudyTimeEntry, ChatSkillDefinition,

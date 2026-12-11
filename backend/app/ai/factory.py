@@ -36,6 +36,7 @@ SCENARIO_ALIASES = {
     "coach": "chat_main",
     "chat": "chat_main",
     "agent_planner": "chat_main",
+    "plan_generation": "chat_main",
     "note_assist": "note_metadata",
     "knowledge_reranker": "material_analyze",
     "ocr": "pdf_ocr",

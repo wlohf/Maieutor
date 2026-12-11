@@ -6,16 +6,13 @@ from typing import Any, List, Optional
 import json
 import re
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
 from app.database import get_db
 from app.models.daily_plan import DailyPlan
-from app.models.goal import Goal, Task
-from app.models.question import ReviewSchedule, WrongQuestion, Question
-from app.models.material import Chapter, Material
 from app.ai.factory import AIProviderFactory
 from app.i18n import language_instruction, user_locale
 from app.utils.prompt_safety import wrap_untrusted_context
@@ -25,16 +22,9 @@ from app.models.user import User
 
 router = APIRouter()
 
-_MAX_REVIEWS = 3
-_MAX_TASKS = 5
-_MAX_OVERDUE = 2
-_MAX_WRONGS = 2
-
 
 class PlanUpsertRequest(BaseModel):
     content: str = Field(default="", max_length=100000, description="计划/记录内容（markdown 或纯文本）")
-
-
     expected_version: int | None = Field(default=None, ge=0)
 
 
@@ -42,6 +32,92 @@ class PlanResponse(BaseModel):
     date: str
     content: str
     version: int = 0
+
+
+class PlanContextSources(BaseModel):
+    has_month_plan: bool = False
+    has_week_plan: bool = False
+    has_goals: bool = False
+    has_habits: bool = False
+    has_due_reviews: bool = False
+    habit_notes: List[str] = Field(default_factory=list)
+
+
+class PlanGenerateRequest(BaseModel):
+    mode: Optional[str] = Field(default="default", max_length=24, description="排程模式: default | light | intensive")
+    focus_hint: Optional[str] = Field(default=None, max_length=500, description="可选的本次排程关注重点")
+
+
+class PeriodPlanUpsertRequest(BaseModel):
+    content: str = Field(default="", max_length=100000, description="月/周计划 Markdown 正文")
+    expected_version: int | None = Field(default=None, ge=0)
+    source: str = Field(default="manual", max_length=32, description="修订来源: manual | ai_generate | ai_apply")
+
+
+class PeriodPlanResponse(BaseModel):
+    period_type: str
+    period_key: str
+    label: str
+    start_date: str
+    end_date: str
+    content: str
+    version: int = 0
+    updated_at: Optional[str] = None
+
+
+class PeriodPlanSummary(PeriodPlanResponse):
+    preview: str = ""
+    checklist_total: int = 0
+    checklist_done: int = 0
+
+
+class WeekPlanSummary(PeriodPlanSummary):
+    week_number: int
+    is_current_week: bool = False
+
+
+class DailyPlanOverviewItem(BaseModel):
+    date: str
+    content: str
+    version: int = 0
+    preview: str = ""
+    checklist_total: int = 0
+    checklist_done: int = 0
+    updated_at: Optional[str] = None
+
+
+class PeriodOverviewResponse(BaseModel):
+    month: str
+    month_plan: PeriodPlanSummary
+    recent_months: List[PeriodPlanSummary] = Field(default_factory=list)
+    weeks: List[WeekPlanSummary] = Field(default_factory=list)
+    days: List[DailyPlanOverviewItem] = Field(default_factory=list)
+
+
+class PeriodPlanGenerateResponse(BaseModel):
+    period_type: str
+    period_key: str
+    label: str
+    start_date: str
+    end_date: str
+    content: str
+    base_version: int = 0
+    saved: bool = False
+    generator: str
+    fallback_reason: Optional[str] = None
+    context_sources: PlanContextSources
+
+
+class DailyPlanGenerateResponse(BaseModel):
+    date: str
+    content: str
+    items: List[dict[str, Any]] = Field(default_factory=list)
+    item_count: int = 0
+    base_version: int = 0
+    saved: bool = False
+    generator: str
+    fallback_reason: Optional[str] = None
+    context_sources: PlanContextSources
 
 
 
@@ -209,139 +285,99 @@ def _coerce_probe_response(payload: dict[str, Any], reflection: str, target_date
     )
 
 
-@router.post("/generate/{target_date}")
-async def generate_daily_plan(
-    target_date: str,
+# ==============================================================================
+# Period Plans (Month / Week) — MUST be registered BEFORE /{date} wildcard routes
+# ==============================================================================
+
+@router.get("/periods/overview", response_model=PeriodOverviewResponse)
+async def get_periods_overview(
+    month: str = Query(..., description="YYYY-MM"),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Generate a focused daily plan with a limited number of items per category."""
-    try:
-        target = datetime.strptime(target_date, "%Y-%m-%d").date()
-    except ValueError:
-        raise HTTPException(status_code=400, detail="日期格式错误，请使用 YYYY-MM-DD")
+    """一次聚合当月月计划、近 6 个月摘要、重叠 ISO 周计划与当月每日计划。"""
+    from app.services.period_plan_service import get_period_overview
+    return await get_period_overview(db, int(current_user.id), month)
 
-    now = utc_now_db()
-    items = []
 
-    # 1. Due ReviewSchedules — limit to most urgent
-    review_result = await db.execute(
-        select(ReviewSchedule).where(
-            ReviewSchedule.scheduled_date <= now,
-            ReviewSchedule.status == "pending",
-            ReviewSchedule.user_id == current_user.id,
-            ReviewSchedule.is_archived == False,
-        ).order_by(ReviewSchedule.scheduled_date.asc()).limit(_MAX_REVIEWS)
+@router.post("/periods/generate/month/{month_key}", response_model=PeriodPlanGenerateResponse)
+async def generate_month_period_plan(
+    month_key: str,
+    mode: Optional[str] = Query(default=None, description="排程模式: default | light | intensive"),
+    body: Optional[PlanGenerateRequest] = Body(default=None),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """基于目标、资料路线、上月结转与学习习惯生成月计划草案（不自动落库）。"""
+    from app.services.hierarchical_plan_service import generate_month_plan
+    effective_mode = mode or (body.mode if body else None)
+    focus_hint = body.focus_hint if body else None
+    return await generate_month_plan(db, current_user, month_key, mode=effective_mode, focus_hint=focus_hint)
+
+
+@router.post("/periods/generate/week/{week_key}", response_model=PeriodPlanGenerateResponse)
+async def generate_week_period_plan(
+    week_key: str,
+    mode: Optional[str] = Query(default=None, description="排程模式: default | light | intensive"),
+    body: Optional[PlanGenerateRequest] = Body(default=None),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """基于当月月计划、上周完成反馈、本周任务与学习习惯生成周计划草案（不自动落库）。"""
+    from app.services.hierarchical_plan_service import generate_week_plan
+    effective_mode = mode or (body.mode if body else None)
+    focus_hint = body.focus_hint if body else None
+    return await generate_week_plan(db, current_user, week_key, mode=effective_mode, focus_hint=focus_hint)
+
+
+@router.get("/periods/{period_type}/{period_key}", response_model=PeriodPlanResponse)
+async def get_period_plan_route(
+    period_type: str,
+    period_key: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """读取指定月计划或周计划（不存在返回 content=''、version=0）。"""
+    from app.services.period_plan_service import get_period_plan
+    return await get_period_plan(db, int(current_user.id), period_type, period_key)
+
+
+@router.put("/periods/{period_type}/{period_key}", response_model=PeriodPlanResponse)
+async def upsert_period_plan_route(
+    period_type: str,
+    period_key: str,
+    body: PeriodPlanUpsertRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """保存指定月计划或周计划（支持 expected_version 乐观锁与修订历史）。"""
+    from app.services.period_plan_service import save_period_plan
+    saved = await save_period_plan(
+        db,
+        current_user,
+        period_type,
+        period_key,
+        body.content,
+        body.expected_version,
+        source=body.source,
     )
-    reviews = review_result.scalars().all()
+    await db.commit()
+    return saved
 
-    chapter_item_ids = [r.item_id for r in reviews if r.item_type == "chapter"]
-    question_item_ids = [r.item_id for r in reviews if r.item_type == "question"]
 
-    chapter_map = {}
-    if chapter_item_ids:
-        ch_result = await db.execute(select(Chapter).join(Material).where(Chapter.id.in_(chapter_item_ids), Material.user_id == current_user.id))
-        chapter_map = {c.id: c for c in ch_result.scalars().all()}
-
-    wq_map = {}
-    if question_item_ids:
-        wq_result = await db.execute(select(WrongQuestion).where(WrongQuestion.id.in_(question_item_ids), WrongQuestion.user_id == current_user.id))
-        wq_map = {wq.id: wq for wq in wq_result.scalars().all()}
-
-    wq_question_ids = [wq.question_id for wq in wq_map.values()]
-    question_map = {}
-    if wq_question_ids:
-        q_result = await db.execute(select(Question).where(Question.id.in_(wq_question_ids), Question.user_id == current_user.id))
-        question_map = {q.id: q for q in q_result.scalars().all()}
-
-    for r in reviews:
-        if r.item_type == "chapter":
-            ch = chapter_map.get(r.item_id)
-            label = f"章节复习：{ch.title}" if ch else f"章节复习 #{r.item_id}"
-        elif r.item_type == "question":
-            wq = wq_map.get(r.item_id)
-            q = question_map.get(wq.question_id) if wq else None
-            label = f"错题复习：{(q.content or '')[:30]}" if q else f"错题复习 #{r.item_id}"
-        else:
-            label = f"复习任务 #{r.item_id}"
-        items.append({"emoji": "📖", "label": label, "priority": 100})
-
-    # 2. Planned Tasks for this date
-    task_result = await db.execute(
-        select(Task)
-        .join(Goal, Task.goal_id == Goal.id)
-        .where(
-            Task.planned_date == target,
-            Task.status.in_(["pending", "in_progress"]),
-            Goal.user_id == current_user.id,
-        ).limit(_MAX_TASKS)
-    )
-    for t in task_result.scalars().all():
-        items.append({"emoji": "📝", "label": t.title, "priority": 80, "task_id": t.id, "task_version": t.sync_version})
-
-    # 3. Overdue Tasks — only most recent
-    overdue_result = await db.execute(
-        select(Task)
-        .join(Goal, Task.goal_id == Goal.id)
-        .where(
-            Task.planned_date < target,
-            Task.status.in_(["pending", "in_progress"]),
-            Goal.user_id == current_user.id,
-        ).order_by(Task.planned_date.desc()).limit(_MAX_OVERDUE)
-    )
-    for t in overdue_result.scalars().all():
-        days_overdue = (target - t.planned_date).days if t.planned_date else 0
-        items.append({"emoji": "⚠️", "label": f"[逾期{days_overdue}天] {t.title}", "priority": 90, "task_id": t.id, "task_version": t.sync_version})
-
-    # 4. Due WrongQuestions (deduplicated)
-    review_wq_ids = {r.item_id for r in reviews if r.item_type == "question"}
-    wq_due_result = await db.execute(
-        select(WrongQuestion).where(
-            WrongQuestion.next_review_at <= now,
-            WrongQuestion.mastery_status != "mastered",
-            WrongQuestion.user_id == current_user.id,
-            WrongQuestion.retracted_at.is_(None),
-            WrongQuestion.id.notin_(review_wq_ids),
-        ).limit(_MAX_WRONGS)
-    )
-    for wq in wq_due_result.scalars().all():
-        q = question_map.get(wq.question_id)
-        label = f"错题重练：{(q.content or '')[:30]}" if q else f"错题重练 #{wq.id}"
-        items.append({"emoji": "❌", "label": label, "priority": 70})
-
-    # Deterministic draft: no model call or implied AI provenance.
-    ai_intro = ""
-
-    lines = [f"# {target_date} 学习计划", ""]
-    if ai_intro:
-        lines += [f"> 💡 {ai_intro}", ""]
-    if not items:
-        lines.append("今日暂无待办，自由学习吧！🎉")
-    else:
-        for item in sorted(items, key=lambda x: x["priority"], reverse=True):
-            marker = f" <!-- task:{item['task_id']}:v{item['task_version']} -->" if "task_id" in item else ""
-            label = re.sub(r'<!--.*?-->', '', str(item['label']).replace('\n', ' '))
-            lines.append(f"- [ ] {item['emoji']} {label}" + marker)
-
-    lines += [
-        "",
-        "## 晚间费曼复盘（不用切换模式）",
-        "请用自己的话写 3-5 句话：",
-        "1. 今天我真正理解了什么？",
-        "2. 如果讲给一个完全没学过的人，我会怎么解释？",
-        "3. 哪个地方还讲不顺？明天要补的最小缺口是什么？",
-        "",
-        "> 写完后点击「明镜追问」，AI 会站在小白听众角度追问你，把讲不清的地方照出来。",
-    ]
-
-    content = "\n".join(lines)
-
-    result = await db.execute(
-        select(DailyPlan).where(DailyPlan.date == target_date, DailyPlan.user_id == current_user.id)
-    )
-    row = result.scalar_one_or_none()
-    return {"date": target_date, "content": content, "item_count": len(items),
-            "base_version": row.version if row else 0, "saved": False, "generator": "rules"}
+@router.post("/generate/{target_date}", response_model=DailyPlanGenerateResponse)
+async def generate_daily_plan(
+    target_date: str,
+    mode: Optional[str] = Query(default=None, description="排程模式: default | light | intensive"),
+    body: Optional[PlanGenerateRequest] = Body(default=None),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Generate a habit-calibrated daily plan aligned with month & week plans (with deterministic fallback)."""
+    from app.services.hierarchical_plan_service import generate_daily_plan as _generate_daily_plan
+    effective_mode = mode or (body.mode if body else None)
+    focus_hint = body.focus_hint if body else None
+    return await _generate_daily_plan(db, current_user, target_date, mode=effective_mode, focus_hint=focus_hint)
 
 
 @router.post("/{target_date}/feynman-probe", response_model=FeynmanProbeResponse)
