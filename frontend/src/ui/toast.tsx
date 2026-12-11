@@ -35,6 +35,7 @@ type Listener = () => void
 let items: ToastItem[] = []
 const listeners = new Set<Listener>()
 const removeTimers = new Map<string, number>()
+const autoDismissTimers = new Map<string, number>()
 let seq = 0
 
 function clearRemoveTimer(id: string) {
@@ -45,10 +46,31 @@ function clearRemoveTimer(id: string) {
   }
 }
 
+function clearAutoDismissTimer(id: string) {
+  const timer = autoDismissTimers.get(id)
+  if (timer !== undefined) {
+    window.clearTimeout(timer)
+    autoDismissTimers.delete(id)
+  }
+}
+
+function scheduleAutoDismiss(id: string, duration: number) {
+  clearAutoDismissTimer(id)
+  if (duration <= 0) return
+  const timer = window.setTimeout(() => {
+    autoDismissTimers.delete(id)
+    dismiss(id)
+  }, duration)
+  autoDismissTimers.set(id, timer)
+}
+
 function pruneOrphanTimers() {
   const alive = new Set(items.map(t => t.id))
   for (const id of removeTimers.keys()) {
     if (!alive.has(id)) clearRemoveTimer(id)
+  }
+  for (const id of autoDismissTimers.keys()) {
+    if (!alive.has(id)) clearAutoDismissTimer(id)
   }
 }
 
@@ -89,7 +111,7 @@ function push(
   opts: { description?: ReactNode; actions?: ToastAction[]; duration?: number; id?: string } = {},
 ): string {
   const now = Date.now()
-  const duration = opts.duration ?? (tone === 'danger' ? 7000 : opts.actions?.length ? 9000 : 4200)
+  const duration = opts.duration ?? (opts.actions?.length ? 6000 : tone === 'danger' ? 4500 : 2500)
   const dedupeKey = opts.id ? undefined : dedupeKeyFor(tone, title, opts.description)
   const existingById = opts.id ? items.find(t => t.id === opts.id) : undefined
   const existingDup = !existingById && dedupeKey
@@ -114,6 +136,7 @@ function push(
   }
 
   clearRemoveTimer(id)
+  clearAutoDismissTimer(id)
   if (existingById) {
     items = items.map(t => (t.id === id ? next : t))
   } else if (existingDup) {
@@ -123,6 +146,7 @@ function push(
     items = [...items, next].slice(-MAX_VISIBLE - 2)
   }
   pruneOrphanTimers()
+  scheduleAutoDismiss(id, duration)
   emit()
   return id
 }
@@ -136,6 +160,9 @@ function dismiss(id?: string) {
     }
     return t
   })
+  for (const targetId of targets) {
+    clearAutoDismissTimer(targetId)
+  }
   emit()
   // Allow each dismissed toast to finish its exit animation independently.
   for (const targetId of targets) {

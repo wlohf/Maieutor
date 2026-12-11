@@ -12,6 +12,7 @@ class Goal(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True, comment="所属用户")
     material_id = Column(Integer, ForeignKey("materials.id"), comment="关联资料")
+    folder_path = Column(String(300), nullable=True, index=True, comment="关联资料文件夹路径")
     title = Column(String(200), nullable=False, comment="目标标题")
     description = Column(Text, comment="目标描述")
     target_level = Column(String(50), comment="目标掌握程度")

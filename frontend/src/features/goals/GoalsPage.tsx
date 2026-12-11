@@ -11,6 +11,7 @@ import {
   CircleCheck,
   CloudOff,
   Flag,
+  Folder,
   ListTree,
   MessageSquareText,
   MoreHorizontal,
@@ -314,10 +315,18 @@ export function GoalsPage() {
               title: draft.title,
               description: draft.description ?? null,
               deadline: draft.deadline ?? null,
+              material_id: draft.material_id ?? null,
+              folder_path: draft.folder_path ?? null,
             })
             toast.success('目标已保存')
           } else {
-            const created = await createGoal(draft)
+            const created = await createGoal({
+              title: draft.title,
+              description: draft.description,
+              deadline: draft.deadline,
+              material_id: draft.material_id ?? undefined,
+              folder_path: draft.folder_path ?? undefined,
+            })
             setFilter('all')
             select(created)
             toast.success('目标已创建', { description: '接下来加几个里程碑，或者让计划自动排任务。' })
@@ -613,10 +622,11 @@ function GoalDocument({
   const milestones = tree.filter(n => n.task.task_type === 'milestone')
   const loose = tree.filter(n => n.task.task_type !== 'milestone')
 
+  const hasBinding = Boolean(goal.material_id || goal.folder_path)
   const goalMenu: MenuEntry[] = [
     { key: 'edit', label: '编辑目标', icon: <Pencil />, onSelect: h.onEditGoal },
     { key: 'plan', label: '制定学习计划', icon: <CalendarDays />, onSelect: h.onPlan },
-    ...(goal.material_id
+    ...(hasBinding
       ? [{ key: 'week', label: '生成下周任务', icon: <CalendarPlus />, onSelect: h.onNextWeek, disabled: generating } as MenuEntry]
       : []),
     { key: 'sep1', type: 'separator' },
@@ -645,7 +655,19 @@ function GoalDocument({
             {goal.deadline.slice(0, 10)} 截止{due ? ` · ${due.text}` : ''}
           </span>
         )}
-        {goal.material_title && (
+        {goal.folder_path ? (
+          <button
+            type="button"
+            className={s.materialLink}
+            onClick={() => navigate(`/materials?folder=${encodeURIComponent(goal.folder_path!)}`)}
+          >
+            <Folder aria-hidden />
+            <span>
+              文件夹：{goal.folder_path}
+              {goal.folder_material_count != null ? `（${goal.folder_material_count} 份）` : ''}
+            </span>
+          </button>
+        ) : goal.material_title && (
           <button type="button" className={s.materialLink} onClick={() => navigate(goal.material_id ? `/materials?id=${goal.material_id}` : '/materials')}>
             <BookOpen aria-hidden />
             <span>{goal.material_title}</span>
@@ -708,7 +730,7 @@ function GoalDocument({
         <Button variant="secondary" size="sm" icon={<Flag />} onClick={h.onAddMilestone}>
           里程碑
         </Button>
-        {goal.material_id ? (
+        {hasBinding ? (
           <Button variant="ghost" size="sm" icon={<CalendarPlus />} loading={generating} onClick={h.onNextWeek}>
             生成下周
           </Button>
@@ -740,13 +762,13 @@ function GoalDocument({
             icon={<ListTree />}
             title="先把目标拆开"
             body={
-              goal.material_id
-                ? '已经绑定了资料，可以按章节自动排出本周任务；也可以先手动加里程碑。'
+              hasBinding
+                ? '已经绑定了资料或文件夹，可以按章节自动排出本周任务；也可以先手动加里程碑。'
                 : '先写两三个里程碑（阶段），再在每个阶段下加具体任务。'
             }
             actions={
               <>
-                {goal.material_id ? (
+                {hasBinding ? (
                   <Button size="sm" variant="primary" icon={<CalendarDays />} onClick={h.onPlan}>
                     按资料排计划
                   </Button>

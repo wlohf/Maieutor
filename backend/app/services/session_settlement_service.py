@@ -48,7 +48,10 @@ _MAX_MESSAGE_CHARS = 2400
 
 _EXPLICIT_SELF_REPORT_RE = re.compile(
     r"(?:我弄错了|我搞错了|我记错了|我忘了|忘记了|之前一直以为|一直以为|搞混了|弄混了|记反了|混淆了|"
-    r"i\s+got\s+it\s+wrong|i\s+forgot|i\s+confused|i\s+always\s+thought)",
+    r"不太清楚|不是很清楚|不太了解|不太明白|不太懂|模棱两可|有点模糊|说不清|没把握|不太确定|不确定|"
+    r"似懂非懂|记不太清|印象不深|不太会|有点晕|大概猜|蒙的|"
+    r"i\s+got\s+it\s+wrong|i\s+forgot|i\s+confused|i\s+always\s+thought|"
+    r"not\s+sure|unclear|fuzzy|vague|ambiguous|unsure)",
     re.IGNORECASE,
 )
 
@@ -280,9 +283,9 @@ def _build_settlement_prompt(
     }
 
     tier1_note = (
-        f"注意：检测到用户明确自述信号的消息 ID：{tier1_hint_ids}，请优先审阅并提炼为误区对比型 Anki 卡。"
+        f"注意：检测到用户明确自述信号的消息 ID：{tier1_hint_ids}（含认错/遗忘/模棱两可/不太清楚等高敏感薄弱信号），请优先按语义审阅并提炼为误区对比型 Anki 卡。"
         if tier1_hint_ids
-        else "如用户在原文中明确自述弄错/忘记/搞混，优先提炼为误区对比型 Anki 卡。"
+        else "请按语义通读用户每一条消息：无论措辞直接还是委婉，只要暴露了对具体知识点的模糊、模棱两可、不太了解或认错，都优先提炼为误区对比型 Anki 卡。"
     )
     chapter_instruction = (
         f"当前会话归属章节「{chapter_title or '未命名章节'}」，请一并输出 chapter_state 字段（mastered_points, "
@@ -297,7 +300,7 @@ def _build_settlement_prompt(
         "必须严格遵守以下 5 条铁律：\n"
         "1. 【终态覆写 · 防误判】务必从头读到尾！凡是前面轮次 AI 误判用户答错或误解用户意思，而后续轮次用户澄清/反驳且 AI 承认或达成一致的知识点，**严禁**写入 cards 或 wrong_questions。\n"
         "2. 【跨时段撤回】查看已有 active_anki_cards / active_wrong_questions。如果本批新消息表明用户澄清了之前（例如休息前）已沉淀卡片的误判，必须把对应卡片 ID 放入 retract_card_ids（或 retract_wrong_question_ids）并填写 retract_reason。\n"
-        "3. 【Tier-1 自述优先】当用户明确自述「我弄错了 / 我忘了 / 我之前一直以为 / 搞混了」时，优先提炼为误区对比型 Anki 卡，distill_tier 填 \"explicit_self_report\"；front 写场景对比问句，back 采用「常见直觉误区：...\\n正确本质：...」结构。经过多轮确认仍有真实理解缺口且未被后续澄清的，distill_tier 填 \"verified_gap\"。\n"
+        "3. 【Tier-1 高敏感薄弱信号优先 · 语义判定而非死板字面匹配】只要用户在原文中以任何相近语义暴露了对某个具体知识点的薄弱（包括直接认错「弄错了/忘了/搞混了」，以及委婉表达「不太清楚/不太了解/模棱两可/有点模糊/没把握/似懂非懂/说不清区别/大概猜的」等），这属于极高价值的真实反馈，**绝不能遗漏**，优先提炼为误区对比型 Anki 卡并填 distill_tier=\"explicit_self_report\"（除非后续轮次用户已独立完整讲透并通过检验）；front 写场景对比问句，back 采用「常见直觉误区/模糊点：...\\n正确本质：...」结构。经过多轮确认仍有真实理解缺口且未被后续澄清的，distill_tier 填 \"verified_gap\"。\n"
         "4. 【强溯源 + 去重 + 封顶】每条 card 和 wrong_question 必须填写来自本批原文的真实整数 evidence_message_ids（绝不可编造 ID）；严禁与 active_* 或 retracted_* 语义重复；本批 cards 与 wrong_questions 总数最多 3 条，宁缺毋滥（无真正错点时返回空数组 []）。\n"
         f"5. {tier1_note}\n"
         f"{chapter_instruction}\n\n"

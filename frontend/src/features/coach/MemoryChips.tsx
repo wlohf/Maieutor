@@ -7,7 +7,7 @@ import { Button, toast } from '../../ui'
 import { useLocaleStore } from '../../i18n'
 import s from './coach.module.css'
 
-/** A digest produces candidate chips; the user can undo or approve in place. */
+/** A digest produces candidate chips; auto-remembered items stay silent, while staged decisions can be approved in place. */
 export function MemoryChips({ events }: { events: MemoryEvent[] }) {
   const en = useLocaleStore(s => s.locale) === 'en-US'
   const client = useQueryClient()
@@ -15,11 +15,9 @@ export function MemoryChips({ events }: { events: MemoryEvent[] }) {
   const [busy, setBusy] = useState<number | null>(null)
   const visible = events.filter(event => {
     if (dismissed.includes(event.id)) return false
-    if (event.action === 'auto_remembered') {
-      return event.status === 'active'
-        && event.review_status !== 'ignored'
-        && event.review_status !== 'inaccurate'
-    }
+    // Auto-remembered memories stay completely silent in chat to avoid reading noise;
+    // learners can still inspect or undo them from the Memories page.
+    if (event.action === 'auto_remembered') return false
     const review = event.review_status
     return review ? review === 'staged' : event.status === 'staged'
   })

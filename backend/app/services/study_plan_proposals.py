@@ -192,9 +192,55 @@ async def create_material_proposal(
     return "pending",row,None
 
 
+async def _load_folder_goal_source(db: AsyncSession, user_id: int, goal: Goal):
+    from types import SimpleNamespace
+    from app.services.project_folder_service import resolve_goal_materials_and_chapters
+
+    materials, chapters = await resolve_goal_materials_and_chapters(
+        db,
+        user_id=user_id,
+        folder_path=goal.folder_path,
+    )
+    folder_label = f"文件夹：{goal.folder_path}"
+    source_hash = _hash([
+        {"id": int(m.id), "rev": _content_revision(m)}
+        for m in materials
+    ])
+    pseudo = SimpleNamespace(
+        id=None,
+        title=folder_label,
+        content_hash=source_hash,
+        content="",
+    )
+    return pseudo, chapters, source_hash
+
+
 async def _verified_source(db: AsyncSession, user_id: int, proposal: StudyPlanProposal):
     if proposal.material_id is None:
-        raise PlanConflict("PROPOSAL_STALE","原资料已被删除，请重新开始")
+        if proposal.source == "goal_replan" and proposal.goal_id is not None:
+            goal = await db.scalar(select(Goal).where(
+                Goal.id == proposal.goal_id,
+                Goal.user_id == int(user_id),
+                Goal.status == "active",
+                Goal.folder_path.is_not(None),
+            ))
+            if not goal or goal.sync_version != proposal.goal_sync_version:
+                raise PlanConflict("PROPOSAL_STALE", "目标已变化，请重新生成预览")
+            pseudo, chapters, source_hash = await _load_folder_goal_source(db, user_id, goal)
+            if not chapters:
+                raise PlanConflict("PROPOSAL_STALE", "文件夹内暂无可规划章节，请重新生成预览")
+            if source_hash != proposal.material_content_hash:
+                raise PlanConflict("PROPOSAL_STALE", "文件夹资料已更新，请重新生成预览")
+            if chapter_snapshot(chapters) != proposal.outline_revision:
+                raise PlanConflict("PROPOSAL_STALE", "章节已变化，请重新生成预览")
+            prior = set((await db.scalars(select(Task.chapter_id).where(
+                Task.goal_id == goal.id, Task.chapter_id.is_not(None)
+            ))).all())
+            selected = {ch["id"] for ch in (proposal.payload or {}).get("chapters", [])}
+            if prior.intersection(selected):
+                raise PlanConflict("PROPOSAL_STALE", "部分章节已排过任务，请重新预览")
+            return pseudo, chapters
+        raise PlanConflict("PROPOSAL_STALE", "原资料已被删除，请重新开始")
     material,chapters = await _load_source(db,user_id,proposal.material_id)
     if _content_revision(material)!=proposal.material_content_hash:
         raise PlanConflict("PROPOSAL_STALE","资料正文已更新，请重新分析")
@@ -439,11 +485,16 @@ async def confirm_plan(
     row.status="confirmed"
     row.result=result
     row.decided_at=utc_now_db()
-    # Other pending plans derived from the same material cannot be confirmed
+    # Other pending plans derived from the same material/goal cannot be confirmed
     # after this complete Task batch is created.
+    scope_filter = (
+        StudyPlanProposal.material_id == row.material_id
+        if row.material_id is not None
+        else StudyPlanProposal.goal_id == row.goal_id
+    )
     others=(await db.scalars(select(StudyPlanProposal).where(
         StudyPlanProposal.user_id==user_id,
-        StudyPlanProposal.material_id==row.material_id,
+        scope_filter,
         StudyPlanProposal.status=="pending",
         StudyPlanProposal.id!=row.id,
     ))).all()
@@ -481,9 +532,15 @@ async def create_goal_plan_proposal(
     ))
     if goal is None:
         raise HTTPException(404, '目标不存在或不可用')
-    if goal.material_id is None:
-        raise HTTPException(422, '没有绑定资料的目标请手动添加任务')
-    material, chapters = await _load_source(db, user_id, int(goal.material_id))
+    if goal.material_id is None and not goal.folder_path:
+        raise HTTPException(422, '没有绑定资料或文件夹的目标请手动添加任务')
+    if goal.material_id is not None:
+        material, chapters = await _load_source(db, user_id, int(goal.material_id))
+        source_hash = _content_revision(material)
+        proposal_material_id: int | None = int(material.id)
+    else:
+        material, chapters, source_hash = await _load_folder_goal_source(db, user_id, goal)
+        proposal_material_id = None
     if not chapters:
         return 'no_chapters', None, None
     previous = (await db.scalars(select(Task).where(
@@ -506,7 +563,6 @@ async def create_goal_plan_proposal(
     payload = _proposal_payload(material, unplanned, options, goal)
     payload['goal_title'] = goal.title
     revision = chapter_snapshot(chapters)
-    source_hash = _content_revision(material)
     pending = await db.scalar(select(StudyPlanProposal).where(
         StudyPlanProposal.user_id == int(user_id),
         StudyPlanProposal.goal_id == int(goal_id),
@@ -524,6 +580,7 @@ async def create_goal_plan_proposal(
                 or [item['id'] for item in pending.payload.get('chapters', [])]
                     != [int(ch.id) for ch in unplanned]):
             pending.payload = payload
+            pending.material_id = proposal_material_id
             pending.revision += 1
             pending.decision = None
             pending.preview_hash = None
@@ -534,7 +591,7 @@ async def create_goal_plan_proposal(
         return 'pending', pending, None
     row = StudyPlanProposal(
         user_id=int(user_id), source='goal_replan',
-        material_id=int(material.id), goal_id=int(goal.id),
+        material_id=proposal_material_id, goal_id=int(goal.id),
         revision=1, status='pending', payload=payload,
         material_content_hash=source_hash, outline_revision=revision,
         goal_sync_version=goal.sync_version,

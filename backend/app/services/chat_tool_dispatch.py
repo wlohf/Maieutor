@@ -40,8 +40,9 @@ def resolve_turn_tool_capabilities(
     global_search_allowed = bool((search_settings or {}).get("coach_web_search_enabled", True))
     search_allowed = global_search_allowed and (request_web_search_enabled is not False)
 
-    # Only the built-in /roadmap workflow can create a pending route draft;
-    # it cannot activate a version. User-defined Skills never gain extra tools.
+    # Default main-coach chat (selected_skill is None) and the built-in /roadmap
+    # workflow can prepare a pending route draft; never activate a version.
+    # User-defined Skills never gain extra write/draft tools.
     enabled_tools = dict(coach_tools_for_skill(selected_skill))
     updated_prompt = system_prompt
 
@@ -153,7 +154,12 @@ def build_coach_tool_dispatcher(
 
             return await execute_distillation_policy_tool(user_id, name, args)
         if name in COACH_ROADMAP_TOOLS:
-            if not selected_skill or selected_skill.get("id") != "roadmap":
+            is_builtin_roadmap_skill = (
+                selected_skill is not None
+                and selected_skill.get("id") == "roadmap"
+                and selected_skill.get("source") != "custom"
+            )
+            if selected_skill is not None and not is_builtin_roadmap_skill:
                 raise ValueError("roadmap_skill_required")
             from app.services.roadmap_skill_tools import execute_roadmap_skill_tool
 

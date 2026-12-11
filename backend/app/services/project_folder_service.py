@@ -387,4 +387,92 @@ async def rename_bound_folder_paths(
 
     if updated:
         await db.flush()
+
+    # Keep folder-bound goals in sync when a virtual folder is renamed.
+    from app.models.goal import Goal
+
+    goal_rows = (
+        await db.execute(
+            select(Goal).where(Goal.user_id == int(user_id), Goal.folder_path.is_not(None))
+        )
+    ).scalars().all()
+    for goal in goal_rows:
+        cur = normalize_folder_path(goal.folder_path)
+        if cur == old_norm:
+            goal.folder_path = new_norm[:300]
+            updated += 1
+        elif cur.startswith(old_norm + "/"):
+            goal.folder_path = (new_norm + cur[len(old_norm) :])[:300]
+            updated += 1
+
+    if updated:
+        await db.flush()
     return updated
+
+
+async def resolve_goal_materials_and_chapters(
+    db: AsyncSession,
+    *,
+    user_id: int,
+    material_id: int | None = None,
+    folder_path: str | None = None,
+    include_subfolders: bool = True,
+) -> tuple[list[Material], list]:
+    """Resolve materials and ordered chapters for either a single-material or folder-bound goal."""
+    from app.models.material import Chapter
+    from app.services.doc_role_service import normalize_doc_role
+    from app.services.folder_mindmap_service import natural_sort_key
+
+    if material_id is not None:
+        mat = await db.scalar(
+            select(Material).where(Material.id == int(material_id), Material.user_id == int(user_id))
+        )
+        if mat is None:
+            return [], []
+        chapters = list(
+            (
+                await db.scalars(
+                    select(Chapter)
+                    .where(Chapter.material_id == int(mat.id))
+                    .order_by(Chapter.order_index, Chapter.id)
+                )
+            ).all()
+        )
+        return [mat], chapters
+
+    norm = normalize_folder_path(folder_path)
+    if not norm:
+        return [], []
+
+    all_mats = list(
+        (await db.scalars(select(Material).where(Material.user_id == int(user_id)))).all()
+    )
+    matched = [
+        m
+        for m in all_mats
+        if material_matches_folder(m.title, norm, include_subfolders=include_subfolders)
+    ]
+    if not matched:
+        return [], []
+    # Prefer authoritative study materials (exclude personal notes unless folder only has notes).
+    non_notes = [m for m in matched if normalize_doc_role(getattr(m, "doc_role", None)) != "notes"]
+    selected = non_notes or matched
+    selected.sort(key=lambda m: (natural_sort_key(m.title), int(m.id)))
+
+    mat_ids = [int(m.id) for m in selected]
+    ch_rows = list(
+        (
+            await db.scalars(
+                select(Chapter)
+                .where(Chapter.material_id.in_(mat_ids))
+                .order_by(Chapter.order_index, Chapter.id)
+            )
+        ).all()
+    )
+    by_mat: dict[int, list] = {}
+    for ch in ch_rows:
+        by_mat.setdefault(int(ch.material_id), []).append(ch)
+    ordered_chapters: list = []
+    for m in selected:
+        ordered_chapters.extend(by_mat.get(int(m.id), []))
+    return selected, ordered_chapters

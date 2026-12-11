@@ -240,12 +240,14 @@ async def _supporting_notes(db: AsyncSession, user_id: int, goal: Goal, task_ids
 
 
 async def _supporting_materials(db: AsyncSession, user_id: int, goal: Goal) -> list[dict[str, Any]]:
-    if not goal.material_id:
-        return []
-    result = await db.execute(select(Material).where(Material.id == goal.material_id, Material.user_id == user_id))
-    material = result.scalar_one_or_none()
-    if not material:
-        return []
+    from app.services.project_folder_service import resolve_goal_materials_and_chapters
+
+    materials, _ = await resolve_goal_materials_and_chapters(
+        db,
+        user_id=user_id,
+        material_id=goal.material_id,
+        folder_path=getattr(goal, "folder_path", None),
+    )
     return [
         {
             "id": material.id,
@@ -255,13 +257,23 @@ async def _supporting_materials(db: AsyncSession, user_id: int, goal: Goal) -> l
             "updated_at": _to_iso(material.updated_at or material.created_at),
             "route": "/materials",
         }
+        for material in materials[:12]
     ]
 
 
 async def _supporting_wrong_questions(db: AsyncSession, user_id: int, goal: Goal, limit: int = 6) -> list[dict[str, Any]]:
+    from app.services.project_folder_service import resolve_goal_materials_and_chapters
+
     filters = [WrongQuestion.user_id == user_id]
-    if goal.material_id:
-        chapter_ids = select(Chapter.id).where(Chapter.material_id == goal.material_id)
+    mats, _ = await resolve_goal_materials_and_chapters(
+        db,
+        user_id=user_id,
+        material_id=goal.material_id,
+        folder_path=getattr(goal, "folder_path", None),
+    )
+    mat_ids = [int(m.id) for m in mats]
+    if mat_ids:
+        chapter_ids = select(Chapter.id).where(Chapter.material_id.in_(mat_ids))
         question_ids = select(Question.id).where(Question.chapter_id.in_(chapter_ids), Question.user_id == user_id)
         filters.append(WrongQuestion.question_id.in_(question_ids))
     result = await db.execute(
@@ -293,8 +305,17 @@ async def _supporting_review_items(db: AsyncSession, user_id: int, goal: Goal, n
         ReviewSchedule.is_archived == False,
         ReviewSchedule.scheduled_date <= now,
     ]
-    if goal.material_id:
-        chapter_ids = select(Chapter.id).where(Chapter.material_id == goal.material_id)
+    from app.services.project_folder_service import resolve_goal_materials_and_chapters
+
+    mats, _ = await resolve_goal_materials_and_chapters(
+        db,
+        user_id=user_id,
+        material_id=goal.material_id,
+        folder_path=getattr(goal, "folder_path", None),
+    )
+    mat_ids = [int(m.id) for m in mats]
+    if mat_ids:
+        chapter_ids = select(Chapter.id).where(Chapter.material_id.in_(mat_ids))
         question_ids = select(Question.id).where(Question.chapter_id.in_(chapter_ids), Question.user_id == user_id)
         wrong_ids = select(WrongQuestion.id).where(WrongQuestion.user_id == user_id, WrongQuestion.question_id.in_(question_ids))
         filters.append(
@@ -469,6 +490,7 @@ async def build_goal_context(
             "deadline": _to_iso(goal.deadline),
             "target_level": goal.target_level,
             "material_id": goal.material_id,
+            "folder_path": getattr(goal, "folder_path", None),
             "route": "/goals",
             "progress": {
                 "pending_task_count": int(selected_stats.get("pending_task_count") or 0),

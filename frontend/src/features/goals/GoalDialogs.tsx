@@ -12,7 +12,38 @@ import { TASK_TYPES, taskTypeLabel } from './taskTree'
 import s from './goals.module.css'
 
 const NO_MATERIAL = '__none__'
+const FOLDER_PREFIX = 'folder:'
+const FILE_PREFIX = 'file:'
 const NO_PARENT = '__root__'
+
+function normalizeFolderPath(raw: string): string {
+  return raw
+    .replace(/\\/g, '/')
+    .split('/')
+    .map(seg => seg.trim())
+    .filter(Boolean)
+    .join('/')
+}
+
+function extractFolderChoices(materials: Array<{ title: string }>): Array<{ path: string; count: number }> {
+  const counts = new Map<string, number>()
+  for (const item of materials) {
+    const parts = item.title
+      .replace(/\\/g, '/')
+      .split('/')
+      .map(seg => seg.trim())
+      .filter(Boolean)
+    if (parts.length <= 1) continue
+    const folderParts = parts.slice(0, -1)
+    for (let depth = 1; depth <= folderParts.length; depth++) {
+      const prefix = folderParts.slice(0, depth).join('/')
+      counts.set(prefix, (counts.get(prefix) ?? 0) + 1)
+    }
+  }
+  return [...counts.entries()]
+    .map(([path, count]) => ({ path, count }))
+    .sort((a, b) => a.path.localeCompare(b.path, 'zh-Hans-CN', { numeric: true }))
+}
 
 /* ============================================================================
    Goal — create or edit
@@ -21,7 +52,8 @@ export interface GoalDraft {
   title: string
   description?: string
   deadline?: string
-  material_id?: number
+  material_id?: number | null
+  folder_path?: string | null
 }
 
 export function GoalDialog({
@@ -45,18 +77,56 @@ export function GoalDialog({
   const materials = useQuery({
     queryKey: qk.materials,
     queryFn: () => listMaterials(500),
-    enabled: open && !editing,
+    enabled: open,
     staleTime: 60_000,
   })
+
+  const folderChoices = useMemo(
+    () => extractFolderChoices(materials.data ?? []),
+    [materials.data],
+  )
 
   useEffect(() => {
     if (!open) return
     setTitle(goal?.title ?? '')
     setDescription(goal?.description ?? '')
     setDeadline(goal?.deadline?.slice(0, 10) ?? '')
-    setMaterial(NO_MATERIAL)
+    if (goal?.folder_path) {
+      setMaterial(`${FOLDER_PREFIX}${normalizeFolderPath(goal.folder_path)}`)
+    } else if (goal?.material_id != null) {
+      setMaterial(`${FILE_PREFIX}${goal.material_id}`)
+    } else {
+      setMaterial(NO_MATERIAL)
+    }
     setTouched(false)
   }, [open, goal])
+
+  const bindingOptions = useMemo(() => {
+    const opts: Array<{ value: string; label: string }> = [
+      { value: NO_MATERIAL, label: '暂不绑定' },
+    ]
+    const seenFolders = new Set<string>()
+    for (const folder of folderChoices) {
+      seenFolders.add(folder.path)
+      opts.push({
+        value: `${FOLDER_PREFIX}${folder.path}`,
+        label: `文件夹：${folder.path}（${folder.count} 份资料）`,
+      })
+    }
+    if (goal?.folder_path) {
+      const existing = normalizeFolderPath(goal.folder_path)
+      if (existing && !seenFolders.has(existing)) {
+        opts.push({
+          value: `${FOLDER_PREFIX}${existing}`,
+          label: `文件夹：${existing}`,
+        })
+      }
+    }
+    for (const m of materials.data ?? []) {
+      opts.push({ value: `${FILE_PREFIX}${m.id}`, label: m.title })
+    }
+    return opts
+  }, [folderChoices, goal?.folder_path, materials.data])
 
   const invalid = touched && !title.trim()
   const submit = async () => {
@@ -64,11 +134,21 @@ export function GoalDialog({
     if (!title.trim()) return
     setBusy(true)
     try {
+      let material_id: number | null | undefined = editing ? null : undefined
+      let folder_path: string | null | undefined = editing ? null : undefined
+      if (material.startsWith(FOLDER_PREFIX)) {
+        folder_path = material.slice(FOLDER_PREFIX.length)
+        material_id = editing ? null : undefined
+      } else if (material.startsWith(FILE_PREFIX)) {
+        material_id = Number(material.slice(FILE_PREFIX.length))
+        folder_path = editing ? null : undefined
+      }
       await onSubmit({
         title: title.trim(),
         description: description.trim() || undefined,
         deadline: deadline || undefined,
-        material_id: material !== NO_MATERIAL ? Number(material) : undefined,
+        material_id,
+        folder_path,
       })
       onOpenChange(false)
     } catch (error) {
@@ -83,7 +163,7 @@ export function GoalDialog({
       open={open}
       onOpenChange={onOpenChange}
       title={editing ? '编辑目标' : '新建目标'}
-      description={editing ? undefined : '一个目标对应一段有截止日期的学习。绑定资料后，可以按章节自动排出每周任务。'}
+      description={editing ? undefined : '一个目标对应一段有截止日期的学习。绑定资料或整个文件夹后，可以按章节自动排出每周任务。'}
       width={34}
       footer={
         <>
@@ -128,24 +208,19 @@ export function GoalDialog({
           <Field label="截止日期" htmlFor="goal-deadline" optional>
             <Input id="goal-deadline" type="date" value={deadline} onChange={e => setDeadline(e.target.value)} />
           </Field>
-          {!editing && (
-            <Field label="学习资料" optional htmlFor="goal-material">
-              {materials.isLoading ? (
-                <Skeleton height={36} radius={7} />
-              ) : (
-                <Select
-                  id="goal-material"
-                  ariaLabel="学习资料"
-                  value={material}
-                  onValueChange={setMaterial}
-                  options={[
-                    { value: NO_MATERIAL, label: '暂不绑定' },
-                    ...(materials.data ?? []).map(m => ({ value: String(m.id), label: m.title })),
-                  ]}
-                />
-              )}
-            </Field>
-          )}
+          <Field label="学习资料 / 文件夹" optional htmlFor="goal-material">
+            {materials.isLoading ? (
+              <Skeleton height={36} radius={7} />
+            ) : (
+              <Select
+                id="goal-material"
+                ariaLabel="学习资料 / 文件夹"
+                value={material}
+                onValueChange={setMaterial}
+                options={bindingOptions}
+              />
+            )}
+          </Field>
         </div>
         <button type="submit" hidden aria-hidden tabIndex={-1} />
       </form>
@@ -343,6 +418,9 @@ export function PlanDialog({
 }) {
   const goalId = goal?._serverId ?? null
   const materialId = goal?.material_id ?? null
+  const folderPath = goal?.folder_path ?? null
+  const hasMaterialBinding = Boolean(materialId || folderPath)
+  const bindingLabel = folderPath ? `文件夹：${folderPath}` : (goal?.material_title ?? '绑定的资料')
   const [rows, setRows] = useState<ManualRow[]>([newRow()])
   const [note, setNote] = useState('')
   const [busy, setBusy] = useState(false)
@@ -360,14 +438,14 @@ export function PlanDialog({
     }
     setBusy(true)
     try {
-      if (materialId) {
+      if (hasMaterialBinding) {
         // The old endpoint now ONLY returns a proposal; no Tasks exist yet.
         const r = await createGoalPlan(goalId, {
           total_days: 14, study_days_per_week: 5,
         })
         if (!r.proposal?.id) {
           toast.info(r.status === 'already_planned'
-            ? '这份资料的章节都已经排过任务' : '这份资料尚没有可规划的章节')
+            ? '这份资料的章节都已经排过任务' : '所绑定的资料或文件夹尚没有可规划的章节')
           return
         }
         onOpenChange(false)
@@ -406,14 +484,14 @@ export function PlanDialog({
       onOpenChange={onOpenChange}
       title="制定学习计划"
       description={
-        materialId
-          ? `按「${goal?.material_title ?? '绑定的资料'}」的章节，先预览可选择的方案。只有最终确认后才会创建任务。`
-          : '这个目标没有绑定资料，可以一次写下几条任务，分别设好类型和日期。'
+        hasMaterialBinding
+          ? `按「${bindingLabel}」的章节，先预览可选择的方案。只有最终确认后才会创建任务。`
+          : '这个目标没有绑定资料或文件夹，可以一次写下几条任务，分别设好类型和日期。'
       }
-      width={materialId ? 32 : 40}
+      width={hasMaterialBinding ? 32 : 40}
       footerStart={
         <span className={s.planNote}>
-          {materialId ? '学习日和每次章节数在下一步方案里调整。' : '以后绑定资料，就能按章节自动排任务。'}
+          {hasMaterialBinding ? '学习日和每次章节数在下一步方案里调整。' : '以后绑定资料或文件夹，就能按章节自动排任务。'}
         </span>
       }
       footer={
@@ -422,12 +500,12 @@ export function PlanDialog({
             取消
           </Button>
           <Button variant="primary" loading={busy} onClick={() => void submit()}>
-            {materialId ? '预览学习方案' : '添加这些任务'}
+            {hasMaterialBinding ? '预览学习方案' : '添加这些任务'}
           </Button>
         </>
       }
     >
-      {materialId ? (
+      {hasMaterialBinding ? (
         <Notice tone="ink" title="先选方案，再建任务">
           会显示不同学习节奏的方案和完整的任务日期，确认无误后才写入目标。关闭预览不会创建任务。
         </Notice>

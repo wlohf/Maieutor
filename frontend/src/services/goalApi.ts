@@ -10,6 +10,8 @@ export interface GoalItem {
   status: 'active' | 'completed' | 'paused' | string
   material_id?: number | null
   material_title?: string | null
+  folder_path?: string | null
+  folder_material_count?: number | null
   created_at?: string | null
 }
 

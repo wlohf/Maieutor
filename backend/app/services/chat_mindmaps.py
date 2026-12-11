@@ -11,13 +11,17 @@ from sqlalchemy import select
 from app.models.chat import ChatConversation, ChatMessage
 from app.models.chat_ui_block import ChatUIBlock
 from app.models.material import Material
-from app.services.chapter_mindmap_service import sanitize_mindmap_label
+from app.services.chapter_mindmap_service import is_non_knowledge_mindmap_label, sanitize_mindmap_label
 from app.utils.utc import utc_now_db
 
 _BANNED_GENERIC_LEAVES = frozenset({
     "概念介绍", "基本原理", "概述", "基础知识", "总结", "简介",
     "核心概念", "主要内容", "相关概念", "其他", "引言", "小结",
 })
+_HIGH_VALUE_DETAIL_RE = re.compile(
+    r"区别|对比|易混|容易|误区|注意|前提|边界|关键|核心|为什么|否则|导致|权衡|冲突|原理|本质|陷阱|限制|条件|\bvs\.?\b|versus",
+    re.IGNORECASE,
+)
 _FIGURE_REF_RE = re.compile(r"(?:图\s*\d+(?:[-–—.]\d+)?|Fig(?:ure)?\.?\s*\d+(?:[-–—.]\d+)?)", re.IGNORECASE)
 _MATERIAL_URL_RE = re.compile(r"^/api/materials/(\d+)/(?:file|assets/|image-crop)", re.IGNORECASE)
 _USER_UPLOAD_IMG_RE = re.compile(r"^/api/uploads/images/(\d+)/", re.IGNORECASE)
@@ -41,6 +45,62 @@ class MindmapBlock(BaseModel):
 
 def _norm_key(text: str) -> str:
     return " ".join(str(text or "").strip().lower().split())
+
+
+def _is_trivial_detail(label: str, detail: str) -> bool:
+    clean_detail = " ".join((detail or "").split()).strip()
+    if len(clean_detail) < 8:
+        return True
+    norm_label = re.sub(r"[\s\W_]+", "", (label or "").casefold())
+    norm_detail = re.sub(r"[\s\W_]+", "", clean_detail.casefold())
+    if not norm_detail or norm_detail == norm_label:
+        return True
+    if norm_label and norm_detail.startswith(norm_label) and len(norm_detail) - len(norm_label) < 6:
+        return True
+    return False
+
+
+def _detail_priority_score(node: dict[str, Any]) -> tuple[int, int]:
+    detail = str(node.get("detail") or "")
+    hits = len(_HIGH_VALUE_DETAIL_RE.findall(detail))
+    return (hits, min(len(detail), 240))
+
+
+def _prune_excess_details(root: dict[str, Any]) -> None:
+    """Keep `detail` annotations selective so only genuinely hard/key concepts carry a '注' badge."""
+    non_root: list[dict[str, Any]] = []
+
+    def _walk(node: dict[str, Any]) -> None:
+        for child in node.get("children") or []:
+            non_root.append(child)
+            _walk(child)
+
+    _walk(root)
+
+    annotated: list[dict[str, Any]] = []
+    for node in non_root:
+        if node.get("imageUrl"):
+            continue
+        detail = str(node.get("detail") or "").strip()
+        if not detail:
+            continue
+        if _is_trivial_detail(str(node.get("label") or ""), detail):
+            node.pop("detail", None)
+            continue
+        annotated.append(node)
+
+    total = len(non_root)
+    if total < 6:
+        return
+    trigger_limit = max(3, round(total * 0.35))
+    if len(annotated) <= trigger_limit:
+        return
+    keep_cap = max(3, round(total * 0.30))
+    ranked = sorted(annotated, key=_detail_priority_score, reverse=True)
+    keep_ids = {id(n) for n in ranked[:keep_cap]}
+    for node in annotated:
+        if id(node) not in keep_ids:
+            node.pop("detail", None)
 
 
 def _is_bare_figure_ref(label: str, detail: str, image_url: str | None) -> bool:
@@ -272,6 +332,11 @@ async def create_coach_mindmap(
                     if built is not None:
                         children.append(built)
 
+            # Prune non-knowledge textbook fluff leaves (e.g. "实验2-1", "研究延伸", "思考题").
+            if not children and is_non_knowledge_mindmap_label(label):
+                node_count -= 1
+                return None
+
             if not children:
                 if label in _BANNED_GENERIC_LEAVES:
                     generic_leaves.append(label)
@@ -353,6 +418,7 @@ async def create_coach_mindmap(
             "branchIndex": -1,
             "children": built_branches,
         }
+        _prune_excess_details(root_node)
 
         def resolve_ref_id(ref: str) -> str | None:
             key = _norm_key(ref)

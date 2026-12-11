@@ -400,9 +400,10 @@ COACH_READ_TOOLS['present_question_set'] = ToolSpec(
 COACH_READ_TOOLS['present_mindmap'] = ToolSpec(
     'present_mindmap',
     '在当前回复下方渲染一张交互式结构化思维导图（无需手写 Mermaid 代码块）。要求：'
-    '1）章节/主题导图必须展开到第 3~4 层，精确列出每个小节下的核心知识点与关键机制（严禁只抄小节标题或写“概述/概念介绍”等空泛词）；'
-    '2）涉及资料配图时，严禁只写“图2-1”编号，必须关联真实站内 image_url 并在 detail 说明图中内容（无原图时也要在节点/detail 中写清核心结构）；'
-    '3）不同分支的知识点若存在因果、依赖或对比关联，用 relations 标出以便画布渲染跨分支关联线。',
+    '1）章节/主题导图必须展开到第 3~4 层，只提炼核心概念、底层机制、设计原则与权衡关系（严禁只抄小节标题或写“概述/概念介绍”等空泛词；严禁把“实验2-1”“案例演示”“研究延伸”“拓展阅读”“思考题”“参考文献”等非知识点放进导图，若实验体现某机制请只写机制本身）；'
+    '2）detail 批注为可选项且必须克制：仅对真正抽象难懂、易混淆、含关键边界/误区或需解释配图的少数重点节点填写（整张导图控制在 ≤25%~30%），名称本身已清晰的普通节点不要填 detail；'
+    '3）涉及资料配图时，严禁只写“图2-1”编号，必须关联真实站内 image_url 并在 detail 说明图中内容（无原图时也要在节点/detail 中写清核心结构）；'
+    '4）不同分支的知识点若存在因果、依赖或对比关联，用 relations 标出以便画布渲染跨分支关联线。',
     PresentMindmapArguments,
     permission='owner_write_explicit',
     risk_level='bounded_write',
@@ -502,7 +503,7 @@ COACH_DRAFT_TOOLS: dict[str, ToolSpec] = {
 
 
 class GetLearningRoadmapArguments(ToolArguments):
-    goal_id: int = Field(gt=0)
+    goal_id: int | None = Field(default=None, gt=0)
     focus_node_key: str | None = Field(default=None, max_length=100)
 
 
@@ -534,14 +535,14 @@ class PrepareRoadmapChangesArguments(ToolArguments):
 COACH_ROADMAP_TOOLS: dict[str, ToolSpec] = {
     "get_learning_roadmap": ToolSpec(
         "get_learning_roadmap",
-        "读取当前用户指定目标的正式路线、精确节点ID、阶段与先修关系及草案版本；请先读取再修改。",
+        "读取当前用户学习目标列表以及指定目标（不传 goal_id 时自动选首选活跃目标）的正式路线、精确节点ID、阶段与先修关系及草案版本；写入或调整学习路线前必须先调用。",
         GetLearningRoadmapArguments, label="读取当前学习路线", result_cap=22000),
     "prepare_roadmap_changes": ToolSpec(
         "prepare_roadmap_changes",
-        "仅在用户明确要求编辑学习路线时，通过最多8个局部操作创建/修改待确认草案。"
-        "必须先读取最新路线获取 expected_active_version_id 和节点key；"
+        "当用户与你讨论好学习路线/学习顺序并希望写入或调整学习路线时，通过最多8个局部操作创建/修改待确认草案。"
+        "必须先调用 get_learning_roadmap 获取 goal_id、expected_active_version_id、pending_draft.revision 和节点/阶段 key；"
         "不激活正式版本，也不会将任何节点标记已掌握。"
-        "成功后让用户打开返回的 preview_path 检查并确认；不能假称已更新正式地图。",
+        "成功后把返回的 preview_path 发给用户核查确认；不能假称已直接修改正式路线。",
         PrepareRoadmapChangesArguments, permission="owner_draft_write",
         kind="roadmap_draft", risk_level="pending_write",
         requires_confirmation=True, parallel_safe=False, idempotent=False,
@@ -552,11 +553,12 @@ COACH_ROADMAP_TOOLS: dict[str, ToolSpec] = {
 def coach_tools_for_skill(skill: dict | None) -> dict[str, ToolSpec]:
     """Skills cannot silently inherit ordinary chat's draft/direct-write tools.
 
-    Only the built-in /roadmap can additionally prepare a *pending* route
-    snapshot, never confirm it; custom Skills have no capability escalation.
+    Default main-coach chat (skill is None) and the built-in /roadmap workflow
+    can prepare a *pending* route snapshot, never confirm it; custom Skills and
+    other scoped built-in skills have no capability escalation.
     """
     if skill is None:
-        return {**COACH_READ_TOOLS, **COACH_DRAFT_TOOLS, **COACH_PRACTICE_TOOLS}
+        return {**COACH_READ_TOOLS, **COACH_DRAFT_TOOLS, **COACH_PRACTICE_TOOLS, **COACH_ROADMAP_TOOLS}
     read_only = {name: spec for name, spec in COACH_READ_TOOLS.items()
                  if spec.kind == "read" and spec.risk_level == "read_only"}
     if skill.get("id") == "roadmap" and skill.get("source") != "custom":

@@ -159,4 +159,30 @@ describe('toast deduplication', () => {
     expect(rendered).toHaveLength(1)
     expect(rendered[0].textContent).toContain('新进度')
   })
+
+  it('auto-dismisses standard success toasts within 2.5s without lingering', () => {
+    act(() => {
+      root.render(
+        <TooltipProvider>
+          <Toaster />
+        </TooltipProvider>,
+      )
+    })
+
+    act(() => {
+      toast.success('已删除')
+      toast.success('已确认')
+    })
+    expect(host.querySelectorAll('[data-tone="success"]')).toHaveLength(2)
+
+    act(() => {
+      vi.advanceTimersByTime(2400)
+    })
+    expect(host.querySelectorAll('[data-tone="success"]')).toHaveLength(2)
+
+    act(() => {
+      vi.advanceTimersByTime(400)
+    })
+    expect(host.querySelectorAll('[data-tone="success"]')).toHaveLength(0)
+  })
 })

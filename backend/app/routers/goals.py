@@ -47,6 +47,7 @@ class GoalCreate(BaseModel):
     target_level: Optional[str] = None
     deadline: Optional[date] = None
     material_id: Optional[int] = None
+    folder_path: Optional[str] = Field(default=None, max_length=300)
 
 
 class GoalUpdate(BaseModel):
@@ -56,6 +57,7 @@ class GoalUpdate(BaseModel):
     deadline: Optional[date] = None
     status: Optional[str] = None
     material_id: Optional[int] = None
+    folder_path: Optional[str] = Field(default=None, max_length=300)
 
 
 class TaskCreate(BaseModel):
@@ -81,7 +83,11 @@ class TaskUpdate(BaseModel):
     date_locked: Optional[bool] = None
 
 
-def _goal_item(g: Goal, material_title: Optional[str] = None) -> dict:
+def _goal_item(
+    g: Goal,
+    material_title: Optional[str] = None,
+    folder_material_count: Optional[int] = None,
+) -> dict:
     return {
         "id": g.id,
         "title": g.title,
@@ -91,6 +97,8 @@ def _goal_item(g: Goal, material_title: Optional[str] = None) -> dict:
         "status": g.status,
         "material_id": g.material_id,
         "material_title": material_title,
+        "folder_path": g.folder_path,
+        "folder_material_count": folder_material_count,
         "created_at": to_utc_iso(g.created_at) if g.created_at else None,
         "updated_at": to_utc_iso(g.updated_at) if g.updated_at else None,
         "sync_version": g.sync_version,
@@ -134,17 +142,34 @@ async def list_goals(
     result = await db.execute(query)
     goals = result.scalars().all()
 
-    # Batch load material titles to avoid N+1
+    # Batch load material titles and folder counts to avoid N+1
     material_ids = {g.material_id for g in goals if g.material_id}
     material_map = {}
     if material_ids:
         mat_result = await db.execute(select(Material).where(Material.id.in_(material_ids)))
         material_map = {m.id: m.title for m in mat_result.scalars().all()}
 
+    folder_paths = {g.folder_path for g in goals if g.folder_path}
+    folder_count_map: dict[str, int] = {}
+    if folder_paths:
+        from app.services.project_folder_service import material_matches_folder, normalize_folder_path
+
+        all_titles = list(
+            (await db.scalars(select(Material.title).where(Material.user_id == current_user.id))).all()
+        )
+        for fp in folder_paths:
+            norm = normalize_folder_path(fp)
+            folder_count_map[fp] = (
+                sum(1 for title in all_titles if material_matches_folder(title, norm, include_subfolders=True))
+                if norm
+                else 0
+            )
+
     out = []
     for g in goals:
         material_title = material_map.get(g.material_id) if g.material_id else None
-        out.append(_goal_item(g, material_title))
+        folder_count = folder_count_map.get(g.folder_path) if g.folder_path else None
+        out.append(_goal_item(g, material_title, folder_count))
     return out
 
 
@@ -155,22 +180,32 @@ async def create_goal(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    from app.services.project_folder_service import normalize_folder_path
+
     operation = await begin_idempotent_operation(
         db, user_id=int(current_user.id), idempotency_key=idempotency_key,
         method="POST", path="/api/goals", body=body.dict(),
     )
     if operation.replay is not None:
         return operation.replay
-    if body.material_id:
+
+    norm_folder = normalize_folder_path(body.folder_path)[:300] if body.folder_path else None
+    norm_folder = norm_folder or None
+    material_id = None if norm_folder else body.material_id
+    material_title = None
+    if material_id:
         mat_result = await db.execute(
-            select(Material).where(Material.id == body.material_id, Material.user_id == current_user.id)
+            select(Material).where(Material.id == material_id, Material.user_id == current_user.id)
         )
-        if not mat_result.scalar_one_or_none():
+        mat = mat_result.scalar_one_or_none()
+        if not mat:
             raise HTTPException(status_code=404, detail="资料不存在或无权访问")
+        material_title = mat.title
 
     goal = Goal(
         user_id=current_user.id,
-        material_id=body.material_id,
+        material_id=material_id,
+        folder_path=norm_folder,
         title=body.title,
         description=body.description,
         target_level=body.target_level,
@@ -185,12 +220,16 @@ async def create_goal(
         int(current_user.id),
         "goal.created",
         source="goals_router",
-        payload={"title": goal.title, "deadline": goal.deadline.isoformat() if goal.deadline else None},
+        payload={
+            "title": goal.title,
+            "deadline": goal.deadline.isoformat() if goal.deadline else None,
+            "folder_path": goal.folder_path,
+        },
         material_id=goal.material_id,
         goal_id=int(goal.id),
         dedupe_key=f"goal.created:{goal.id}",
     )
-    item = _goal_item(goal)
+    item = _goal_item(goal, material_title=material_title)
     await complete_idempotent_operation(db, operation, item)
     return item
 
@@ -567,6 +606,14 @@ async def update_goal(
         raise HTTPException(status_code=404, detail="目标不存在")
     require_matching_version(goal.sync_version, if_match)
 
+    from app.services.project_folder_service import normalize_folder_path
+
+    fields_set = provided_model_fields(body)
+    if "folder_path" in fields_set:
+        norm_folder = normalize_folder_path(body.folder_path)[:300] if body.folder_path else None
+        goal.folder_path = norm_folder or None
+        if goal.folder_path is not None and body.material_id is None:
+            goal.material_id = None
     if body.material_id is not None:
         mat_result = await db.execute(
             select(Material).where(Material.id == body.material_id, Material.user_id == current_user.id)
@@ -574,6 +621,8 @@ async def update_goal(
         if not mat_result.scalar_one_or_none():
             raise HTTPException(status_code=404, detail="资料不存在或无权访问")
         goal.material_id = body.material_id
+        if "folder_path" not in fields_set or not body.folder_path:
+            goal.folder_path = None
     if body.title is not None:
         goal.title = body.title
     if body.description is not None:
@@ -585,22 +634,32 @@ async def update_goal(
     if body.status is not None:
         goal.status = body.status
 
-    for field in ("description", "target_level", "deadline", "material_id"):
-        if field in provided_model_fields(body) and getattr(body, field) is None:
+    for field in ("description", "target_level", "deadline", "material_id", "folder_path"):
+        if field in fields_set and getattr(body, field) is None:
             setattr(goal, field, None)
     await flush_sync_mutation(db)
     await db.refresh(goal)
+    material_title = None
+    if goal.material_id:
+        material_title = await db.scalar(
+            select(Material.title).where(Material.id == goal.material_id, Material.user_id == current_user.id)
+        )
     await record_learning_event(
         db,
         int(current_user.id),
         "goal.updated",
         source="goals_router",
-        payload={"title": goal.title, "status": goal.status, "deadline": goal.deadline.isoformat() if goal.deadline else None},
+        payload={
+            "title": goal.title,
+            "status": goal.status,
+            "deadline": goal.deadline.isoformat() if goal.deadline else None,
+            "folder_path": goal.folder_path,
+        },
         material_id=goal.material_id,
         goal_id=int(goal.id),
         dedupe_key=f"goal.updated:{goal.id}:{utc_now_db().strftime('%Y%m%d%H%M%S')}",
     )
-    item = _goal_item(goal)
+    item = _goal_item(goal, material_title=material_title)
     await complete_idempotent_operation(db, operation, item)
     return item
 
@@ -931,11 +990,16 @@ async def _generate_weekly_tasks(goal: Goal, db: AsyncSession, week_start: date)
     A chapter can only have one task in this goal, irrespective of which
     earlier week contains it. Never invent weekend work for a weekday plan.
     """
-    if not goal.material_id:
+    if not goal.material_id and not goal.folder_path:
         return []
-    chapters = (await db.scalars(select(Chapter).where(
-        Chapter.material_id == goal.material_id,
-    ).order_by(Chapter.order_index, Chapter.id))).all()
+    from app.services.project_folder_service import resolve_goal_materials_and_chapters
+
+    _, chapters = await resolve_goal_materials_and_chapters(
+        db,
+        user_id=int(goal.user_id),
+        material_id=goal.material_id,
+        folder_path=goal.folder_path,
+    )
     if not chapters:
         return []
     existing = set((await db.scalars(select(Task.chapter_id).where(

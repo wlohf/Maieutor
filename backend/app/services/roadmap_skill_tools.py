@@ -37,9 +37,42 @@ def _summarize(route: dict, focus: str | None = None) -> list[dict]:
 
 
 async def read_learning_roadmap(user_id: int, args: dict) -> dict:
-    goal_id = int(args["goal_id"])
+    raw_goal_id = args.get("goal_id")
     async with async_session_maker() as db:
-        await owned_goal(db, user_id, goal_id)
+        from app.models.goal import Goal
+
+        goals = list(
+            (
+                await db.scalars(
+                    select(Goal)
+                    .where(Goal.user_id == user_id)
+                    .order_by(Goal.status != "active", Goal.updated_at.desc(), Goal.id.desc())
+                    .limit(20)
+                )
+            ).all()
+        )
+        goal_options = [
+            {
+                "id": int(g.id),
+                "title": g.title,
+                "status": g.status,
+                "folder_path": getattr(g, "folder_path", None),
+                "material_id": g.material_id,
+            }
+            for g in goals
+        ]
+        if raw_goal_id is None:
+            preferred = next((g for g in goals if g.status == "active"), None) or (goals[0] if goals else None)
+            if preferred is None:
+                return {
+                    "status": "no_goal",
+                    "goal_options": [],
+                    "message": "当前还没有学习目标，请先在目标页创建一个学习目标（或绑定文件夹），再写入学习路线。",
+                }
+            goal_id = int(preferred.id)
+        else:
+            goal_id = int(raw_goal_id)
+            await owned_goal(db, user_id, goal_id)
         active = await db.scalar(select(LearningRoadmapVersion).where(
             LearningRoadmapVersion.user_id == user_id,
             LearningRoadmapVersion.goal_id == goal_id,
@@ -53,6 +86,7 @@ async def read_learning_roadmap(user_id: int, args: dict) -> dict:
         return {
             "goal_id": goal_id,
             "goal_title": (current.get("goal") or {}).get("title"),
+            "goal_options": goal_options,
             "active_version_id": active.id if active else 0,
             "confirmed": bool(active),
             "active_stages": _summarize(current, focus),

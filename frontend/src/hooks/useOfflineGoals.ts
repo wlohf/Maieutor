@@ -22,6 +22,8 @@ export interface OfflineGoalItem {
   status: string
   material_id: number | null
   material_title: string | null
+  folder_path: string | null
+  folder_material_count: number | null
   created_at: string | null
   updated_at: string
 }
@@ -38,6 +40,8 @@ function toOfflineItem(local: LocalGoal): OfflineGoalItem {
     status: local.status,
     material_id: local.material_id,
     material_title: local.material_title,
+    folder_path: local.folder_path ?? null,
+    folder_material_count: local.folder_material_count ?? null,
     created_at: local.created_at,
     updated_at: local._updatedAt,
   }
@@ -65,6 +69,7 @@ export function useOfflineGoals(statusFilter?: string) {
     target_level?: string
     deadline?: string
     material_id?: number
+    folder_path?: string
   }): Promise<OfflineGoalItem> => {
     const now = new Date().toISOString()
     const localId = crypto.randomUUID()
@@ -81,8 +86,10 @@ export function useOfflineGoals(statusFilter?: string) {
       target_level: data.target_level ?? null,
       deadline: data.deadline ?? null,
       status: 'active',
-      material_id: data.material_id ?? null,
+      material_id: data.folder_path ? null : (data.material_id ?? null),
       material_title: null,
+      folder_path: data.folder_path ?? null,
+      folder_material_count: null,
       created_at: now,
     }
     const saved = await saveLocalOperation<LocalGoal>('goals', 'create', localId, record, db)
@@ -100,6 +107,12 @@ export function useOfflineGoals(statusFilter?: string) {
     if (data.target_level !== undefined) updates.target_level = data.target_level
     if (data.deadline !== undefined) updates.deadline = data.deadline
     if (data.status !== undefined) updates.status = data.status
+    if (data.material_id !== undefined) {
+      updates.material_id = data.material_id
+      if (data.material_id === null) updates.material_title = null
+    }
+    if (data.material_title !== undefined) updates.material_title = data.material_title
+    if (data.folder_path !== undefined) updates.folder_path = data.folder_path
 
     const saved = await saveLocalOperation<LocalGoal>('goals', 'update', localId, updates, db)
     return saved ? toOfflineItem(saved) : null

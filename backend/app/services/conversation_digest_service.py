@@ -439,10 +439,127 @@ def _chunks(messages, limit: int):
         yield '\n'.join(current)
 
 
+_EPHEMERAL_CONDITIONAL_RE = re.compile(
+    r"^(?:若|如果|假如|要是).{0,18}(?:没问题|无问题|可以|合适|可行)",
+    re.IGNORECASE,
+)
+_CORROBORATE_TOKEN_RE = re.compile(r"[A-Za-z0-9_+#.-]{2,}|[\u4e00-\u9fff]{2,}")
+_CORROBORATE_STOPWORDS = frozenset({
+    "学习", "目标", "计划", "方向", "路线", "课程", "内容", "知识", "知识点", "章节",
+    "开始", "继续", "准备", "希望", "想要", "打算", "完成", "掌握", "理解", "复习",
+    "后续", "当前", "正在", "最近", "进行", "相关", "主要", "基础", "深入",
+})
+
+
+def _extract_topic_tokens(text: str | None) -> set[str]:
+    if not text:
+        return set()
+    tokens: set[str] = set()
+    for raw in _CORROBORATE_TOKEN_RE.findall(str(text)):
+        tok = raw.casefold().strip(".-_")
+        if len(tok) < 2 or tok in _CORROBORATE_STOPWORDS:
+            continue
+        tokens.add(tok)
+        if re.fullmatch(r"[\u4e00-\u9fff]{4,}", tok):
+            for idx in range(0, len(tok) - 1):
+                bg = tok[idx : idx + 2]
+                if bg not in _CORROBORATE_STOPWORDS:
+                    tokens.add(bg)
+    return tokens
+
+
+def _is_corroborated_by_learning_context(value: str, corroborating_corpus: str) -> bool:
+    """Return True when a candidate learning direction/goal matches the learner's existing goals/plans/materials/notes."""
+    if not value or not corroborating_corpus:
+        return False
+    corpus_lower = corroborating_corpus.casefold()
+    tokens = _extract_topic_tokens(value)
+    if not tokens:
+        return False
+    hits = [tok for tok in tokens if tok in corpus_lower]
+    return len(hits) >= 1
+
+
+async def _load_corroborating_learning_context(db: AsyncSession, user_id: int) -> tuple[str, str]:
+    """Load a compact summary of the learner's active goals, plans, materials, and recent notes.
+
+    Used so the digest can infer routine learning directions automatically from existing
+    study evidence instead of interrupting the user with unnecessary confirmation cards.
+    """
+    from app.models.goal import Goal, Task
+    from app.models.material import Material
+    from app.models.note import Note
+
+    goals = list(
+        (
+            await db.scalars(
+                select(Goal)
+                .where(Goal.user_id == int(user_id), Goal.status == "active")
+                .order_by(Goal.updated_at.desc(), Goal.id.desc())
+                .limit(8)
+            )
+        ).all()
+    )
+    materials = list(
+        (
+            await db.scalars(
+                select(Material.title)
+                .where(Material.user_id == int(user_id))
+                .order_by(Material.updated_at.desc(), Material.id.desc())
+                .limit(15)
+            )
+        ).all()
+    )
+    notes = list(
+        (
+            await db.scalars(
+                select(Note.title)
+                .where(Note.user_id == int(user_id))
+                .order_by(Note.updated_at.desc(), Note.id.desc())
+                .limit(12)
+            )
+        ).all()
+    )
+    tasks = list(
+        (
+            await db.scalars(
+                select(Task.title)
+                .join(Goal, Task.goal_id == Goal.id)
+                .where(Goal.user_id == int(user_id), Task.status.in_(("pending", "in_progress")))
+                .order_by(Task.id.desc())
+                .limit(10)
+            )
+        ).all()
+    )
+
+    lines: list[str] = []
+    corpus_parts: list[str] = []
+    if goals:
+        goal_descs = []
+        for g in goals:
+            fp = getattr(g, "folder_path", None)
+            label = f"{g.title}（文件夹:{fp}）" if fp else g.title
+            goal_descs.append(label)
+            corpus_parts.append(f"{g.title} {g.description or ''} {fp or ''}")
+        lines.append("活跃学习目标：" + "；".join(goal_descs[:6]))
+    if tasks:
+        lines.append("近期学习计划任务：" + "；".join(t for t in tasks[:8] if t))
+        corpus_parts.extend(t for t in tasks if t)
+    if materials:
+        lines.append("资料库文档：" + "；".join(m for m in materials[:12] if m))
+        corpus_parts.extend(m for m in materials if m)
+    if notes:
+        lines.append("近期学习笔记：" + "；".join(n for n in notes[:10] if n))
+        corpus_parts.extend(n for n in notes if n)
+
+    return "\n".join(lines)[:1600], "\n".join(corpus_parts)
+
+
 async def _apply_memory_candidate(db: AsyncSession, *, user_id: int, conversation_id: int,
                                   user_rows: dict[int, ChatMessage], assistant_id: int | None,
                                   candidate: MemoryCandidate,
-                                  enforce_daily_cap: bool = True) -> str | None:
+                                  enforce_daily_cap: bool = True,
+                                  corroborating_corpus: str = '') -> str | None:
     from app.services.memory_service import RESERVED_MEMORY_KEYS
     from app.services.memory_declaration_service import _lock_memory_fact
     from app.services.memory_decision_policy import get_daily_decision_budget, is_trivial_wording_diff
@@ -486,13 +603,33 @@ async def _apply_memory_candidate(db: AsyncSession, *, user_id: int, conversatio
         for item in others if item.status == 'active'
     )
     conflicted = active is not None and not progress_update and not trivial_update
-    # Routine learning habits and preferences are stored automatically so the coach
-    # quietly adapts; only conflicts, sensitive facts, or inferred major direction
-    # changes ask the user to confirm.
-    is_major_direction = candidate.category == 'goal' and not explicitly_stated
+    # Drop low-value ephemeral/conditional process chatter (e.g. "若学习顺序无问题...")
+    # instead of cluttering the user's confirmation queue.
+    if (
+        not sensitive
+        and candidate.importance != 'high'
+        and not explicitly_stated
+        and _EPHEMERAL_CONDITIONAL_RE.search(value)
+    ):
+        return None
+    corroborated_direction = (
+        candidate.category == 'goal'
+        and not sensitive
+        and not conflicted
+        and candidate.importance != 'high'
+        and _is_corroborated_by_learning_context(value, corroborating_corpus)
+    )
+    # Routine learning habits, preferences, and directions already corroborated by the
+    # learner's active goals/plans/materials/notes are absorbed silently; only conflicts,
+    # sensitive facts, or uncorroborated high-impact direction changes ask the user to confirm.
+    is_major_direction = (
+        candidate.category == 'goal'
+        and not explicitly_stated
+        and not corroborated_direction
+    )
     is_single_slip_weakness = candidate.category == 'weakness' and not explicitly_stated
     auto = (
-        (explicitly_stated or trivial_update)
+        (explicitly_stated or trivial_update or corroborated_direction)
         and not sensitive
         and not conflicted
         and not is_major_direction
@@ -636,6 +773,7 @@ async def run_conversation_digest(db: AsyncSession, user_id: int,
     time_line = current_time_line(zone, unknown_time_zone=(origin != 'coach_preference'))
     locale = await user_locale(db, user_id)
     digest_policy_prompt = build_digest_policy_prompt(await get_distillation_policy(db, user_id))
+    corroborating_summary, corroborating_corpus = await _load_corroborating_learning_context(db, user_id)
     avail_status, avail_checked_at = (
         await get_model_availability(db, user_id, resolved_provider_name, model_name)
         if resolved_provider_name and model_name
@@ -710,12 +848,24 @@ async def run_conversation_digest(db: AsyncSession, user_id: int,
                     '严禁将该点写入 misconceptions、confusions 或 memory_candidates。'
                     '【禁止单次失误写长期弱项】严禁把单次做题偶然失误或首次概念混淆写成 category="weakness" 的长期记忆'
                     '（仅在用户明确自述长期薄弱项且 kind="stated" 时才允许 weakness 候选；临时错点由错题本与跨日复测追踪）。'
+                    '【待确认记忆克制原则】综合对照下方「用户已有目标、计划、资料与笔记」判断：'
+                    '只有选错会导致严重后果的关键大方向改变、硬约束冲突、敏感信息或综合全部已有学习信息仍无法判断的事项，才生成需要确认的候选（且 importance="high"）；'
+                    '与已有目标/计划/资料/笔记一致的常规学习方向、临时的对话流程约定（如“没问题就按这个顺序学”）不要生成需要用户确认的低价值候选。'
                     '不明确的事实不要标记stated；健康、家庭、财务、身份等必须 sensitive=true。'
                     '候选优先保留高价值、不重复的事实（单批不超过8条）。'
                 )
+                context_extra = (
+                    wrap_untrusted_context(
+                        '用户已有目标、计划、资料与笔记（供综合判断学习方向，避免重复询问用户）',
+                        corroborating_summary,
+                        source='user_learning_context',
+                    )
+                    if corroborating_summary
+                    else ''
+                )
                 raw_response = await _collect_digest_response(
                     provider,
-                    messages=[{'role': 'user', 'content': instruction +
+                    messages=[{'role': 'user', 'content': instruction + context_extra +
                                wrap_untrusted_context('前一次累计摘要', previous_summary,
                                                       source='previous_digest') +
                                wrap_untrusted_context('新增用户与助手消息', batch,
@@ -841,7 +991,8 @@ async def run_conversation_digest(db: AsyncSession, user_id: int,
     for candidate in candidates[:16]:
         outcome = await _apply_memory_candidate(
             db, user_id=user_id, conversation_id=conversation_id,
-            user_rows=user_rows, assistant_id=last_reply, candidate=candidate)
+            user_rows=user_rows, assistant_id=last_reply, candidate=candidate,
+            corroborating_corpus=corroborating_corpus)
         if outcome:
             applied.append(outcome)
     return {'status': 'digested', 'messages': len(new_rows),

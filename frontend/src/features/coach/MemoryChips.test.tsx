@@ -45,14 +45,16 @@ const renderChips = async (events: MemoryEvent[]) => {
   })
 }
 
-it('hides already confirmed, ignored, inaccurate, or superseded candidates', async () => {
+it('hides auto_remembered events and already confirmed, ignored, inaccurate, or superseded candidates', async () => {
   await renderChips([
+    { id: 0, memory_id: 100, action: 'auto_remembered', value: '后台静默记住的记忆', status: 'active', review_status: 'confirmed' },
     { id: 1, memory_id: 101, action: 'needs_confirmation', value: '已确认记忆', status: 'active', review_status: 'confirmed' },
     { id: 2, memory_id: 102, action: 'needs_confirmation', value: '被替换记忆', status: 'superseded', review_status: 'superseded' },
     { id: 3, memory_id: 103, action: 'needs_confirmation', value: '不准确记忆', status: 'ignored', review_status: 'inaccurate' },
     { id: 4, memory_id: 104, action: 'needs_confirmation', value: '真正待确认记忆', status: 'staged', review_status: 'staged' },
   ])
 
+  expect(host.textContent).not.toContain('后台静默记住的记忆')
   expect(host.textContent).not.toContain('已确认记忆')
   expect(host.textContent).not.toContain('被替换记忆')
   expect(host.textContent).not.toContain('不准确记忆')

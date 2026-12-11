@@ -155,6 +155,249 @@ async def detect_and_create_wrong_questions(
         await close_provider_safely(provider)
 
 
+# Broad semantic/pragmatic cues for real-time self-reported gap analysis (never a rigid exact-match gate).
+_REALTIME_GAP_CUE_RE = re.compile(
+    r"(?:不太清楚|不是很清楚|不太了解|不太明白|不太懂|模棱两可|模糊|说不清|没把握|不确定|不太确定|"
+    r"似懂非懂|记不清|记不太清|印象不深|不太会|有点晕|忘了|忘记|搞混|弄混|弄错|记反|一直以为|"
+    r"大概猜|猜的|蒙的|不确定对不对|不太熟|生疏|薄弱|没掌握|理解不深|讲不清|说不好|"
+    r"not\s+sure|unclear|fuzzy|vague|ambiguous|unsure|confused|forgot|guessing|shaky)",
+    re.IGNORECASE,
+)
+_NUMBERED_ANSWER_RE = re.compile(r"(?:^|\n)\s*(?:[1-5][.、)）:]|第[一二三四五]题)")
+_PRACTICE_FEEDBACK_RE = re.compile(
+    r"(?:✅|🟡|❌|部分正确|不完全正确|不够完整|核心区别|容易混淆|需要补强|薄弱点|准确地说)",
+    re.IGNORECASE,
+)
+
+
+def _should_analyze_realtime_gap(user_msg: str, ai_reply: str) -> bool:
+    cleaned_user = " ".join((user_msg or "").split())
+    if not cleaned_user:
+        return False
+    if _REALTIME_GAP_CUE_RE.search(cleaned_user):
+        return True
+    if _NUMBERED_ANSWER_RE.search(user_msg or "") and len(cleaned_user) >= 16:
+        return True
+    if len(cleaned_user) >= 24 and _PRACTICE_FEEDBACK_RE.search(ai_reply or ""):
+        return True
+    return False
+
+
+async def capture_realtime_self_reported_gaps(
+    user_msg: str,
+    ai_reply: str,
+    conversation_id: int,
+    db: AsyncSession,
+    user_id: int,
+    *,
+    turn_id: str,
+    create_provider_fn: Optional[Callable[..., Awaitable[Any]]] = None,
+) -> list[int]:
+    """Layer-1 real-time semantic detector for high-sensitivity learner-exposed knowledge gaps.
+
+    Unlike factual wrong-question drafts (which wait for confirmation), when a learner
+    semantically expresses fuzziness, ambiguity, uncertainty, or lack of mastery on a
+    concrete concept during Q&A/practice, we capture it directly as an active review card
+    (deduped against existing/retracted cards and chapter state) so it is never dropped.
+    Layer-2 lossless session settlement remains the full-transcript fallback & retraction pass.
+    """
+    if not _should_analyze_realtime_gap(user_msg, ai_reply):
+        return []
+
+    from datetime import timedelta
+    from sqlalchemy import select
+    from app.models.anki import AnkiCard
+    from app.models.chat import ChatConversation, ChatMessage
+    from app.models.question import ReviewSchedule
+    from app.services.behavior_evidence_service import resolve_analysis_time_zone
+    from app.services.coach_time_service import current_time_line
+    from app.services.session_settlement_service import _is_duplicate_topic, _normalize_topic
+    from app.utils.utc import utc_now_db
+
+    cleaned_user = " ".join((user_msg or "").split())
+    zone, origin = await resolve_analysis_time_zone(db, user_id)
+    time_line = current_time_line(zone, unknown_time_zone=(origin != "coach_preference"))
+
+    prompt = (
+        "你是高敏感学习薄弱点实时识别器。请从**语义**（而非字面关键词）判断：\n"
+        "用户在本次消息中，是否暴露了自己对某个**具体知识点**的不太了解、模棱两可、概念模糊、没把握、遗忘或似懂非懂？\n"
+        "判断纪律：\n"
+        "1. 只要语义上明确暴露了某具体知识点的薄弱/模糊（即使措辞委婉，例如答题时说明某几点不太清楚、记不清区别、大概蒙的），就必须提取，不要遗漏。\n"
+        "2. 纯礼貌寒暄、纯提问开启新话题（未作答也未暴露已有薄弱点）、或用户已经完全答对且表达清晰的内容，严禁提取，直接输出 []。\n"
+        "3. 最多输出 2 条高价值复习卡 JSON 数组，每项字段：\n"
+        '[{"topic":"简短知识点名(<=40字)","front":"面向该模糊点的场景辨析提问","back":"模糊点/误区：...\\n正确本质：...\\n关键边界：...","tags":"逗号分隔标签","evidence":"用户表达模糊或卡壳的原话片段"}]\n'
+        "没有具体薄弱点就输出 []；只输出 JSON，不要解释。\n"
+        + time_line
+        + "\n"
+        + wrap_untrusted_context(
+            "本轮问答对话",
+            f"用户消息：{user_msg[:1800]}\nAI回复：{ai_reply[:1800]}",
+            source="chat_turn_realtime_gap",
+        )
+    )
+
+    provider = None
+    try:
+        provider_factory = create_provider_fn or AIProviderFactory.create_provider
+        try:
+            provider = await provider_factory(db, user_id=user_id, scenario="wrong_question")
+        except TypeError:
+            provider = await provider_factory(db, user_id=user_id)
+        if not provider:
+            return []
+        locale = await user_locale(db, user_id)
+        system_prompt = (
+            "你是学习薄弱点语义识别器。" + time_line + "\n只输出 JSON 数组。\n"
+            + language_instruction(locale)
+        )
+        await db.rollback()
+        raw = await provider.chat(
+            messages=[{"role": "user", "content": prompt}],
+            system_prompt=system_prompt,
+            temperature=0.1,
+        )
+        reply = (raw or "").strip()
+        if reply.startswith("###") or not reply:
+            return []
+        if reply.startswith("```"):
+            reply = re.sub(r"^```(?:json)?", "", reply, flags=re.IGNORECASE).strip()
+            if reply.endswith("```"):
+                reply = reply[:-3].strip()
+        items = json.loads(reply)
+        if not isinstance(items, list) or not items:
+            return []
+
+        conv = await db.scalar(
+            select(ChatConversation).where(
+                ChatConversation.id == conversation_id,
+                ChatConversation.user_id == user_id,
+            )
+        )
+        if conv is None:
+            return []
+        user_msg_row = await db.scalar(
+            select(ChatMessage)
+            .where(
+                ChatMessage.conversation_id == conversation_id,
+                ChatMessage.turn_id == turn_id,
+                ChatMessage.role == "user",
+            )
+            .order_by(ChatMessage.id.desc())
+        )
+        evidence_ids = [int(user_msg_row.id)] if user_msg_row is not None else []
+        chapter_id = int(conv.chapter_id) if getattr(conv, "chapter_id", None) else None
+
+        existing_cards = list(
+            (
+                await db.scalars(
+                    select(AnkiCard).where(
+                        AnkiCard.user_id == user_id,
+                        AnkiCard.source_conversation_id == conversation_id,
+                    )
+                )
+            ).all()
+        )
+        existing_norms: set[str] = set()
+        for card in existing_cards:
+            existing_norms.add(_normalize_topic(card.front))
+            if card.back:
+                existing_norms.add(_normalize_topic(card.back[:120]))
+
+        now = utc_now_db()
+        created_ids: list[int] = []
+        captured_topics: list[str] = []
+        for item in items[:2]:
+            if not isinstance(item, dict):
+                continue
+            front = str(item.get("front") or "").strip()[:600]
+            back = str(item.get("back") or "").strip()[:1800]
+            topic = str(item.get("topic") or "").strip()[:120]
+            evidence = " ".join(str(item.get("evidence") or "").split())
+            if len(front) < 4 or len(back) < 8:
+                continue
+            if evidence and len(evidence) >= 3 and evidence not in cleaned_user and len(cleaned_user) < 20:
+                continue
+            if _is_duplicate_topic(front, existing_norms) or (topic and _is_duplicate_topic(topic, existing_norms)):
+                continue
+
+            tags_raw = str(item.get("tags") or "").strip()
+            tags_parts = [p.strip() for p in re.split(r"[,，]+", tags_raw) if p.strip()]
+            if "自述薄弱" not in tags_parts:
+                tags_parts.append("自述薄弱")
+            card = AnkiCard(
+                user_id=user_id,
+                chapter_id=chapter_id,
+                front=front,
+                back=back,
+                source="ai",
+                tags=",".join(tags_parts)[:255] if tags_parts else None,
+                tags_source="auto",
+                note=f"会话 #{conversation_id} 实时薄弱点识别",
+                source_conversation_id=conversation_id,
+                evidence_message_ids=evidence_ids,
+                distill_tier="explicit_self_report",
+                due_at=now,
+                interval_days=1,
+                ease_factor=250,
+                repetitions=0,
+            )
+            db.add(card)
+            await db.flush()
+            created_ids.append(int(card.id))
+            existing_norms.add(_normalize_topic(front))
+            if topic:
+                existing_norms.add(_normalize_topic(topic))
+                captured_topics.append(topic)
+            else:
+                captured_topics.append(front[:60])
+
+        if created_ids and chapter_id is not None:
+            from app.services.chapter_continuation_service import upsert_chapter_learning_state
+            from app.services.review_schedule_identity import ensure_review_schedule
+
+            confusions_payload = [
+                {
+                    "topic": t_name,
+                    "conversation_id": conversation_id,
+                    "message_ids": evidence_ids,
+                }
+                for t_name in captured_topics
+            ]
+            await upsert_chapter_learning_state(
+                db,
+                user_id=user_id,
+                chapter_id=chapter_id,
+                last_conversation_id=conversation_id,
+                unresolved_confusions=confusions_payload,
+                pending_checks=captured_topics,
+            )
+            existing_sched = await db.scalar(
+                select(ReviewSchedule).where(
+                    ReviewSchedule.user_id == user_id,
+                    ReviewSchedule.item_type == "chapter",
+                    ReviewSchedule.item_id == chapter_id,
+                )
+            )
+            if existing_sched is None:
+                await ensure_review_schedule(
+                    db,
+                    user_id=user_id,
+                    item_type="chapter",
+                    item_id=chapter_id,
+                    scheduled_date=now + timedelta(days=2),
+                    interval_days=2,
+                    ease_factor=250,
+                    repetitions=0,
+                    status="pending",
+                )
+        return created_ids
+    except Exception as exc:
+        logger.warning("实时薄弱点识别失败: %s", safe_exception_summary(exc))
+        return []
+    finally:
+        await close_provider_safely(provider)
+
+
 def is_sqlite_database_locked(exc: Exception) -> bool:
     if isinstance(exc, OperationalError) and "database is locked" in str(exc).lower():
         return True
@@ -244,6 +487,21 @@ async def enrich_streamed_chat_turn(
             except Exception as e:
                 await enrich_db.rollback()
                 logger.warning("错题自动检测失败: %s", safe_exception_summary(e))
+
+            try:
+                await capture_realtime_self_reported_gaps(
+                    message,
+                    full_reply,
+                    conversation_id,
+                    enrich_db,
+                    user_id=user_id,
+                    turn_id=turn_id,
+                    create_provider_fn=create_provider_fn,
+                )
+                await enrich_db.commit()
+            except Exception as e:
+                await enrich_db.rollback()
+                logger.warning("实时薄弱点捕获失败: %s", safe_exception_summary(e))
 
             try:
                 from app.models.learning_event import EventType as _EVT

@@ -26,6 +26,40 @@ _BRACKET_MAP = str.maketrans({
 })
 
 
+_NON_KNOWLEDGE_EXACT_LABELS = frozenset({
+    "研究延伸", "延伸阅读", "拓展阅读", "扩展阅读", "延伸思考", "拓展思考",
+    "课后习题", "课后练习", "思考题", "练习题", "习题", "自测题", "动手实验",
+    "实践练习", "实操演练", "代码示例", "案例演示", "参考资料", "参考文献",
+    "延伸资料", "致谢", "附录", "本章练习", "本章小结", "本章总结", "小结与思考",
+    "further reading", "references", "exercises", "appendix", "acknowledgments",
+})
+_NON_KNOWLEDGE_HEADING_RE = re.compile(
+    r"^(?:"
+    r"(?:动手|课后|实践|课堂|演示|代码)?实验\s*[\d一二三四五六七八九十]+(?:[\s.\-–—、,，与和及~至/]*[\d一二三四五六七八九十]+)*"
+    r"|(?:案例|示例|例题|演练|练习|习题|思考题|任务)\s*[\d一二三四五六七八九十]+(?:[\s.\-–—、,，与和及~至/]*[\d一二三四五六七八九十]+)*"
+    r"|(?:lab|experiment|example|exercise|demo)\s*[\d]+(?:[\s.\-–—,&and/]*[\d]+)*"
+    r"|(?:研究延伸|延伸阅读|拓展阅读|扩展阅读|课后习题|思考题|参考文献|参考资料)(?:[:：].*)?"
+    r")$",
+    re.IGNORECASE,
+)
+
+
+def is_non_knowledge_mindmap_label(text: str | None) -> bool:
+    """Return True for textbook experiments/exercises/reading-extension fluff that are not knowledge points."""
+    cleaned = " ".join(str(text or "").split()).strip()
+    if not cleaned:
+        return True
+    # Strip optional leading section numbering like "2.3 " or "（一）"
+    core = re.sub(r"^(?:第?\s*[\d一二三四五六七八九十]+(?:[.\-]\d+)*\s*[、.．:：\s]+|\([0-9一二三四五六七八九十]+\)\s*)", "", cleaned).strip()
+    candidate = core or cleaned
+    lowered = candidate.casefold()
+    if lowered in _NON_KNOWLEDGE_EXACT_LABELS:
+        return True
+    if _NON_KNOWLEDGE_HEADING_RE.match(candidate):
+        return True
+    return False
+
+
 def sanitize_mindmap_label(text: str | None, *, max_len: int = 44) -> str:
     """Clean a node label so Mermaid mindmap parsing never breaks on brackets/newlines."""
     raw = _FORBIDDEN_LABEL_CHARS.sub(" ", str(text or "")).strip()
