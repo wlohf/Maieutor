@@ -164,11 +164,27 @@ async def _failure(db, uid, row_id, token, status):
 
 async def start_quiz(db, uid, chapter_id, attempt_id, session_id=None):
     chapter = await owned_chapter(db, uid, chapter_id)
-    if not (chapter.content or "").strip():
+    existing_attempt = await db.scalar(select(ChapterQuizAttempt).where(
+        ChapterQuizAttempt.user_id == uid, ChapterQuizAttempt.attempt_id == attempt_id,
+    ))
+    if existing_attempt is not None:
+        if existing_attempt.chapter_id != chapter_id or existing_attempt.study_session_id != session_id:
+            raise HTTPException(409, "Attempt ID is already bound to different practice")
+        if existing_attempt.status not in ("generation_failed", "generating") or busy(existing_attempt):
+            return await serialize(db, uid, existing_attempt)
+    if not (chapter.content or "").strip() and chapter.content_status != "scanned":
         from app.services.chapter_prep_service import schedule_chapter_prefetch
         from app.services.material_service import MaterialService
-        await schedule_chapter_prefetch(db, int(chapter.material_id), int(chapter.id), user_id=int(uid))
-        await MaterialService(db).ensure_chapter_content(int(chapter.material_id), int(chapter.id), user_id=int(uid))
+        try:
+            await schedule_chapter_prefetch(db, int(chapter.material_id), int(chapter.id), user_id=int(uid))
+        except Exception:
+            await db.rollback()
+        try:
+            await MaterialService(db).ensure_chapter_content(int(chapter.material_id), int(chapter.id), user_id=int(uid))
+        except TimeoutError as exc:
+            raise HTTPException(504, "章节正文提取超时，请稍后重试") from exc
+        except (RuntimeError, OSError, ValueError) as exc:
+            raise HTTPException(422, "章节正文提取失败，请检查原文件或稍后重试") from exc
     # Preparation commits separately; acquire the quiz mutation lock afterwards.
     await lock_user_mutation(db, uid)
     chapter = await owned_chapter(db, uid, chapter_id)
@@ -186,6 +202,8 @@ async def start_quiz(db, uid, chapter_id, attempt_id, session_id=None):
             return await serialize(db, uid, row)
     else:
         if not (chapter.content or "").strip():
+            if chapter.content_status == "scanned":
+                raise HTTPException(422, "该章节为纯图片扫描页，请先执行视觉识别（OCR）后再生成测验")
             raise HTTPException(422, "Chapter has no source content for a quiz")
         concepts = (await db.execute(select(Concept.id, Concept.name).join(
             ConceptLink, ConceptLink.concept_id == Concept.id).where(

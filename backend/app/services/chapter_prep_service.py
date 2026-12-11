@@ -61,7 +61,8 @@ def chapter_prefetch_order(material: Material, chapters: list[Chapter], current_
         index = next(i for i, ch in enumerate(siblings) if ch.id == current_id)
         successors = siblings[index + 1:]
     return [ch for ch in successors if ch.id not in skip
-            and not (ch.content_status == "ready" and (ch.content or "").strip())][:3]
+            and not (ch.content_status == "ready" and (ch.content or "").strip())
+            and not (ch.content_status == "scanned" and not (ch.content or "").strip())][:3]
 
 
 async def schedule_chapter_prefetch(
@@ -69,8 +70,9 @@ async def schedule_chapter_prefetch(
 ) -> dict:
     """Commit a focus change and its priorities together, then wake local workers.
 
-    Call only after validating the enclosing request. This function commits its
-    transaction, including a conversation binding flushed by the caller.
+    Never performs blocking PDF subprocess probes inside request paths: legacy
+    PDFs with ``pdf_text_layer is None`` fail closed to P0-only until foreground
+    or worker chapter extraction verifies native text.
     """
     material = await db.scalar(select(Material).where(
         Material.id == int(material_id), Material.user_id == int(user_id),
@@ -84,21 +86,6 @@ async def schedule_chapter_prefetch(
         raise ValueError("章节不存在")
     if (material.file_type or "").lower().lstrip(".") != "pdf" or not material.file_path:
         return {"scheduled": 0, "automatic": False}
-
-    # Older uploads have no persisted native-text probe. Fail closed if a
-    # bounded local probe cannot verify them; never infer text from OCR output.
-    if material.pdf_text_layer is None:
-        from app.services.material_service import _get_extract_semaphore, _bounded_extract
-        from app.utils.file_extract import extract_pdf_toc_fast_isolated
-        from app.utils.paths import from_repo_relative
-        try:
-            async with _get_extract_semaphore():
-                probe = await _bounded_extract(extract_pdf_toc_fast_isolated,
-                                              from_repo_relative(material.file_path), 5, 80, 3.0)
-            material.pdf_text_layer = not bool(probe.get("is_scanned", True))
-        except (OSError, RuntimeError, TimeoutError, ValueError):
-            material.pdf_text_layer = False
-        await db.flush()
 
     # Serialize changes per material across processes. The worker only holds a
     # short row lock when claiming, never during extraction or indexing.
@@ -114,44 +101,115 @@ async def schedule_chapter_prefetch(
     successors = chapter_prefetch_order(material, chapters, int(chapter_id)) if automatic else []
     priorities = {int(chapter_id): 0, **{int(ch.id): 10 + i for i, ch in enumerate(successors)}}
     now = utc_now_db()
-    await db.execute(update(ChapterPrepJob).where(
-        ChapterPrepJob.material_id == int(material_id),
-        ChapterPrepJob.stage == "prepare", ChapterPrepJob.chapter_id != int(chapter_id),
-        ChapterPrepJob.status.in_(("queued", "running")),
-    ).values(priority=50, status=ChapterPrepJob.status if automatic else "cancelled")
-      .execution_options(synchronize_session=False))
+    if automatic:
+        keep_ids = list(priorities.keys())
+        await db.execute(update(ChapterPrepJob).where(
+            ChapterPrepJob.material_id == int(material_id),
+            ChapterPrepJob.stage == "prepare",
+            ChapterPrepJob.chapter_id.notin_(keep_ids),
+            ChapterPrepJob.status.in_(("queued", "running")),
+            ChapterPrepJob.priority != 50,
+        ).values(priority=50, updated_at=now).execution_options(synchronize_session=False))
+    else:
+        await db.execute(update(ChapterPrepJob).where(
+            ChapterPrepJob.material_id == int(material_id),
+            ChapterPrepJob.stage == "prepare",
+            ChapterPrepJob.chapter_id != int(chapter_id),
+            ChapterPrepJob.status.in_(("queued", "running")),
+        ).values(priority=50, status="cancelled", updated_at=now)
+          .execution_options(synchronize_session=False))
+
+    existing_jobs = {
+        int(job.chapter_id): job
+        for job in (await db.scalars(select(ChapterPrepJob).where(
+            ChapterPrepJob.material_id == int(material_id),
+            ChapterPrepJob.stage == "prepare",
+        ).execution_options(populate_existing=True))).all()
+    }
+
     scheduled = 0
+    woke = False
     for sequence, ch in enumerate(chapters):
-        priority = priorities.get(int(ch.id), 50)
-        if int(ch.id) != int(chapter_id):
-            if not automatic or ch.parent_id is not None and priority == 50:
+        cid = int(ch.id)
+        priority = priorities.get(cid, 50)
+        if cid != int(chapter_id):
+            if not automatic or (ch.parent_id is not None and priority == 50):
                 continue  # Parents cover all their child pages in the idle pass.
             if ch.content_status == "ready" and (ch.content or "").strip():
                 continue
+            if ch.content_status == "scanned" and not (ch.content or "").strip():
+                continue
+
+        existing = existing_jobs.get(cid)
+        if cid == int(chapter_id) and ch.content_status == "scanned" and not (ch.content or "").strip():
+            # Already confirmed scanned with no native text: do not requeue on
+            # every chat turn; keep a terminal cancelled record if missing.
+            if existing is None:
+                stmt = conflict_insert(db, ChapterPrepJob).values(
+                    material_id=int(material_id), chapter_id=cid, stage="prepare",
+                    priority=0, sequence_hint=sequence, status="cancelled", available_at=now,
+                ).on_conflict_do_nothing(index_elements=["material_id", "chapter_id", "stage"])
+                await db.execute(stmt)
+            continue
+
+        if existing is not None:
+            if priority == 0:
+                stale = not (ch.content or "").strip() or ch.content_status != "ready" or (
+                    ch.prepared_content_hash != hashlib.sha256((ch.content or "").encode()).hexdigest())
+                retry_statuses = ("failed", "cancelled", "ready") if stale else ("failed", "cancelled")
+                if existing.status in retry_statuses:
+                    await db.execute(update(ChapterPrepJob).where(
+                        ChapterPrepJob.id == int(existing.id),
+                        ChapterPrepJob.status.in_(retry_statuses),
+                    ).values(
+                        priority=0, sequence_hint=sequence, status="queued",
+                        attempts=0, last_error=None, lease_owner=None,
+                        lease_expires_at=None, available_at=now, updated_at=now,
+                    ).execution_options(synchronize_session=False))
+                    scheduled += 1
+                    woke = True
+                elif (
+                    int(existing.priority) != 0
+                    or int(existing.sequence_hint) != sequence
+                    or (existing.status == "queued" and existing.available_at is not None and existing.available_at > now)
+                ):
+                    await db.execute(update(ChapterPrepJob).where(
+                        ChapterPrepJob.id == int(existing.id),
+                    ).values(
+                        priority=0, sequence_hint=sequence, available_at=now, updated_at=now,
+                    ).execution_options(synchronize_session=False))
+                    scheduled += 1
+                    woke = True
+            else:
+                if int(existing.priority) != priority or int(existing.sequence_hint) != sequence:
+                    values = {
+                        "priority": priority,
+                        "sequence_hint": sequence,
+                        "updated_at": now,
+                    }
+                    # Preserve failure exponential backoff on retried non-P0 rows.
+                    if int(existing.attempts or 0) == 0:
+                        values["available_at"] = now
+                    await db.execute(update(ChapterPrepJob).where(
+                        ChapterPrepJob.id == int(existing.id),
+                    ).values(**values).execution_options(synchronize_session=False))
+                    scheduled += 1
+                    woke = True
+            continue
+
         stmt = conflict_insert(db, ChapterPrepJob).values(
-            material_id=int(material_id), chapter_id=int(ch.id), stage="prepare",
+            material_id=int(material_id), chapter_id=cid, stage="prepare",
             priority=priority, sequence_hint=sequence, status="queued", available_at=now,
         )
         stmt = stmt.on_conflict_do_update(
             index_elements=["material_id", "chapter_id", "stage"],
-            set_={"priority": priority, "sequence_hint": sequence, "updated_at": now,
-                  "available_at": now},
+            set_={"priority": priority, "sequence_hint": sequence, "updated_at": now},
         )
         await db.execute(stmt)
-        # An explicit new foreground request can retry a failed job. Merely
-        # changing priorities must not reset a running lease or retry budget.
-        if priority == 0:
-            stale = not (ch.content or "").strip() or ch.content_status != "ready" or (
-                ch.prepared_content_hash != hashlib.sha256((ch.content or "").encode()).hexdigest())
-            retry_statuses = ("failed", "cancelled", "ready") if stale else ("failed", "cancelled")
-            await db.execute(update(ChapterPrepJob).where(
-                ChapterPrepJob.material_id == int(material_id),
-                ChapterPrepJob.chapter_id == int(ch.id), ChapterPrepJob.stage == "prepare",
-                ChapterPrepJob.status.in_(retry_statuses),
-            ).values(status="queued", attempts=0, last_error=None, lease_owner=None,
-                     lease_expires_at=None).execution_options(synchronize_session=False))
         scheduled += 1
+        woke = True
     await db.commit()
-    wake_chapter_prep_workers()
+    if woke:
+        wake_chapter_prep_workers()
     return {"scheduled": scheduled, "automatic": automatic,
             "current_chapter_id": int(chapter_id), "prefetch_chapter_ids": [int(ch.id) for ch in successors]}

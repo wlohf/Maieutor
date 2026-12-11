@@ -182,27 +182,36 @@ async def execute_coach_read_tool(user_id: int, name: str, args: dict[str, Any],
                     return {'error': 'not_found'}
                 from app.services.chapter_prep_service import schedule_chapter_prefetch
                 from app.services.material_service import MaterialService
-                await schedule_chapter_prefetch(db, int(row.id), int(chapter.id), user_id=int(user_id))
+                try:
+                    await schedule_chapter_prefetch(db, int(row.id), int(chapter.id), user_id=int(user_id))
+                except Exception:
+                    await db.rollback()
                 chapter_result = await MaterialService(db).ensure_chapter_content(
                     int(row.id), int(chapter.id), user_id=int(user_id))
             text = chapter_result['content'] if chapter_result is not None else row.content or ''
             offset, length = args.get('offset', 0), args.get('length', 4000)
             from app.services.material_image_service import list_material_images, rewrite_material_image_links
+            all_images = await list_material_images(
+                db, user_id=user_id, material_id=int(row.id), include_dimensions=False)
+            if chapter_result is not None and chapter_result.get('page_start') is not None:
+                import re
+                start_page = int(chapter_result['page_start'])
+                end_page = int(chapter_result['page_end'] or start_page)
+                filtered_images = [
+                    image for image in all_images
+                    if (match := re.match(r'pdf_images/p(\d+)_', image.get('asset_path', '')))
+                    and start_page <= int(match.group(1)) <= end_page
+                ][:20]
+            else:
+                filtered_images = all_images[:20]
             payload = {'material_id': row.id, 'title': row.title,
                     'offset': offset, 'next_offset': min(len(text), offset + length),
                     'content': rewrite_material_image_links(int(row.id), text[offset:offset + length]),
-                    'images': (await list_material_images(
-                        db, user_id=user_id, material_id=int(row.id), include_dimensions=False))[:20],
+                    'images': filtered_images,
                     'total_chars': len(text), 'content_status': row.content_status}
             if chapter_result is not None:
                 payload.update({key: chapter_result[key] for key in (
                     'chapter_id', 'page_start', 'page_end', 'content_status', 'is_scanned')})
-                import re
-                start_page, end_page = chapter_result['page_start'], chapter_result['page_end']
-                if start_page is not None:
-                    payload['images'] = [image for image in payload['images']
-                        if (match := re.match(r'pdf_images/p(\d+)_', image.get('asset_path', '')))
-                        and int(start_page) <= int(match.group(1)) <= int(end_page or start_page)]
             elif row.content_status == 'partial':
                 from app.models.material import Chapter
                 chapters = (await db.scalars(select(Chapter).where(

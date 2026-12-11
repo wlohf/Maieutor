@@ -278,4 +278,28 @@ TRANSACTION_OWNERS: dict[str, TransactionOwner] = {
         TransactionOwnerKind.INDEPENDENT_WORKER,
         "Commits memory compaction and observer insight refresh in separate short worker transactions so LLM synthesis never holds open DB locks.",
     ),
+    "app.services.chapter_prep_service.schedule_chapter_prefetch": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Atomically commits chapter focus priority changes and lookahead queue updates under a per-material lock before waking local preparation workers.",
+    ),
+    "app.services.chapter_prep_worker.ChapterPrepWorker._claim_one": TransactionOwner(
+        TransactionOwnerKind.INDEPENDENT_WORKER,
+        "Owns a short claim session to recover expired leases, fail exhausted retries, and commit a single leased chapter job before subprocess extraction.",
+    ),
+    "app.services.chapter_prep_worker.ChapterPrepWorker._heartbeat": TransactionOwner(
+        TransactionOwnerKind.INDEPENDENT_WORKER,
+        "Owns a standalone short session to extend an active chapter preparation lease token without interfering with extraction sessions.",
+    ),
+    "app.services.chapter_prep_worker.ChapterPrepWorker._finish": TransactionOwner(
+        TransactionOwnerKind.INDEPENDENT_WORKER,
+        "Commits token-fenced chapter job completion, preemption requeue, or exponential retry backoff in its own short session.",
+    ),
+    "app.services.material_service.MaterialService._ensure_chapter_content_locked": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Commits extracted chapter content, sub-chapter splits, whole-book assembly, and incremental SQL chunks after releasing the read transaction during subprocess parsing.",
+    ),
+    "app.services.retrieval_projection_service.RetrievalProjectionService._upsert_chapter_chunks_locked": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Commits chapter-scoped incremental SQL retrieval chunk updates when invoked directly as a standalone workflow checkpoint.",
+    ),
 }

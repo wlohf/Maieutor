@@ -53,9 +53,12 @@ class ChapterPrepWorker:
                 ChapterPrepJob.priority == 0 if foreground else ChapterPrepJob.priority > 0,
             )
             if not foreground:
-                # Do not start speculative I/O while any foreground work is due.
+                # Do not start speculative I/O while any running or due foreground work exists.
+                # A P0 job sleeping in retry backoff (available_at > now) must not starve global P1/P2.
                 urgent = await db.scalar(select(ChapterPrepJob.id).where(
-                    ChapterPrepJob.priority == 0, ChapterPrepJob.status.in_(("queued", "running")),
+                    ChapterPrepJob.priority == 0,
+                    ChapterPrepJob.status.in_(("queued", "running")),
+                    (ChapterPrepJob.status == "running") | (ChapterPrepJob.available_at <= now),
                 ).limit(1))
                 if urgent is not None:
                     await db.commit()
@@ -122,14 +125,22 @@ class ChapterPrepWorker:
             job, material = row
             if priority > 0 and (material.pdf_text_layer is not True or material.outline_status == "scanned"):
                 return "cancelled"
+            was_unknown_text_layer = material.pdf_text_layer is None
+            material_id_val, chapter_id_val, user_id_val = int(material.id), int(job.chapter_id), int(material.user_id)
             result = await MaterialService(db).ensure_chapter_content(
-                int(material.id), int(job.chapter_id), user_id=int(material.user_id),
+                material_id_val, chapter_id_val, user_id=user_id_val,
                 before_step=lambda: self._check_priority(job_id, token, priority),
             )
             if result["content_status"] != "ready":
                 # A native-text probe can miss an image-only chapter in a mixed
                 # book. Never escalate that background job to vision/OCR.
                 return "cancelled" if result["is_scanned"] else "failed"
+            if priority == 0 and was_unknown_text_layer:
+                try:
+                    from app.services.chapter_prep_service import schedule_chapter_prefetch
+                    await schedule_chapter_prefetch(db, material_id_val, chapter_id_val, user_id=user_id_val)
+                except Exception:
+                    await db.rollback()
             return "ready"
 
     async def _finish(self, claim, status, error=None, *, preempted=False):
@@ -200,7 +211,7 @@ class ChapterPrepWorker:
                        name=f"{self.worker_id}:{lane}")
                        for lane, (foreground, event) in enumerate(zip((True, False), self._events))]
 
-    async def stop(self, *, grace_seconds=5.0, cancel_seconds=25.0):
+    async def stop(self, *, grace_seconds=3.0, cancel_seconds=6.0):
         self._stop.set()
         for event in self._events:
             event.set()

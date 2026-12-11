@@ -383,6 +383,11 @@ class RetrievalProjectionService:
     async def _upsert_chapter_chunks_locked(
         self, material: Material, chapter: Chapter, user_id: int, *, commit: bool = True, lazy_pdf: bool = False,
     ) -> dict[str, Any]:
+        # Only top-level chapters own incremental retrieval chunks; child
+        # sub-chapters share pages with their parent and must not duplicate hits.
+        if chapter.parent_id is not None:
+            projection = await self.get_projection(int(user_id), int(material.id))
+            return serialize_projection(projection) or {}
         projection = await self._ensure_projection(user_id, int(material.id), operation="refresh")
         lazy_pdf = lazy_pdf or material.content_status == "partial" or projection.last_operation == "chapter_refresh"
         config = retrieval_configuration(self.rag, user_id=user_id)
@@ -538,27 +543,34 @@ class RetrievalProjectionService:
         if int(material.user_id) != int(user_id):
             raise PermissionError("Cannot project a material owned by another user")
 
-        # A retry/rebuild must reconstruct prepared chapter manifests rather
-        # than overwrite them with the 6,000-character lazy upload preview.
-        prepared = list((await self.db.scalars(select(Chapter).where(
-            Chapter.material_id == material_id, Chapter.prepared_content_hash.is_not(None),
-            Chapter.content_status == "ready",
-        ).order_by(Chapter.order_index, Chapter.id))).all())
-        if prepared:
-            projection = await self._ensure_projection(user_id, material_id, operation=operation)
-            lazy_pdf = material.content_status == "partial" or projection.last_operation == "chapter_refresh"
-            if not lazy_pdf:
-                # Fully loaded documents retain their complete searchable body.
-                await self._replace_chunks(projection, await asyncio.to_thread(
-                    _chunk_material_text, str(material.content or "")))
-            elif force:
-                await self._replace_chunks(projection, [])
-            result = {}
-            for chapter in prepared:
-                result = await self._upsert_chapter_chunks_locked(
-                    material, chapter, user_id, commit=False, lazy_pdf=lazy_pdf)
-            await self.db.commit()
-            return result
+        # A retry/rebuild on a lazy/chapter-managed PDF must reconstruct prepared
+        # top-level chapter manifests rather than overwrite them with the 6,000-char
+        # preview. Ordinary complete documents (MD/TXT/full PDFs) always rebuild
+        # from Material.content as a single source of truth without duplicate chunks.
+        is_pdf = (material.file_type or "").lower().lstrip(".") == "pdf"
+        existing_projection = await self.get_projection(int(user_id), material_id)
+        is_chapter_managed = is_pdf and (
+            material.content_status in ("partial", "pending")
+            or (existing_projection is not None and existing_projection.last_operation == "chapter_refresh")
+        )
+        if is_chapter_managed:
+            prepared = list((await self.db.scalars(select(Chapter).where(
+                Chapter.material_id == material_id,
+                Chapter.parent_id.is_(None),
+                Chapter.prepared_content_hash.is_not(None),
+                Chapter.content_status == "ready",
+            ).order_by(Chapter.order_index, Chapter.id))).all())
+            if prepared:
+                projection = await self._ensure_projection(user_id, material_id, operation=operation)
+                if force:
+                    await self._replace_chunks(projection, [])
+                result = {}
+                for chapter in prepared:
+                    result = await self._upsert_chapter_chunks_locked(
+                        material, chapter, user_id, commit=False, lazy_pdf=True,
+                    )
+                await self.db.commit()
+                return result
 
         content = str(material.content or "")
         content_hash = _sha256(content.strip())

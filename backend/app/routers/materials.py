@@ -1260,6 +1260,8 @@ async def extract_chapter_content_endpoint(
         )
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=redact_sensitive_text(exc))
+    except TimeoutError:
+        raise HTTPException(status_code=504, detail="章节正文提取超时，请稍后重试")
     except RuntimeError as exc:
         raise HTTPException(status_code=500, detail=redact_sensitive_text(exc))
 

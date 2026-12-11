@@ -17,7 +17,7 @@ from collections import Counter, OrderedDict, defaultdict
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Protocol, Sequence
 
-from sqlalchemy import or_, select
+from sqlalchemy import exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.rag_service import RAGService, get_rag_service, load_rag_settings
@@ -625,7 +625,17 @@ class KeywordMaterialRetrievalBackend:
                     select(Material.id, Material.title, Material.file_type, Material.content_hash).where(
                         Material.user_id == scope.user_id,
                         Material.id.in_(material_ids),
-                        Material.content.is_not(None),
+                        or_(
+                            Material.content.is_not(None),
+                            exists(
+                                select(RetrievalProjectionChunk.id).where(
+                                    RetrievalProjectionChunk.user_id == scope.user_id,
+                                    RetrievalProjectionChunk.source_type == "material",
+                                    RetrievalProjectionChunk.source_id == Material.id,
+                                    RetrievalProjectionChunk.chapter_id.is_not(None),
+                                )
+                            ),
+                        ),
                     )
                 )
             ).all()

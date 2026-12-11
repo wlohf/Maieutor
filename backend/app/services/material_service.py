@@ -786,18 +786,55 @@ class MaterialService:
         ).execution_options(populate_existing=True))
         if chapter is None:
             raise ValueError(f"章节不存在: {chapter_id}")
-        children = list((await self.db.scalars(select(Chapter).where(
+        existing_children = list((await self.db.scalars(select(Chapter).where(
             Chapter.material_id == material_id, Chapter.parent_id == chapter_id,
         ).order_by(Chapter.order_index, Chapter.id))).all())
+
+        # Capture pure scalar snapshot and end the read transaction BEFORE any
+        # subprocess PDF parsing so self.db never sits IDLE IN TRANSACTION.
+        file_type = str(material.file_type or "")
+        file_path = str(material.file_path) if material.file_path else None
+        mat_content = material.content or ""
+        mat_content_status = str(material.content_status or "")
+        ch_title = str(chapter.title or "")
+        ch_content = chapter.content or ""
+        ch_status = str(chapter.content_status or "")
+        ch_page_start = chapter.page_start
+        ch_page_end = chapter.page_end
+        ch_source_start = chapter.source_start
+        ch_source_end = chapter.source_end
+        ch_prepared_hash = chapter.prepared_content_hash
+        has_children = bool(existing_children)
+        children_summary = [
+            {"id": int(sub.id), "title": sub.title, "page_start": sub.page_start,
+             "page_end": sub.page_end, "content_status": sub.content_status}
+            for sub in existing_children
+        ]
+        await self.db.rollback()
+
+        is_pdf = file_type.lower().lstrip(".") == "pdf"
+        lazy_pdf = is_pdf and mat_content_status in ("partial", "pending")
+        source = from_repo_relative(file_path) if is_pdf and file_path else None
+
+        # Already classified as scanned with no text layer: return immediately
+        # without respawning subprocess extraction on every subsequent turn.
+        if ch_status == "scanned" and not ch_content.strip():
+            return {
+                "chapter_id": chapter_id, "material_id": material_id, "title": ch_title,
+                "page_start": ch_page_start, "page_end": ch_page_end,
+                "content_status": "scanned", "content": "",
+                "extracted_now": False, "is_scanned": True,
+                "subchapters_created": 0, "subchapters": children_summary,
+            }
+
         extracted_now, subchapters_created = False, 0
-        is_pdf = (material.file_type or "").lower().lstrip(".") == "pdf"
-        lazy_pdf = is_pdf and material.content_status in ("partial", "pending")
-        source = from_repo_relative(material.file_path) if is_pdf and material.file_path else None
-        missing = not (chapter.content or "").strip() or chapter.content_status == "pending"
+        next_content = ch_content
+        next_status = ch_status
+        missing = ch_status != "scanned" and (not ch_content.strip() or ch_status == "pending")
         if missing:
-            if source is not None and source.is_file() and chapter.page_start is not None:
+            if source is not None and source.is_file() and ch_page_start is not None:
                 blocks = []
-                p_start, p_end = int(chapter.page_start), int(chapter.page_end or chapter.page_start)
+                p_start, p_end = int(ch_page_start), int(ch_page_end or ch_page_start)
                 # Bound each speculative unit; a new focus gets control between
                 # batches rather than waiting for an entire long chapter.
                 for start_page in range(p_start, p_end + 1, 4):
@@ -810,88 +847,158 @@ class MaterialService:
                         blocks.append(piece)
                 text = "\n\n".join(blocks)
                 if text.strip():
-                    chapter.content, chapter.content_status = text, "ready"
+                    next_content, next_status = text, "ready"
                     extracted_now = True
                 else:
-                    chapter.content_status = "scanned"
-            elif material.content and chapter.source_start is not None and chapter.source_end is not None:
-                text = material.content[int(chapter.source_start):int(chapter.source_end)].strip()
+                    next_status = "scanned"
+            elif mat_content and ch_source_start is not None and ch_source_end is not None:
+                text = mat_content[int(ch_source_start):int(ch_source_end)].strip()
                 if text:
-                    chapter.content, chapter.content_status = text, "ready"
+                    next_content, next_status = text, "ready"
                     extracted_now = True
 
-        if (chapter.content or "").strip() and chapter.content_status != "scanned":
-            chapter.content_status = "ready"
-            digest = hashlib.sha256(chapter.content.encode()).hexdigest()
-            if chapter.prepared_content_hash != digest:
-                if source is not None and source.is_file() and chapter.page_start is not None:
+        new_prepared_hash = ch_prepared_hash
+        pending_subchapters: list[dict[str, Any]] = []
+        needs_write = extracted_now or (next_status != ch_status)
+        if next_content.strip() and next_status != "scanned":
+            if next_status != "ready":
+                next_status = "ready"
+                needs_write = True
+            digest = hashlib.sha256(next_content.encode()).hexdigest()
+            if ch_prepared_hash != digest:
+                needs_write = True
+                if source is not None and source.is_file() and ch_page_start is not None:
                     from app.utils.file_extract import extract_pdf_chapter_images_isolated
                     import re
                     await checkpoint()
-                    async with _get_extract_semaphore():
-                        await checkpoint()
-                        images = await _bounded_extract(extract_pdf_chapter_images_isolated, source,
-                            material_assets_path(material_id), int(chapter.page_start),
-                            int(chapter.page_end or chapter.page_start))
-                    by_page = {}
-                    for image in images:
-                        ref = f'![{image["alt"]}]({image["rel_path"]})'
-                        if image["rel_path"] not in chapter.content:
-                            by_page.setdefault(int(image["page"]), []).append(ref)
-                    blocks = re.split(r"(\[第\s*\d+\s*页\])", chapter.content)
-                    for i in range(1, len(blocks), 2):
-                        page = int(re.search(r"\d+", blocks[i]).group())
-                        refs = by_page.pop(page, [])
-                        if refs:
-                            blocks[i + 1] += "\n\n" + "\n\n".join(refs) + "\n\n"
-                    chapter.content = "".join(blocks)
-                    for refs in by_page.values():
-                        chapter.content += "\n\n" + "\n\n".join(refs)
-                if len(chapter.content) > int(settings.CHAPTER_SUBSPLIT_CHARS) and not children:
-                    for idx, sec in enumerate(split_long_chapter_sections(
-                        chapter.content, threshold=int(settings.CHAPTER_SUBSPLIT_CHARS),
-                    ), start=1):
-                        sub = Chapter(material_id=material_id, parent_id=chapter_id,
-                            title=str(sec["title"])[:200], content=sec["content"],
-                            page_start=sec.get("page_start"), page_end=sec.get("page_end"),
-                            content_status="ready", order_index=(chapter.order_index or 0) * 100 + idx)
-                        self.db.add(sub)
-                        children.append(sub)
-                        subchapters_created += 1
-                chapter.prepared_content_hash = hashlib.sha256(chapter.content.encode()).hexdigest()
-            await checkpoint()
-            await self.db.flush()
-            # Every material completion/assembly is serialized, including when
-            # two different chapters finish on different processes at once.
-            material = await self.db.scalar(select(Material).where(
-                Material.id == material_id, Material.user_id == user_id,
-            ).with_for_update().execution_options(populate_existing=True))
-            if material is None:
-                raise ValueError("资料已删除")
-            all_chapters = list((await self.db.scalars(select(Chapter).where(
-                Chapter.material_id == material_id,
-            ).order_by(Chapter.order_index, Chapter.id))).all())
-            if subchapters_created:
-                material.book_mindmap_source = build_book_outline_mindmap(material.title, all_chapters)
-            top = [ch for ch in all_chapters if ch.parent_id is None]
-            if is_pdf and material.content_status in ("pending", "partial") and top and all(
-                ch.content_status == "ready" and (ch.content or "").strip() for ch in top
-            ):
-                material.content = "\n\n".join(f"## {ch.title}\n\n{ch.content}" for ch in top)
-                material.content_status = "extracted"
-            await self.db.flush()
-            await self.projections.upsert_chapter_chunks(material, chapter, user_id, commit=False, lazy_pdf=lazy_pdf)
+                    try:
+                        async with _get_extract_semaphore():
+                            await checkpoint()
+                            images = await _bounded_extract(
+                                extract_pdf_chapter_images_isolated,
+                                source,
+                                material_assets_path(material_id),
+                                int(ch_page_start),
+                                int(ch_page_end or ch_page_start),
+                            )
+                        by_page: dict[int, list[str]] = {}
+                        for image in images:
+                            ref = f'![{image["alt"]}]({image["rel_path"]})'
+                            if image["rel_path"] not in next_content:
+                                by_page.setdefault(int(image["page"]), []).append(ref)
+                        if by_page:
+                            blocks = re.split(r"(\[第\s*\d+\s*页\])", next_content)
+                            for i in range(1, len(blocks), 2):
+                                page = int(re.search(r"\d+", blocks[i]).group())
+                                refs = by_page.pop(page, [])
+                                if refs:
+                                    blocks[i + 1] += "\n\n" + "\n\n".join(refs) + "\n\n"
+                            next_content = "".join(blocks)
+                            for refs in by_page.values():
+                                next_content += "\n\n" + "\n\n".join(refs)
+                    except (TimeoutError, RuntimeError, OSError, ValueError) as exc:
+                        logger.warning(
+                            "单章 PDF 图片提取降级 material=%s chapter=%s: %s",
+                            material_id, chapter_id, safe_exception_summary(exc),
+                        )
+                if len(next_content) > int(settings.CHAPTER_SUBSPLIT_CHARS) and not has_children:
+                    pending_subchapters = split_long_chapter_sections(
+                        next_content, threshold=int(settings.CHAPTER_SUBSPLIT_CHARS),
+                    )
+                new_prepared_hash = hashlib.sha256(next_content.encode()).hexdigest()
+
         await checkpoint()
-        await self.db.commit()
+        if next_content.strip() and next_status != "scanned":
+            # Acquire locks in canonical order:
+            # serialized_retrieval_mutation(user_id) -> materials(id) FOR UPDATE
+            # matching RetrievalProjectionService.upsert_chapter_chunks to prevent AB-BA deadlocks.
+            from app.services.retrieval_projection_service import serialized_retrieval_mutation
+            async with serialized_retrieval_mutation(self.db, user_id=user_id):
+                material = await self.db.scalar(select(Material).where(
+                    Material.id == material_id, Material.user_id == user_id,
+                ).with_for_update().execution_options(populate_existing=True))
+                if material is None:
+                    raise ValueError("资料已删除")
+                chapter = await self.db.scalar(select(Chapter).where(
+                    Chapter.id == chapter_id, Chapter.material_id == material_id,
+                ).execution_options(populate_existing=True))
+                if chapter is None:
+                    raise ValueError(f"章节不存在: {chapter_id}")
+                children = list((await self.db.scalars(select(Chapter).where(
+                    Chapter.material_id == material_id, Chapter.parent_id == chapter_id,
+                ).order_by(Chapter.order_index, Chapter.id))).all())
+                if needs_write:
+                    chapter.content = next_content
+                    chapter.content_status = "ready"
+                    chapter.prepared_content_hash = new_prepared_hash
+                    if pending_subchapters and not children:
+                        for idx, sec in enumerate(pending_subchapters, start=1):
+                            sub = Chapter(
+                                material_id=material_id, parent_id=chapter_id,
+                                title=str(sec["title"])[:200], content=sec["content"],
+                                page_start=sec.get("page_start"), page_end=sec.get("page_end"),
+                                content_status="ready", order_index=(chapter.order_index or 0) * 100 + idx,
+                            )
+                            self.db.add(sub)
+                            children.append(sub)
+                            subchapters_created += 1
+                await self.db.flush()
+                all_chapters = list((await self.db.scalars(select(Chapter).where(
+                    Chapter.material_id == material_id,
+                ).order_by(Chapter.order_index, Chapter.id))).all())
+                if subchapters_created:
+                    material.book_mindmap_source = build_book_outline_mindmap(material.title, all_chapters)
+                if is_pdf and material.pdf_text_layer is None and extracted_now:
+                    material.pdf_text_layer = True
+                top = [ch for ch in all_chapters if ch.parent_id is None]
+                if is_pdf and material.content_status in ("pending", "partial") and top and all(
+                    ch.content_status == "ready" and (ch.content or "").strip() for ch in top
+                ):
+                    material.content = "\n\n".join(f"## {ch.title}\n\n{ch.content}" for ch in top)
+                    material.content_status = "extracted"
+                await self.db.flush()
+                # Only top-level chapters of lazy/chapter-managed PDFs own incremental
+                # SQL chunks; sub-chapters share parent pages and ordinary full documents
+                # already index their canonical Material.content body.
+                if chapter.parent_id is None and is_pdf:
+                    existing_proj = await self.projections.get_projection(user_id, material_id)
+                    if lazy_pdf or (existing_proj is not None and existing_proj.last_operation == "chapter_refresh"):
+                        await self.projections._upsert_chapter_chunks_locked(
+                            material, chapter, user_id, commit=False, lazy_pdf=True,
+                        )
+                await checkpoint()
+                await self.db.commit()
+                ch_title = str(chapter.title or "")
+                ch_page_start, ch_page_end = chapter.page_start, chapter.page_end
+                ch_status = str(chapter.content_status or "ready")
+                ch_content = chapter.content or ""
+                children_summary = [
+                    {"id": int(sub.id), "title": sub.title, "page_start": sub.page_start,
+                     "page_end": sub.page_end, "content_status": sub.content_status}
+                    for sub in children
+                ]
+        else:
+            chapter = await self.db.scalar(select(Chapter).where(
+                Chapter.id == chapter_id, Chapter.material_id == material_id,
+            ).execution_options(populate_existing=True))
+            if chapter is None:
+                raise ValueError(f"章节不存在: {chapter_id}")
+            if next_status != chapter.content_status:
+                chapter.content_status = next_status
+            await checkpoint()
+            await self.db.commit()
+            ch_title = str(chapter.title or "")
+            ch_page_start, ch_page_end = chapter.page_start, chapter.page_end
+            ch_status = str(chapter.content_status or next_status)
+            ch_content = chapter.content or ""
+
         return {
-            "chapter_id": chapter_id, "material_id": material_id, "title": chapter.title,
-            "page_start": chapter.page_start, "page_end": chapter.page_end,
-            "content_status": chapter.content_status, "content": chapter.content or "",
-            "extracted_now": extracted_now, "is_scanned": chapter.content_status == "scanned",
+            "chapter_id": chapter_id, "material_id": material_id, "title": ch_title,
+            "page_start": ch_page_start, "page_end": ch_page_end,
+            "content_status": ch_status, "content": ch_content,
+            "extracted_now": extracted_now, "is_scanned": ch_status == "scanned",
             "subchapters_created": subchapters_created,
-            "subchapters": [{"id": int(sub.id), "title": sub.title, "page_start": sub.page_start,
-                             "page_end": sub.page_end, "content_status": sub.content_status}
-                            for sub in children],
+            "subchapters": children_summary,
         }
 
 

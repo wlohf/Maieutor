@@ -496,7 +496,11 @@ async def lifespan(app: FastAPI):
         except Exception as exc:
             logger.warning("后台任务收尾失败: %s", safe_exception_summary(exc))
         if chapter_prep_worker is not None:
-            await chapter_prep_worker.stop()
+            try:
+                await chapter_prep_worker.stop()
+                logger.info("chapter prep worker stopped")
+            except Exception as exc:
+                logger.warning("chapter prep worker shutdown failed: %s", safe_exception_summary(exc))
         if coach_idle_digest_worker is not None:
             try:
                 await coach_idle_digest_worker.stop()
