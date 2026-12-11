@@ -237,6 +237,7 @@ class RAGService:
     async def get_status(self, user_id: Optional[int] = None) -> Dict[str, Any]:
         snap = self.get_user_runtime_snapshot(user_id=user_id)
         return {
+            "enabled": True,
             "initialized": True,
             "backend": "postgresql_sql",
             "embedding_enabled": False,
@@ -249,6 +250,7 @@ class RAGService:
             "chunk_overlap": snap["chunk_overlap"],
             "top_k": snap["top_k"],
             "similarity_threshold": snap["similarity_threshold"],
+            "total_chunks": 0,
             "chunk_count": 0,
             "last_error": self._last_error,
             "message": "已收敛为 PostgreSQL 原生全文/关键词检索（免外部向量库）",

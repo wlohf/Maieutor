@@ -291,5 +291,3 @@ it('shows retryable copy when long digest fails on a healthy model connection', 
   expect(host.textContent).toContain('请等待系统自动重试')
   expect(host.textContent).not.toContain('模型请求未完成')
 })
-
-

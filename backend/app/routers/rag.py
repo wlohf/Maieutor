@@ -337,8 +337,8 @@ async def rag_health(
     status = await rag.get_status(int(current_user.id))
 
     return {
-        "enabled": status["enabled"],
-        "initialized": status["initialized"],
+        "enabled": status.get("enabled", True),
+        "initialized": status.get("initialized", True),
         "total_chunks": status.get("total_chunks", 0),
         "embedding_model": status.get("embedding_model", ""),
         "chunk_size": status.get("chunk_size", 0),

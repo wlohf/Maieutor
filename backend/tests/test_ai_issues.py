@@ -598,5 +598,3 @@ async def test_worker_lease_timeout_budget_and_probe_triage_logging(state, monke
 
     assert "code=digest_task_failed" in caplog.text
     assert "probe_passed=True" in caplog.text
-
-

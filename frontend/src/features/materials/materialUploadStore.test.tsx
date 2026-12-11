@@ -67,6 +67,11 @@ beforeEach(() => {
     addEventListener: vi.fn(),
     removeEventListener: vi.fn(),
   }))
+  vi.stubGlobal('ResizeObserver', class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  })
   useMaterialUploadStore.getState().reset()
   apiMocks.listMaterials.mockReset().mockResolvedValue([])
   apiMocks.getMaterial.mockReset()
@@ -593,7 +598,7 @@ describe('MaterialReader outline alignment and long-document jump', () => {
       expect(renderedH2TextsBefore).not.toContain('终章总结')
 
       // Clicking "核心概念" (which sits after plain-text "第一章 文本插叙") must scroll directly to <h2>核心概念</h2>.
-      const outlineButtons = [...host.querySelectorAll<HTMLButtonElement>('nav[aria-label="目录"] button')]
+      const outlineButtons = [...host.querySelectorAll<HTMLButtonElement>('nav[aria-label="文档目录"] button')]
       const coreBtn = outlineButtons.find(b => b.textContent === '核心概念')
       expect(coreBtn).toBeTruthy()
       act(() => coreBtn!.click())

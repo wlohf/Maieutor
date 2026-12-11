@@ -846,5 +846,3 @@ async def test_digest_post_failure_diagnostic_probe_triage(fixture, monkeypatch)
         ))
         assert pref.availability_status == 'unavailable'
         assert pref.availability_reason == 'model_not_found'
-
-

@@ -6,6 +6,7 @@ import { beforeEach, afterEach, expect, it, vi } from 'vitest'
 const api = vi.hoisted(() => ({
   listConversations: vi.fn(),
   listProjects: vi.fn(),
+  listProjectFolders: vi.fn(),
   createProject: vi.fn(),
   updateProject: vi.fn(),
   getProject: vi.fn(),
@@ -102,6 +103,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   onGo = vi.fn<(to: string) => void>()
   api.listProjects.mockResolvedValue([project])
+  api.listProjectFolders.mockResolvedValue([])
   api.getProject.mockResolvedValue({ ...project, material_ids: [15] })
   api.updateProject.mockResolvedValue(project)
   api.updateConversation.mockResolvedValue(recentConversation)
