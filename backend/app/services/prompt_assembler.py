@@ -778,6 +778,8 @@ def _is_disallowed_caller_fragment(frag: PromptFragment, teaching_move: str) -> 
     """Block contradictory or spoiler caller fragments for restricted moves."""
     name_cf = frag.name.casefold()
     source_cf = frag.source.casefold()
+    if name_cf == 'g7_feedback' and teaching_move in RESTRICTED_TOOL_MOVES:
+        return 'excluded_for_teaching_move'
     if teaching_move in ("answer_directly", "pause"):
         if any(
             marker in name_cf or marker in source_cf
@@ -1415,7 +1417,9 @@ class PromptAssembler:
             d.tier == 2 and d.budget_layer == "model_total" and d.status in ("trimmed", "dropped")
             for d in diagnostics
         )
-        for frag in by_tier[3]:
+        # Feedback is an optional observation, not a second instruction. Give
+        # other extensions first claim on a small remaining context budget.
+        for frag in sorted(by_tier[3], key=lambda item: item.name == 'g7_feedback'):
             orig_tokens = estimate_tokens(frag.content)
             if tier2_was_squeezed:
                 dropped_names.append(frag.name)

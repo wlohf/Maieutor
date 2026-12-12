@@ -333,14 +333,14 @@ async def build_teaching_feedback_loop_report(
     user_denied: bool = False,
     recent_trial_outcomes_by_strategy: dict[str, list[bool]] | None = None,
     post_12_contract=None,
+    evidence_window=None,
 ) -> dict[str, Any]:
     """Read-only DB-backed G7 execution-receipt pairing and Layer 1/2 feedback report.
 
     Dual-DB compatible (SQLite + PostgreSQL), strictly user-scoped, 0 writes.
-    Note: ``ai.question.asked`` events written by ``chat_turn_persistence`` only
-    prove ``planned_only`` unless explicit execution verification flags exist.
+    ``ai.question.asked`` is a plan, superseded by a terminal chat receipt.
     """
-    from app.models.learning_event import LearningEvent
+    from app.services.g7_evidence_service import event_goal, event_scope, linked_attempts, load_evidence_window
     from app.services.teaching_feedback_loop_service import (
         TeachingExecutionReceipt,
         VALID_TASK_TYPES,
@@ -356,25 +356,19 @@ async def build_teaching_feedback_loop_report(
     current = to_db_utc(now) if now is not None else utc_now_db()
     start = current - timedelta(days=safe_days)
 
-    events = list((await db.scalars(
-        select(LearningEvent)
-        .where(
-            LearningEvent.user_id == user_id,
-            LearningEvent.timestamp >= start,
-            LearningEvent.timestamp <= current,
-        )
-        .order_by(LearningEvent.timestamp.asc(), LearningEvent.id.asc())
-    )).all())
-
-    revoked_ids: set[str] = set()
-    for event in events:
-        et = str(event.event_type or "").strip()
-        payload = event.event_data if isinstance(event.event_data, dict) else {}
-        if et in {"teaching.evidence.revoked", "practice.revoked", "evidence.revoked"}:
-            for key in ("event_id", "receipt_id", "subsequent_event_id", "target_event_id"):
-                val = payload.get(key)
-                if val is not None and str(val).strip():
-                    revoked_ids.add(str(val).strip())
+    window = evidence_window or await load_evidence_window(db, user_id, start, current)
+    events = [r for r in window.rows if r.user_id == user_id]
+    revoked_ids = window.revoked
+    attempts = linked_attempts(window)
+    terminal = {str(r.event_data.get('receipt_id') or r.dedupe_key or r.id)
+                for r in events if r.event_type == 'teaching.execution.receipt'}
+    chat_turns = {(r.event_data.get('conversation_id'), r.event_data.get('turn_id')): r.event_data
+                  for r in events if r.event_type == 'teaching.execution.receipt' and r.source == 'coach_chat'
+                  and r.event_data.get('turn_id')}
+    displayed_turns = {(r.event_data.get('conversation_id'), r.event_data.get('turn_id'))
+                       for r in events if r.event_type == 'teaching.execution.receipt'
+                       and r.source == 'chat_question_sets' and r.event_data.get('turn_id')
+                       and r.event_data.get('question_displayed') is True}
 
     receipts: list[TeachingExecutionReceipt] = []
     posttests: list[VerifiablePosttestOpportunity] = []
@@ -384,13 +378,36 @@ async def build_teaching_feedback_loop_report(
         payload = event.event_data if isinstance(event.event_data, dict) else {}
         ts = to_utc(event.timestamp) if event.timestamp is not None else to_utc(current)
         eid = str(event.id)
-        scope_key = str(
-            payload.get("scope_key")
-            or (f"goal:{event.goal_id}" if event.goal_id is not None else "account")
-        ).strip()
+        scope_key = event_scope(event)
 
         if et in {"teaching.execution.receipt", "teaching.strategy.planned"}:
             receipt_id = str(payload.get("receipt_id") or event.dedupe_key or eid)
+            if et == 'teaching.strategy.planned' and receipt_id in terminal:
+                continue
+            turn_key = (payload.get('conversation_id'), payload.get('turn_id'))
+            if (event.source == 'coach_chat' and turn_key in displayed_turns
+                    and payload.get('reply_completed') and not payload.get('execution_evidence_verified')):
+                # The card(s) carry execution for this turn. Do not also count
+                # their parent as an additional unattempted strategy.
+                continue
+            if event.source == 'chat_question_sets':
+                parent = chat_turns.get(turn_key, {})
+                if parent.get('stream_interrupted'):
+                    continue  # Only the interrupted parent is reportable.
+                if (parent.get('scope_key') == scope_key and payload.get('capability_id')
+                        and parent.get('capability_id') == payload['capability_id']):
+                    payload = {**payload, 'task_type': parent.get('task_type'),
+                               'decision_version': parent.get('decision_version'),
+                               'basis_event_id': parent.get('basis_event_id')}
+                attempt = attempts.get(tuple(payload.get(k) for k in (
+                    'conversation_id', 'message_id', 'block_id', 'question_id', 'attempt_id')))
+                if (attempt and payload.get('question_displayed') is True and attempt['attempted_at'] >= event.timestamp
+                        and scope_key == attempt['scope_key'] and event.goal_id == attempt['goal_id']
+                        and attempt.get('capability_id') == payload.get('capability_id')):
+                    payload = {**payload, **attempt, 'learner_attempted': True,
+                               'revoked': payload.get('revoked') or attempt['revoked']}
+                elif payload.get('learner_attempted'):
+                    payload = {**payload, 'difficulty_band': 'unknown'}
             raw_task_type = payload.get("task_type")
             clean_task_type = raw_task_type if raw_task_type in VALID_TASK_TYPES else None
             is_planned_only_event = et == "teaching.strategy.planned"
@@ -408,25 +425,24 @@ async def build_teaching_feedback_loop_report(
                     hint_exposure=str(payload.get("hint_exposure") or "unknown"),
                     occurred_at=ts,
                     task_type=clean_task_type,
-                    goal_id=(
-                        int(payload["goal_id"])
-                        if payload.get("goal_id") is not None
-                        else (int(event.goal_id) if event.goal_id is not None else None)
-                    ),
+                    goal_id=event_goal(event),
                     planned_in_prompt=bool(payload.get("planned_in_prompt", True)),
-                    reply_completed=False if is_planned_only_event else bool(payload.get("reply_completed", False)),
+                    reply_completed=not is_planned_only_event and payload.get("reply_completed") is True,
                     stream_interrupted=bool(payload.get("stream_interrupted", False)),
-                    question_displayed=False if is_planned_only_event else bool(payload.get("question_displayed", False)),
+                    question_displayed=not is_planned_only_event and payload.get("question_displayed") is True,
                     execution_evidence_verified=(
                         None if is_planned_only_event else payload.get("execution_evidence_verified")
                     ),
                     answer_revealed_before_attempt=bool(payload.get("answer_revealed_before_attempt", False)),
-                    learner_attempted=False if is_planned_only_event else bool(payload.get("learner_attempted", False)),
-                    attempt_id=payload.get("attempt_id"),
+                    learner_attempted=not is_planned_only_event and payload.get("learner_attempted") is True,
+                    attempt_id=payload.get("attempt_event_id") or payload.get("attempt_id"),
+                    attempted_at=payload.get('attempted_at') if isinstance(payload.get('attempted_at'), datetime) else None,
                     revoked=(
                         bool(payload.get("revoked", False))
                         or receipt_id in revoked_ids
                         or eid in revoked_ids
+                        or any(str(payload.get(key)) in revoked_ids for key in (
+                            'attempt_id', 'attempt_event_id', 'basis_event_id'))
                     ),
                 )
             )
@@ -434,6 +450,8 @@ async def build_teaching_feedback_loop_report(
             # Per C31: chat_turn_persistence teaching_move context alone only proves planned_only.
             tm = payload["teaching_move"]
             receipt_id = str(payload.get("receipt_id") or event.dedupe_key or f"turn:{eid}")
+            if receipt_id in terminal:
+                continue
             raw_task_type = payload.get("task_type") or tm.get("task_type")
             clean_task_type = raw_task_type if raw_task_type in VALID_TASK_TYPES else None
             receipts.append(
@@ -452,29 +470,21 @@ async def build_teaching_feedback_loop_report(
                     task_type=clean_task_type,
                     goal_id=int(event.goal_id) if event.goal_id is not None else None,
                     planned_in_prompt=True,
-                    reply_completed=bool(payload.get("reply_completed", False)),
-                    stream_interrupted=bool(payload.get("stream_interrupted", False)),
-                    question_displayed=bool(payload.get("question_displayed", False)),
-                    execution_evidence_verified=payload.get("execution_evidence_verified"),
-                    answer_revealed_before_attempt=bool(payload.get("answer_revealed_before_attempt", False)),
-                    learner_attempted=bool(payload.get("learner_attempted", False)),
-                    attempt_id=payload.get("attempt_id"),
                     revoked=receipt_id in revoked_ids or eid in revoked_ids,
                 )
             )
         elif et in {"teaching.posttest.verified", "outcome.objective_assessed"}:
+            if et == 'outcome.objective_assessed':
+                if event.id not in window.objectives:
+                    continue
+                payload = {**payload, **window.objectives[event.id]}
             sub_id = str(payload.get("subsequent_event_id") or eid)
             cap = payload.get("capability_id")
             if cap is None:
                 cids = payload.get("concept_ids")
-                if isinstance(cids, list) and cids:
+                if isinstance(cids, list) and len(cids) == 1:
                     cap = cids[0]
             passed_val = payload.get("passed")
-            if passed_val is None and payload.get("score") is not None:
-                try:
-                    passed_val = float(payload["score"]) >= 1.0
-                except (TypeError, ValueError):
-                    passed_val = None
             posttests.append(
                 VerifiablePosttestOpportunity(
                     subsequent_event_id=sub_id,
@@ -484,15 +494,11 @@ async def build_teaching_feedback_loop_report(
                     difficulty_band=str(payload.get("difficulty_band") or "unknown"),
                     hint_exposure=str(payload.get("hint_exposure") or "unknown"),
                     outcome_type=str(payload.get("outcome_type") or "independent_retest"),
-                    passed=bool(passed_val) if passed_val is not None else None,
+                    passed=passed_val if isinstance(passed_val, bool) else None,
                     observed_at=ts,
-                    goal_id=(
-                        int(payload["goal_id"])
-                        if payload.get("goal_id") is not None
-                        else (int(event.goal_id) if event.goal_id is not None else None)
-                    ),
-                    is_independent=bool(payload.get("is_independent", payload.get("hint_exposure") == "none")),
-                    verifiable=bool(payload.get("verifiable", passed_val is not None)),
+                    goal_id=event_goal(event),
+                    is_independent=payload.get("is_independent", payload.get("hint_exposure") == "none") is True,
+                    verifiable=payload.get("verifiable", passed_val is not None) is True,
                     revoked=(
                         bool(payload.get("revoked", False))
                         or sub_id in revoked_ids

@@ -240,6 +240,7 @@ class TeachingExecutionReceipt:
     learner_attempted: bool = False
     attempt_id: str | int | None = None
     revoked: bool = False
+    attempted_at: datetime | None = None
 
     def normalized_occurred_at(self) -> datetime:
         return to_utc(self.occurred_at)
@@ -262,8 +263,8 @@ class TeachingExecutionReceipt:
             return "unknown"
         if self.reply_completed and (self.question_displayed or self.execution_evidence_verified is True):
             return "verified"
-        if self.reply_completed and self.learner_attempted and self.execution_evidence_verified is None:
-            return "verified"
+        if self.reply_completed:
+            return "unknown"
         return "planned_only"
 
     def pre_pairing_stage(self) -> ExecutionStage:
@@ -440,22 +441,19 @@ class ExecutionReceiptPairingReport:
 def _dedupe_receipts(
     receipts: Sequence[TeachingExecutionReceipt],
 ) -> tuple[list[TeachingExecutionReceipt], int, int]:
-    """Deduplicate deterministically; prefer non-revoked only if exact duplicate not revoked."""
+    """A revocation wins over a replay. Interrupted execution cannot be promoted."""
 
     by_key: dict[tuple[int, str], TeachingExecutionReceipt] = {}
     duplicates = 0
-    for item in receipts:
+    for item in sorted(receipts, key=lambda r: (not r.revoked, not r.stream_interrupted,
+                                               r.normalized_occurred_at(), str(r))):
         rid = _norm_id(item.receipt_id) or (
             f"{item.normalized_scope_key()}:{item.decision_version}:{item.action_id}:"
             f"{item.strategy}:{item.normalized_capability_id()}:{to_utc_iso(item.normalized_occurred_at())}"
         )
         key = (int(item.user_id), rid)
-        existing = by_key.get(key)
-        if existing is not None:
+        if key in by_key:
             duplicates += 1
-            # If any replay marks the receipt revoked, honor revocation.
-            if item.revoked and not existing.revoked:
-                by_key[key] = item
             continue
         by_key[key] = item
 
@@ -478,14 +476,17 @@ def _dedupe_posttests(
 
     by_key: dict[tuple[int, str], VerifiablePosttestOpportunity] = {}
     duplicates = 0
-    for item in posttests:
-        pid = _norm_id(item.dedupe_key) or _norm_id(item.subsequent_event_id)
+    seen_events: set[tuple[int, str]] = set()
+    seen_dedupes = set()
+    for item in sorted(posttests, key=lambda p: (not p.revoked, p.normalized_observed_at(), str(p))):
+        event_key = (int(item.user_id), _norm_id(item.subsequent_event_id))
+        pid = _norm_id(item.dedupe_key) or event_key[1]
         key = (int(item.user_id), pid)
-        existing = by_key.get(key)
-        if existing is not None:
+        duplicate = key in seen_dedupes or event_key in seen_events
+        seen_dedupes.add(key)
+        seen_events.add(event_key)
+        if duplicate:
             duplicates += 1
-            if item.revoked and not existing.revoked:
-                by_key[key] = item
             continue
         by_key[key] = item
 
@@ -545,7 +546,10 @@ def pair_execution_receipts(
             spot_check_ids.append(rid)
         pre_stage = receipt.pre_pairing_stage()
         final_stage[(int(receipt.user_id), rid)] = pre_stage
-        if pre_stage == "attempted_no_posttest":
+        if (pre_stage == "attempted_no_posttest" and receipt.normalized_capability_id()
+                and not receipt.answer_revealed_before_attempt
+                and _norm_token(receipt.hint_exposure) not in _UNKNOWN_VALUES | {"solution_revealed"}
+                and _norm_token(receipt.strategy) not in _UNKNOWN_VALUES):
             group_key = (
                 int(receipt.user_id),
                 receipt.normalized_scope_key(),
@@ -560,14 +564,17 @@ def pair_execution_receipts(
         pid = _norm_id(posttest.subsequent_event_id)
         scope_key = posttest.normalized_scope_key()
         cap_id = posttest.normalized_capability_id()
-        if not posttest.verifiable or posttest.passed is None:
+        if (not pid or not cap_id or not posttest.verifiable or not isinstance(posttest.passed, bool)
+                or not posttest.is_independent or _norm_token(posttest.hint_exposure) != "none"):
             unattributed.append(
                 UnattributedPosttest(
                     subsequent_event_id=pid,
                     user_id=int(posttest.user_id),
                     scope_key=scope_key,
                     capability_id=cap_id,
-                    reason="not_verifiable_outcome",
+                    reason=("non_independent_posttest" if posttest.verifiable and isinstance(posttest.passed, bool)
+                            and (not posttest.is_independent or _norm_token(posttest.hint_exposure) != 'none')
+                            else "not_verifiable_outcome"),
                 )
             )
             continue
@@ -590,6 +597,8 @@ def pair_execution_receipts(
                 for r in group_receipts
                 if (int(r.user_id), _norm_id(r.receipt_id)) not in consumed_receipt_keys
                 and r.normalized_occurred_at() < p_time
+                and (r.attempted_at is None or to_utc(r.attempted_at) < p_time)
+                and pid not in {_norm_id(r.attempt_id), _norm_id(r.basis_event_id)}
             ]
             if not prior_open:
                 unattributed.append(
@@ -607,9 +616,7 @@ def pair_execution_receipts(
             same_goal_open = [
                 r
                 for r in prior_open
-                if r.goal_id is None
-                or posttest.goal_id is None
-                or int(r.goal_id) == int(posttest.goal_id)
+                if r.goal_id == posttest.goal_id
             ]
             if not same_goal_open:
                 unattributed.append(
@@ -623,6 +630,10 @@ def pair_execution_receipts(
                 )
                 continue
 
+            # The first independent opportunity closes the slot even when its
+            # difficulty is incomparable; never cherry-pick a later result.
+            for r in same_goal_open:
+                consumed_receipt_keys.add((int(r.user_id), _norm_id(r.receipt_id)))
             comparable = [
                 r
                 for r in same_goal_open
@@ -655,20 +666,11 @@ def pair_execution_receipts(
                         reason="ambiguous_tie",
                     )
                 )
-                # Close first-opportunity slot for the tied executions so they
-                # cannot steal a later unrelated post-test.
-                for r in comparable:
-                    consumed_receipt_keys.add((int(r.user_id), _norm_id(r.receipt_id)))
                 continue
 
             winner = most_recent[0]
             winner_key = (int(winner.user_id), _norm_id(winner.receipt_id))
             final_stage[winner_key] = "complete_chain"
-
-            # Close first-opportunity slot for winner AND all superseded earlier
-            # competing executions (those earlier receipts stay attempted_no_posttest).
-            for r in comparable:
-                consumed_receipt_keys.add((int(r.user_id), _norm_id(r.receipt_id)))
 
             attributions.append(
                 StrategyAttributionRecord(
@@ -693,9 +695,8 @@ def pair_execution_receipts(
                     receipt_occurred_at=to_utc_iso(winner.normalized_occurred_at()),
                     posttest_observed_at=to_utc_iso(p_time),
                     posttest_hint_exposure=_norm_token(posttest.hint_exposure),
-                    independent_attempt_condition_met=not bool(
-                        winner.answer_revealed_before_attempt
-                    ),
+                    independent_attempt_condition_met=(_norm_token(winner.hint_exposure) == 'none'
+                                                       and not winner.answer_revealed_before_attempt),
                 )
             )
 
@@ -1045,7 +1046,10 @@ def evaluate_layer2_task_type_observation(
     revoked_set = {_norm_id(item) for item in revoked_event_ids if item is not None}
 
     cross_user_excluded = 0
-    incomparable_excluded = 0
+    incomparable_excluded = sum(
+        item.user_id == user_id and item.reason == 'non_independent_posttest'
+        for item in pairing_report.unattributed_posttests
+    )
     revoked_excluded = 0
     comparable_records: list[StrategyAttributionRecord] = []
 
@@ -1132,7 +1136,7 @@ def evaluate_layer2_task_type_observation(
     for strategy, stats in comparable_summary.items():
         if strategy == current_strategy:
             continue
-        if int(stats["samples"]) < safe_min_samples:
+        if int(stats["samples"]) < safe_min_samples or stats["distinct_concepts"] < 2:
             continue
         pass_rate = stats["pass_rate"]
         if pass_rate is None:
@@ -1361,7 +1365,9 @@ def build_before_after_contrast(
             added_points.append(point)
 
     later_gap_set = {g.lower() for g in later.unresolved_gaps}
-    resolved_gaps = [g for g in earlier.unresolved_gaps if g.lower() not in later_gap_set]
+    covered_now = {p.lower() for p in later.covered_points}
+    resolved_gaps = [g for g in earlier.unresolved_gaps
+                     if g.lower() not in later_gap_set and g.lower() in covered_now]
 
     if not added_points and not resolved_gaps:
         return None
@@ -1369,10 +1375,10 @@ def build_before_after_contrast(
     earlier_summary = "、".join(earlier.covered_points[:2]) if earlier.covered_points else "基础步骤"
     if added_points:
         added_summary = "、".join(added_points[:2])
-        sentence = f"上次你主要提到{earlier_summary}，今天独立作答时你还考虑了{added_summary}。"
+        sentence = f"上次你主要提到{earlier_summary}，后来独立作答时你还考虑了{added_summary}。"
     else:
         resolved_summary = "、".join(resolved_gaps[:2])
-        sentence = f"上次在{resolved_summary}上还有偏差，今天独立作答时已经修正了这一点。"
+        sentence = f"上次在{resolved_summary}上还有偏差，后来独立作答时已经修正了这一点。"
 
     return {
         "sentence": sentence,
@@ -1652,6 +1658,7 @@ def detect_calibration_gap(
         deduped[key] = pair
 
     genuine_gaps: list[CalibrationEvidencePair] = []
+    seen_predictions, seen_outcomes = set(), set()
     ignored_proxy = 0
     ignored_unverified = 0
 
@@ -1673,6 +1680,13 @@ def detect_calibration_gap(
         ):
             ignored_unverified += 1
             continue
+        prediction = (pair.user_id, _norm_id(pair.prediction_event_id))
+        outcome = (pair.user_id, _norm_id(pair.subsequent_outcome_event_id))
+        if not prediction[1] or not outcome[1] or prediction in seen_predictions or outcome in seen_outcomes:
+            ignored_unverified += 1
+            continue
+        seen_predictions.add(prediction)
+        seen_outcomes.add(outcome)
         if pair.predicted_understood and (pair.subsequent_independent_passed is False):
             genuine_gaps.append(pair)
 

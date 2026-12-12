@@ -373,6 +373,11 @@ def evaluate_aa_attribution_integrity(
 
     checks = {
         "zero_duplicate_posttest_attributions": duplicate_posttest_attributions == 0,
+        "one_independent_posttest_per_complete_receipt": (
+            len(attributions) == len(complete_ids) == len(seen_posttests)
+            and {str(attr.get('receipt_id')) for attr in attributions} == complete_ids
+            and all(attr.get('posttest_hint_exposure') == 'none' for attr in attributions)
+        ),
         "zero_cross_user_attributions": cross_user_attributions == 0,
         "only_complete_chain_enters_outcomes": (
             non_complete_in_attributions == 0 and not non_complete_stages_enter_outcomes

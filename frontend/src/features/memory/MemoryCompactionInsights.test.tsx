@@ -273,7 +273,7 @@ describe('CoachInsightsPanel', () => {
     expect(host.textContent).toContain('关键边界差异')
     expect(host.textContent).toContain('继续上次复盘对话')
 
-    await act(async () => { findBtn('请教练做一次旁观者体检').click() })
+    await act(async () => { findBtn('重新体检').click() })
     await settle()
     expect(coachApi.refreshCoachInsights).toHaveBeenCalledTimes(1)
     expect(host.textContent).toContain('近三天输入与复测比例均衡，暂无新的高危盲区。')

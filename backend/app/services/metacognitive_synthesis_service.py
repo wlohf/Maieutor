@@ -1001,9 +1001,11 @@ async def build_g7_metacognitive_snapshot(
     current_task_capability_id: str | int | None = None,
     user_override_text: str | None = None,
     explicit_opt_out: bool = False,
+    scope_key: str | None = None,
+    evidence_window=None,
 ) -> dict:
     """Read-only DB-backed G7 metacognitive snapshot (dual-DB compatible, 0 writes, 0 LLM)."""
-    from app.models.learning_event import LearningEvent
+    from app.services.g7_evidence_service import META, event_scope, load_evidence_window
     from app.services.teaching_feedback_loop_service import (
         AutonomyActionEvent,
         CalibrationEvidencePair,
@@ -1018,35 +1020,28 @@ async def build_g7_metacognitive_snapshot(
     current = to_db_utc(now) if now is not None else utc_now_db()
     start = current - timedelta(days=safe_days)
 
-    rows = list((await db.scalars(
-        select(LearningEvent)
-        .where(
-            LearningEvent.user_id == user_id,
-            LearningEvent.timestamp >= start,
-            LearningEvent.timestamp <= current,
-        )
-        .order_by(LearningEvent.timestamp.asc(), LearningEvent.id.asc())
-    )).all())
-
-    revoked_ids: set[str] = set()
-    for row in rows:
-        et = str(row.event_type or "").strip()
-        payload = row.event_data if isinstance(row.event_data, dict) else {}
-        if et in {"practice.revoked", "teaching.evidence.revoked", "evidence.revoked"}:
-            for key in ("event_id", "target_event_id", "pair_id", "action_event_id"):
-                val = payload.get(key)
-                if val is not None and str(val).strip():
-                    revoked_ids.add(str(val).strip())
+    window = evidence_window or await load_evidence_window(
+        db, user_id, start, current, types=META, scope_key=scope_key, limit=192,
+    )
+    rows, revoked_ids = window.rows, window.revoked
 
     calibration_pairs: list[CalibrationEvidencePair] = []
     autonomy_actions: list[AutonomyActionEvent] = []
     outputs_by_cap: dict[str, list[ComparableLearnerOutput]] = defaultdict(list)
+    seen_outputs = set()
 
     for row in rows:
         et = str(row.event_type or "").strip()
         payload = row.event_data if isinstance(row.event_data, dict) else {}
         ts = to_utc(row.timestamp) if row.timestamp is not None else to_utc(current)
         row_id_str = str(row.id)
+        cap = str(payload.get('capability_id') or payload.get('concept_id') or '').strip()
+        if (row.user_id != user_id or (scope_key and event_scope(row) != scope_key)
+                or (current_task_capability_id is not None and cap != str(current_task_capability_id))):
+            continue
+        revoked = (row_id_str in revoked_ids or payload.get('revoked') is True or any(
+            str(payload[key]) in revoked_ids for key in ('attempt_id', 'output_ref', 'prediction_event_id',
+                'subsequent_outcome_event_id', 'basis_event_id') if payload.get(key) is not None))
 
         if et == "metacognition.calibration.pair":
             pair_id = str(payload.get("pair_id") or row_id_str)
@@ -1062,17 +1057,17 @@ async def build_g7_metacognitive_snapshot(
                 CalibrationEvidencePair(
                     pair_id=pair_id,
                     user_id=int(user_id),
-                    scope_key=str(payload.get("scope_key") or (f"goal:{row.goal_id}" if row.goal_id else "account")),
+                    scope_key=event_scope(row),
                     capability_id=payload.get("capability_id") or "",
-                    prediction_event_id=str(payload.get("prediction_event_id") or row_id_str),
-                    prediction_source=payload.get("prediction_source") or "self_reported_understood",
-                    predicted_understood=bool(payload.get("predicted_understood", False)),
+                    prediction_event_id=str(payload.get("prediction_event_id") or ''),
+                    prediction_source=payload.get("prediction_source") or "unknown",
+                    predicted_understood=payload.get("predicted_understood") is True,
                     subsequent_outcome_event_id=payload.get("subsequent_outcome_event_id"),
                     subsequent_independent_passed=payload.get("subsequent_independent_passed"),
                     subsequent_hint_exposure=str(payload.get("subsequent_hint_exposure") or "unknown"),
                     predicted_at=ts,
                     outcome_at=out_ts,
-                    revoked=bool(payload.get("revoked", False)) or pair_id in revoked_ids or row_id_str in revoked_ids,
+                    revoked=revoked or pair_id in revoked_ids or (out_ts is not None and out_ts > to_utc(current)),
                 )
             )
         elif et == "metacognition.autonomy.action":
@@ -1094,21 +1089,36 @@ async def build_g7_metacognitive_snapshot(
                         capability_id=payload.get("capability_id") or "",
                         action_kind=kind,
                         occurred_at=ts,
-                        actor_authored=bool(payload.get("actor_authored", False)),
+                        actor_authored=payload.get("actor_authored") is True,
                         copied_ai_proposal=bool(payload.get("copied_ai_proposal", False)),
-                        verified_outcome_recorded=bool(payload.get("verified_outcome_recorded", False)),
-                        revised_judgment=bool(payload.get("revised_judgment", False)),
-                        revoked=bool(payload.get("revoked", False)) or action_id in revoked_ids or row_id_str in revoked_ids,
+                        verified_outcome_recorded=payload.get("verified_outcome_recorded") is True,
+                        revised_judgment=payload.get("revised_judgment") is True,
+                        revoked=revoked or action_id in revoked_ids,
                     )
                 )
-        elif et == "metacognition.learner_output.snapshot":
-            cap = str(payload.get("capability_id") or "").strip()
-            if cap and row_id_str not in revoked_ids and not payload.get("revoked"):
+        elif et in ("metacognition.learner_output.snapshot", "practice.answered"):
+            if et == 'practice.answered':
+                # Use grounded rubric labels; neither raw answers nor the AI's own
+                # examples or guesses are comparable learner output.
+                if (row.source not in ('coach_chat', 'coach_practice_feedback') or not payload.get('attempt_id')
+                        or not payload.get('user_answer') or payload.get('durable_diagnostic_allowed') is not True
+                        or payload.get('answer_revealed_before_attempt') or payload.get('quote_only')):
+                    continue
+                points = [p['label'] for p in (payload.get('rubric_points') or []) if isinstance(p, dict)
+                          and p.get('label') and p.get('source_ref') and p.get('status') == 'covered'
+                          and p.get('counts_as_understood') is True and not p.get('downgraded_reason')]
+                payload = {**payload, 'covered_points': points, 'output_ref': payload['attempt_id']}
+            ref = str(payload.get('output_ref') or row_id_str)
+            if cap and not revoked and ref not in seen_outputs:
+                seen_outputs.add(ref)
                 out = ComparableLearnerOutput.from_input({
                     **payload,
                     "user_id": int(user_id),
-                    "output_ref": str(payload.get("output_ref") or row_id_str),
-                    "observed_at": payload.get("observed_at") or to_utc_iso(ts),
+                    "capability_id": cap,
+                    "scope_key": json.dumps([event_scope(row), payload.get('dimension'),
+                                             payload.get('criterion_version'), payload.get('difficulty_band')]),
+                    "output_ref": ref,
+                    "observed_at": ts,
                 })
                 if out is not None:
                     outputs_by_cap[cap].append(out)
