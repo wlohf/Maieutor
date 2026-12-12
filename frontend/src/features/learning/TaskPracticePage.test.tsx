@@ -9,6 +9,7 @@ import { ArtifactReviewer } from './TaskArtifacts'
 import type { OutcomeRetest, TaskPractice } from '../../services/outcomeApi'
 import { RoadmapPage } from '../roadmap/RoadmapPage'
 import { TaskPracticePage } from './TaskPracticePage'
+import { useQuestionDisplay } from './useQuestionDisplay'
 
 vi.mock('../../app/shell/shellStore', () => ({ usePageChrome: () => undefined }))
 const account = vi.hoisted(() => ({ id: 7, is_admin: false }))
@@ -215,7 +216,38 @@ it('starts ungraded C28 only on request and hides old answers while alternating 
   expect(request.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false)
 })
 
-it('records only a visible retest, once, and binds its display identity to the actual submission', async () => {
+it('tracks a late-mounted or replaced prompt once and retries a lost receipt with the same id', async () => {
+  const observers = new Map<Element, (entries: Partial<IntersectionObserverEntry>[]) => void>()
+  vi.stubGlobal('IntersectionObserver', class {
+    private node?: Element
+    constructor(private cb: (entries: Partial<IntersectionObserverEntry>[]) => void) {}
+    observe(node: Element) { this.node = node; observers.set(node, this.cb) }
+    disconnect() { if (this.node) observers.delete(this.node) }
+  })
+  function Prompt({ version }: { version: number }) {
+    const display = useQuestionDisplay(11, 99, 'r2')
+    return version ? <p key={version} ref={display.ref}>题面</p> : null
+  }
+  const show = async (version: number) => act(async () => root.render(<Prompt version={version} />))
+  await show(0)
+  expect(observers.size).toBe(0)
+  await show(1)
+  const original = host.querySelector('p')!
+  expect(observers.has(original)).toBe(true)
+  await show(2)
+  expect(observers.has(original)).toBe(false)
+  request.mockResolvedValueOnce(Response.json({}, { status: 503 }))
+    .mockResolvedValueOnce(Response.json({ event_id: 7, solution_exposed: false }))
+  const visible = () => observers.get(host.querySelector('p')!)!([{ isIntersecting: true, intersectionRatio: 1 }])
+  await act(async () => visible())
+  await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2))
+  expect(request.mock.calls[0][1]?.body).toBe(request.mock.calls[1][1]?.body)
+  await show(3)
+  visible()
+  expect(request).toHaveBeenCalledTimes(2)
+})
+
+async function renderObservedRetest() {
   let report!: (entries: Partial<IntersectionObserverEntry>[]) => void
   vi.stubGlobal('IntersectionObserver', class {
     constructor(cb: typeof report) { report = cb }
@@ -223,6 +255,44 @@ it('records only a visible retest, once, and binds its display identity to the a
     disconnect() {}
   })
   await render(practiceUrl, practice)
+  return report
+}
+
+it('lets a pending display receipt commit before a fast answer, without requiring an extra click', async () => {
+  const report = await renderObservedRetest()
+  let complete!: (response: Response) => void
+  request.mockReturnValueOnce(new Promise(resolve => { complete = resolve }))
+    .mockResolvedValueOnce(Response.json({ ...firstParty, status: 'awaiting_review', response_text: '乙' }))
+  report([{ isIntersecting: true, intersectionRatio: 1 }])
+  await act(async () => host.querySelector<HTMLInputElement>('input[value="乙"]')!.click())
+  await act(async () => host.querySelector('button')!.click())
+  expect(request).toHaveBeenCalledTimes(2)
+  await act(async () => complete(Response.json({ event_id: 8, solution_exposed: false })))
+  expect(request.mock.calls[2][0]).toBe('/api/learning/outcomes/retests/4/answer')
+  expect(JSON.parse(String(request.mock.calls[2][1]?.body)).display_id)
+    .toBe(JSON.parse(String(request.mock.calls[1][1]?.body)).display_id)
+})
+
+it('submits once with the original display id when the receipt stalls', async () => {
+  const report = await renderObservedRetest()
+  request.mockReturnValueOnce(new Promise(() => {}))
+    .mockResolvedValueOnce(Response.json({ ...firstParty, status: 'awaiting_review', response_text: '乙' }))
+  await act(async () => host.querySelector<HTMLInputElement>('input[value="乙"]')!.click())
+  vi.useFakeTimers()
+  try {
+    report([{ isIntersecting: true, intersectionRatio: 1 }])
+    await act(async () => host.querySelector('button')!.click())
+    await act(async () => vi.advanceTimersByTimeAsync(850))
+    expect(request).toHaveBeenCalledTimes(3)
+    expect(JSON.parse(String(request.mock.calls[2][1]?.body)).display_id)
+      .toBe(JSON.parse(String(request.mock.calls[1][1]?.body)).display_id)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('records only a visible retest, once, and binds its display identity to the actual submission', async () => {
+  const report = await renderObservedRetest()
   expect(request).toHaveBeenCalledTimes(1)
   report([{ isIntersecting: false, intersectionRatio: 0 }])
   expect(request).toHaveBeenCalledTimes(1)

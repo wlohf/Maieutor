@@ -162,7 +162,7 @@ function RetestForm({ value, onChange, onUnavailable }: RetestProps) {
     setBusy(true)
     setError('')
     try {
-      const id = display.displayId()
+      const id = await display.displayId()
       const result = await submitOutcomeRetest(value.id, answer.trim(), withoutHints, prompt ? undefined : question,
         value.suggested_question, ...(id ? [id] : []))
       await onChange(result)

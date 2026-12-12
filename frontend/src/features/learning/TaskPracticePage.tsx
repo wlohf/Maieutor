@@ -87,7 +87,7 @@ function TaskPracticeForm({ taskId }: { taskId: number }) {
     const identity = JSON.stringify([question.question_id, question.revision, answer.trim(), withoutHints])
     if (request.current.identity !== identity) request.current = { identity, id: crypto.randomUUID() }
     void run(async () => {
-      const attempt = await submitPractice(taskId, question, answer.trim(), withoutHints, request.current.id, display.displayId())
+      const attempt = await submitPractice(taskId, question, answer.trim(), withoutHints, request.current.id, await display.displayId())
       qc.setQueryData<TaskPractice>(key, prev => prev && ({ ...prev, latest_attempt: attempt, feedback: null, retest: null }))
       setChosen(null)
       setAnswer('')

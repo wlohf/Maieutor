@@ -156,7 +156,7 @@ export function recordQuestionDisplay(taskId: number, body: {
   retest_id?: number; feedback_evaluation_id?: number
 }): Promise<{ event_id: number; solution_exposed: boolean }> {
   return apiFetch(`/api/learning/outcomes/tasks/${taskId}/exposures`, {
-    method: 'POST', body: JSON.stringify(body),
+    method: 'POST', body: JSON.stringify(body), quiet: true, timeoutMs: 3000,
   })
 }
 
