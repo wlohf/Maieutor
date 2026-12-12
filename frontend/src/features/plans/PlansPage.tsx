@@ -12,6 +12,8 @@ import {
 } from '../../services/planApi'
 import { generateDailyPlan } from '../../services/learningApi'
 import { confirmCoachNudgeDraft, getCoachNudgeDraft } from '../../services/coachApi'
+import { getTodayPrimaryAction, type TodayRollingBrief } from '../../services/todayApi'
+import { useAuthStore } from '../../stores/authStore'
 import { getApiErrorMessage } from '../../services/apiClient'
 import { usePageChrome } from '../../app/shell/shellStore'
 import { formatMonth, localDay } from '../../lib/dates'
@@ -51,8 +53,42 @@ function parseScope(raw: string | null): PlanScope {
   return 'day'
 }
 
+export function resolveMatchingRollingBrief(
+  brief: TodayRollingBrief | null | undefined,
+  scope: PlanScope,
+  activeDocKey: string,
+  today: string,
+): { text: string; version: string; studyDate: string } | null {
+  if (!brief) return null
+  const todayMonth = today.slice(0, 7)
+  const todayWeek = isoWeekKeyForDay(today)
+  const isCurrent =
+    (scope === 'day' && activeDocKey === today) ||
+    (scope === 'week' && activeDocKey === todayWeek) ||
+    (scope === 'month' && activeDocKey === todayMonth)
+  if (!isCurrent) return null
+
+  const studyDate = (brief.study_date || '').trim()
+  if (studyDate) {
+    if (scope === 'day' && studyDate !== activeDocKey) return null
+    if (scope === 'week' && isoWeekKeyForDay(studyDate) !== activeDocKey) return null
+    if (scope === 'month' && studyDate.slice(0, 7) !== activeDocKey) return null
+  }
+
+  const rawText =
+    scope === 'month'
+      ? brief.month
+      : scope === 'week'
+        ? brief.week
+        : brief.day || brief.focus
+  const text = (rawText || '').trim()
+  if (!text) return null
+  return { text, version: brief.version || 'v0', studyDate: studyDate || today }
+}
+
 export function PlansPage() {
   const qc = useQueryClient()
+  const userId = useAuthStore(st => st.user?.id)
   const [params, setParams] = useSearchParams()
   const today = localDay()
   const todayMonth = today.slice(0, 7)
@@ -61,6 +97,8 @@ export function PlansPage() {
   const scope = parseScope(params.get('scope'))
   const day = isPlainDay(params.get('date')) ? params.get('date')! : today
   const rawPeriod = params.get('period')
+  const rawGoalId = params.get('goal_id')
+  const activeGoalId = rawGoalId && /^\d+$/.test(rawGoalId) ? Number(rawGoalId) : null
 
   const activeMonthKey = useMemo(() => {
     if (scope === 'month' && isMonthKey(rawPeriod)) return rawPeriod
@@ -81,6 +119,7 @@ export function PlansPage() {
   const [generating, setGenerating] = useState(false)
   const [scrolled, setScrolled] = useState(false)
   const [attribution, setAttribution] = useState<AiAttributionInfo | null>(null)
+  const [dismissedBriefKeys, setDismissedBriefKeys] = useState<Record<string, boolean>>({})
   const editorRef = useRef<MarkdownLiveEditorHandle | null>(null)
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const activeTargetId = `${scope}:${activeDocKey}`
@@ -151,6 +190,42 @@ export function PlansPage() {
   const activeQuery = sameMonthAsOverview ? overviewQuery : docOverviewQuery
   const loadingDoc = activeQuery.isLoading
   const docError = activeQuery.isError
+
+  const isCurrentPeriod =
+    (scope === 'day' && day === today) ||
+    (scope === 'week' && activeWeekKey === todayWeek) ||
+    (scope === 'month' && activeMonthKey === todayMonth)
+
+  // Read-only rolling_brief projection from the shared learning focus decision (G3 · D13).
+  // Cached by owner, goal, period scope & key; never queries LLM and never mutates plan text.
+  const rollingBriefQuery = useQuery({
+    queryKey: ['plans', 'rolling-brief', userId ?? 'anon', activeGoalId ?? 'auto', scope, activeDocKey],
+    queryFn: async () => {
+      try {
+        const res = await getTodayPrimaryAction(
+          activeGoalId != null ? { goal_id: activeGoalId } : undefined,
+          { quiet: true },
+        )
+        return res?.rolling_brief ?? null
+      } catch {
+        return null
+      }
+    },
+    enabled: isCurrentPeriod && !loadingDoc && !docError,
+    staleTime: 60_000,
+    retry: false,
+  })
+
+  const matchingRollingBrief = useMemo(
+    () => resolveMatchingRollingBrief(rollingBriefQuery.data, scope, activeDocKey, today),
+    [rollingBriefQuery.data, scope, activeDocKey, today],
+  )
+  const rollingBriefDismissKey = matchingRollingBrief
+    ? `${userId ?? 'anon'}:${activeGoalId ?? 'auto'}:${scope}:${activeDocKey}:${matchingRollingBrief.version}`
+    : null
+  const showRollingBrief = Boolean(
+    matchingRollingBrief && rollingBriefDismissKey && !dismissedBriefKeys[rollingBriefDismissKey],
+  )
 
   const docTarget = useMemo(() => ({ scope, key: activeDocKey }), [scope, activeDocKey])
   const doc = usePlanDoc(docTarget, serverPlan, !loadingDoc && !docError)
@@ -323,6 +398,29 @@ export function PlansPage() {
   const setDoc = (next: string, source: PlanSaveSource = 'manual') => {
     doc.setContent(next, source)
     editorRef.current?.setMarkdown(next)
+  }
+
+  const adoptRollingBrief = () => {
+    if (!matchingRollingBrief || doc.state === 'conflict') return
+    const before = doc.content
+    const formatted = `- [ ] ${matchingRollingBrief.text}`
+    const { content: next, added } = mergeGenerated(before, formatted)
+    if (added === 0) {
+      toast.info('这条建议已经在计划里了', {
+        description: '保留已有内容，不重复添加任务。',
+      })
+      return
+    }
+    setDoc(next, 'ai_apply')
+    toast.success('已采纳到计划正文', {
+      description: '已按版本校验合并，可随时修改或撤销。',
+      actions: [{ label: '撤销', onClick: () => setDoc(before) }],
+    })
+  }
+
+  const dismissRollingBrief = () => {
+    if (!rollingBriefDismissKey) return
+    setDismissedBriefKeys(prev => ({ ...prev, [rollingBriefDismissKey]: true }))
   }
 
   const generate = async () => {
@@ -642,6 +740,79 @@ export function PlansPage() {
                 onOpenMonth={goMonth}
                 onOpenWeek={goWeek}
               />
+            )}
+
+            {!loadingDoc && !docError && showRollingBrief && matchingRollingBrief && (
+              hasDocContent ? (
+                <details
+                  className={s.draft}
+                  data-rolling-brief="collapsed"
+                  style={{
+                    marginBottom: '0.85rem',
+                    padding: '0.6rem 0.85rem',
+                    borderRadius: 'var(--mx-r-md, 10px)',
+                    border: '1px solid var(--mx-border)',
+                    background: 'var(--mx-sunken)',
+                  }}
+                >
+                  <summary
+                    style={{
+                      cursor: 'pointer',
+                      fontSize: 'var(--mx-type-meta)',
+                      color: 'var(--mx-text-2)',
+                      fontWeight: 560,
+                    }}
+                  >
+                    {tr('查看本周期滚动建议（只读，未写入正文）')}
+                  </summary>
+                  <div style={{ marginTop: '0.55rem' }}>
+                    <p style={{ margin: 0, fontSize: 'var(--mx-type-ui)', color: 'var(--mx-text)' }}>
+                      {matchingRollingBrief.text}
+                    </p>
+                    <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.6rem', flexWrap: 'wrap' }}>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={doc.state === 'conflict'}
+                        onClick={adoptRollingBrief}
+                      >
+                        {tr('采纳到正文')}
+                      </Button>
+                      <Button size="sm" variant="ghost" onClick={dismissRollingBrief}>
+                        {tr('暂不采纳')}
+                      </Button>
+                    </div>
+                  </div>
+                </details>
+              ) : (
+                <Notice
+                  tone="ink"
+                  className={s.draft}
+                  title={tr('本周期滚动建议（只读）')}
+                  actions={
+                    <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        disabled={doc.state === 'conflict'}
+                        onClick={adoptRollingBrief}
+                      >
+                        {tr('采纳到正文')}
+                      </Button>
+                      <Button size="sm" variant="ghost" onClick={dismissRollingBrief}>
+                        {tr('暂不采纳')}
+                      </Button>
+                    </div>
+                  }
+                >
+                  <p style={{ margin: 0 }} data-rolling-brief="expanded">
+                    {matchingRollingBrief.text}
+                  </p>
+                  <p style={{ margin: '0.3rem 0 0', fontSize: 'var(--mx-type-caption)', color: 'var(--mx-text-3)' }}>
+                    {tr('来自当前学习决策的只读建议，预览或忽略不会写入正文。')}
+                  </p>
+                </Notice>
+              )
             )}
 
             {docError ? (

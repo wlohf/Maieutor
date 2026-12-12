@@ -5,12 +5,14 @@ import asyncio
 import json
 import hashlib
 import logging
+import re
+from typing import Any, Sequence
 import weakref
 
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.material import Chapter, ChapterPrepJob, Material
+from app.models.material import Chapter, ChapterLearningState, ChapterPrepJob, Material
 from app.utils.dialect import conflict_insert
 from app.utils.utc import utc_now_db
 
@@ -213,3 +215,362 @@ async def schedule_chapter_prefetch(
         wake_chapter_prep_workers()
     return {"scheduled": scheduled, "automatic": automatic,
             "current_chapter_id": int(chapter_id), "prefetch_chapter_ids": [int(ch.id) for ch in successors]}
+
+
+_COPYRIGHT_TITLE_RE = re.compile(
+    r"(?:^|\b)(?:版权页|版权声明|图书在版编目|cip|封面|扉页|书名页|copyright|title\s*page|colophon|imprint|isbn)(?:\b|$)",
+    re.IGNORECASE,
+)
+_COPYRIGHT_BODY_MARKERS = (
+    re.compile(r"isbn[\s:：-]*[0-9xX-]{8,}", re.IGNORECASE),
+    re.compile(r"copyright\s*[©(c)]?", re.IGNORECASE),
+    re.compile(r"all\s+rights\s+reserved", re.IGNORECASE),
+    re.compile(r"版权所有|翻印必究|图书在版编目|在版编目\s*\(cip\)", re.IGNORECASE),
+    re.compile(r"(?:出版发行|出版社|印刷厂|第\s*\d+\s*版第\s*\d+\s*次印刷)"),
+)
+_PREFACE_TOC_RE = re.compile(
+    r"(?:^|\b)(?:前言|序言|自序|再版序|译者序|导读|目录|总目录|内容简介|作者简介|致谢|鸣谢|献词|preface|foreword|table\s+of\s+contents|contents|acknowledg(?:e)?ments|about\s+the\s+author)(?:\b|$)",
+    re.IGNORECASE,
+)
+_APPENDIX_RE = re.compile(
+    r"(?:^|\b)(?:附录|后记|参考文献|参考书目|索引|术语表|appendix|references|bibliography|index|glossary|afterword)(?:\b|$)",
+    re.IGNORECASE,
+)
+_TOC_LINE_RE = re.compile(r"^.{1,60}(?:\.{2,}|…+|\s{2,})\s*\d+\s*$")
+
+
+def _chapter_field(ch: Any, name: str, default: Any = None) -> Any:
+    if isinstance(ch, dict):
+        return ch.get(name, default)
+    return getattr(ch, name, default)
+
+
+def _normalize_excerpt(content: str, *, max_chars: int = 280) -> str:
+    paragraphs = [
+        " ".join(part.split()).strip()
+        for part in re.split(r"\n\s*\n+", content or "")
+        if " ".join(part.split()).strip()
+    ]
+    if not paragraphs:
+        return ""
+    out = paragraphs[0]
+    if len(out) < 80 and len(paragraphs) > 1:
+        out = f"{out}\n\n{paragraphs[1]}"
+    if len(out) <= max_chars:
+        return out
+    return out[: max_chars - 1].rstrip() + "…"
+
+
+def _is_copyright_or_title_page(title: str, content: str) -> bool:
+    clean_title = " ".join((title or "").split()).strip()
+    clean_content = " ".join((content or "").split()).strip()
+    if _COPYRIGHT_TITLE_RE.search(clean_title):
+        return True
+    if not clean_content:
+        return False
+    marker_hits = sum(1 for pattern in _COPYRIGHT_BODY_MARKERS if pattern.search(clean_content))
+    if marker_hits >= 2 and len(clean_content) < 420:
+        return True
+    if marker_hits >= 1 and len(clean_content) < 140:
+        return True
+    return False
+
+
+def _is_pure_toc_content(content: str) -> bool:
+    lines = [line.strip() for line in (content or "").splitlines() if line.strip()]
+    if len(lines) < 3:
+        return False
+    toc_like = sum(1 for line in lines if _TOC_LINE_RE.match(line))
+    return (toc_like / len(lines)) >= 0.6
+
+
+def _classify_section_role(title: str, content: str) -> str:
+    clean_title = " ".join((title or "").split()).strip()
+    if _is_copyright_or_title_page(clean_title, content):
+        return "copyright"
+    if _PREFACE_TOC_RE.search(clean_title) or _is_pure_toc_content(content):
+        return "preface"
+    if _APPENDIX_RE.search(clean_title):
+        return "appendix"
+    return "body"
+
+
+def _has_readable_text(ch: Any, *, strict_substantive: bool = True) -> bool:
+    status = str(_chapter_field(ch, "content_status", "ready") or "ready").strip().casefold()
+    raw_content = str(_chapter_field(ch, "content", "") or "")
+    clean = " ".join(raw_content.split()).strip()
+    if status in {"scanned", "failed", "error"} and not clean:
+        return False
+    if not clean:
+        return False
+    title = str(_chapter_field(ch, "title", "") or "")
+    if _is_copyright_or_title_page(title, raw_content):
+        return False
+    if not strict_substantive:
+        return len(clean) >= 6
+    cjk_chars = len(re.findall(r"[\u4e00-\u9fff]", clean))
+    words = len(re.findall(r"[A-Za-z0-9]+", clean))
+    return cjk_chars >= 12 or words >= 6 or len(clean) >= 24
+
+
+def _build_recovery_options(material_id: int | None) -> list[dict[str, str]]:
+    mat_base = f"/materials/{material_id}" if material_id is not None else "/materials"
+    coach_route = f"/coach?material_id={material_id}" if material_id is not None else "/coach"
+    return [
+        {
+            "id": "retry_parse",
+            "label": "重新解析原文",
+            "description": "重新提取文本或对扫描页面触发识别，不编造缺失正文。",
+            "route": f"{mat_base}?action=retry_parse",
+        },
+        {
+            "id": "select_excerpt",
+            "label": "手动选段开始",
+            "description": "直接框选或粘贴一段可读内容作为首课起点。",
+            "route": f"{mat_base}?action=select_excerpt",
+        },
+        {
+            "id": "ask_directly",
+            "label": "先直接提问",
+            "description": "无需等待解析完成，直接把问题发给教练开始学习。",
+            "route": coach_route,
+        },
+    ]
+
+
+def _build_recovery_entry(
+    *,
+    parse_status: str,
+    selection_reason: str,
+    material_id: int | None,
+    chapter_id: int | None = None,
+    chapter_title: str | None = None,
+) -> dict[str, Any]:
+    return {
+        "status": "recovery_required",
+        "parse_status": parse_status,
+        "selection_reason": selection_reason,
+        "chapter_id": chapter_id,
+        "chapter_title": chapter_title,
+        "section_role": None,
+        "source_position": None,
+        "excerpt": "",
+        "action": None,
+        "requires_goal": False,
+        "requires_whole_book_plan": False,
+        "auto_send_prompt": False,
+        "recovery_options": _build_recovery_options(material_id),
+    }
+
+
+def select_first_lesson_entry(
+    chapters: Sequence[Any],
+    *,
+    existing_chapter_id: int | None = None,
+    requested_chapter_id: int | None = None,
+    parse_status: str = "ready",
+    material_id: int | None = None,
+    material_title: str | None = None,
+    goal_title: str | None = None,
+) -> dict[str, Any]:
+    """Locate the first substantive readable lesson entry without whole-book planning (G3 · D11).
+
+    Priority:
+    1. Explicit ``requested_chapter_id`` (learner-selected chapter).
+    2. Existing progress ``existing_chapter_id``.
+    3. First chapter with substantive body text, skipping empty chapters,
+       copyright/title pages, and pure preface/TOC/appendix when body chapters exist.
+
+    On scanned/parse failure with no readable text, returns explicit recovery options
+    (``retry_parse``, ``select_excerpt``, ``ask_directly``) without fabricating content.
+    """
+    norm_status = str(parse_status or "ready").strip().casefold()
+    ordered = sorted(
+        list(chapters or ()),
+        key=lambda ch: (
+            _chapter_field(ch, "order_index") if _chapter_field(ch, "order_index") is not None else 10**9,
+            int(_chapter_field(ch, "id") or 0),
+        ),
+    )
+
+    resolved_material_id = material_id
+    if resolved_material_id is None and ordered:
+        first_mid = _chapter_field(ordered[0], "material_id")
+        if first_mid is not None:
+            resolved_material_id = int(first_mid)
+
+    by_id: dict[int, Any] = {}
+    for ch in ordered:
+        raw_id = _chapter_field(ch, "id")
+        if raw_id is not None:
+            by_id[int(raw_id)] = ch
+
+    chosen: Any = None
+    selection_reason = ""
+
+    # 1. Explicit learner chapter choice always takes precedence.
+    if requested_chapter_id is not None:
+        req = by_id.get(int(requested_chapter_id))
+        if req is not None:
+            if _has_readable_text(req, strict_substantive=False):
+                chosen = req
+                selection_reason = "requested_chapter"
+            else:
+                ch_status = str(_chapter_field(req, "content_status", norm_status) or norm_status).casefold()
+                return _build_recovery_entry(
+                    parse_status=ch_status if ch_status in {"scanned", "failed"} else norm_status,
+                    selection_reason="requested_chapter_unreadable",
+                    material_id=resolved_material_id,
+                    chapter_id=int(requested_chapter_id),
+                    chapter_title=str(_chapter_field(req, "title", "") or "") or None,
+                )
+
+    # 2. Existing progress takes precedence over default first-lesson scan.
+    if chosen is None and existing_chapter_id is not None:
+        existing = by_id.get(int(existing_chapter_id))
+        if existing is not None and _has_readable_text(existing, strict_substantive=False):
+            chosen = existing
+            selection_reason = "existing_progress"
+
+    # 3. Scan for first substantive body chapter (skipping empty, copyright, preface/TOC, appendix).
+    if chosen is None:
+        body_candidates = []
+        other_readable = []
+        for ch in ordered:
+            if not _has_readable_text(ch, strict_substantive=True):
+                continue
+            title = str(_chapter_field(ch, "title", "") or "")
+            content = str(_chapter_field(ch, "content", "") or "")
+            role = _classify_section_role(title, content)
+            if role == "body":
+                body_candidates.append(ch)
+            elif role in {"preface", "appendix"}:
+                other_readable.append(ch)
+        if body_candidates:
+            chosen = body_candidates[0]
+            selection_reason = "first_substantive_body"
+        elif other_readable and norm_status not in {"scanned", "failed", "error"}:
+            chosen = other_readable[0]
+            selection_reason = "first_readable_fallback"
+
+    if chosen is None:
+        effective_status = norm_status if norm_status in {"scanned", "failed", "error", "unreadable"} else "unreadable"
+        if any(str(_chapter_field(ch, "content_status", "") or "").casefold() == "scanned" for ch in ordered):
+            effective_status = "scanned"
+        elif any(str(_chapter_field(ch, "content_status", "") or "").casefold() == "failed" for ch in ordered):
+            effective_status = "failed"
+        return _build_recovery_entry(
+            parse_status=effective_status,
+            selection_reason="scanned_or_parse_failed",
+            material_id=resolved_material_id,
+        )
+
+    ch_id = int(_chapter_field(chosen, "id") or 0)
+    ch_title = " ".join(str(_chapter_field(chosen, "title", "") or "").split()).strip() or f"第 {ch_id} 节"
+    ch_content = str(_chapter_field(chosen, "content", "") or "")
+    ch_mid = _chapter_field(chosen, "material_id")
+    effective_mid = int(ch_mid) if ch_mid is not None else resolved_material_id
+    excerpt = _normalize_excerpt(ch_content, max_chars=280)
+    role = _classify_section_role(ch_title, ch_content)
+    source_start = _chapter_field(chosen, "source_start")
+    source_end = _chapter_field(chosen, "source_end")
+    page_start = _chapter_field(chosen, "page_start")
+    page_end = _chapter_field(chosen, "page_end")
+
+    source_position = {
+        "material_id": effective_mid,
+        "material_title": material_title,
+        "chapter_id": ch_id,
+        "chapter_title": ch_title,
+        "order_index": _chapter_field(chosen, "order_index"),
+        "page_start": page_start,
+        "page_end": page_end,
+        "source_start": source_start if source_start is not None else 0,
+        "source_end": source_end if source_end is not None else len(excerpt),
+        "section_role": role,
+    }
+
+    route = f"/materials/{effective_mid}?chapter_id={ch_id}" if effective_mid is not None else f"/coach?chapter_id={ch_id}"
+    if goal_title:
+        prompt_preview = f"结合目标「{goal_title}」，先用一个短例子讲清「{ch_title}」的核心问题，再给一个可检验的小问题。"
+    else:
+        prompt_preview = f"先从「{ch_title}」这一段开始，用通俗例子讲清核心概念并给一个关键判断问题。"
+
+    return {
+        "status": "partial_ready" if norm_status == "partial" else "ready",
+        "parse_status": norm_status,
+        "selection_reason": selection_reason,
+        "chapter_id": ch_id,
+        "chapter_title": ch_title,
+        "section_role": role,
+        "source_position": source_position,
+        "excerpt": excerpt,
+        "action": {
+            "kind": "resume_chapter" if selection_reason == "existing_progress" else "start_first_lesson",
+            "label": "从上次位置继续" if selection_reason == "existing_progress" else "进入首课",
+            "route": route,
+            "chapter_id": ch_id,
+            "material_id": effective_mid,
+            "prompt_preview": prompt_preview,
+            "auto_send": False,
+        },
+        "requires_goal": False,
+        "requires_whole_book_plan": False,
+        "auto_send_prompt": False,
+        "recovery_options": [],
+    }
+
+
+async def resolve_first_lesson_entry(
+    db: AsyncSession,
+    material_id: int,
+    *,
+    user_id: int,
+    requested_chapter_id: int | None = None,
+    goal_title: str | None = None,
+) -> dict[str, Any]:
+    """Read-only DB wrapper for first-lesson entry selection (zero LLM calls, zero plan writes)."""
+    material = await db.scalar(select(Material).where(
+        Material.id == int(material_id),
+        Material.user_id == int(user_id),
+    ))
+    if material is None:
+        raise ValueError("资料不存在")
+
+    chapters = list((await db.scalars(select(Chapter).where(
+        Chapter.material_id == int(material_id),
+    ).order_by(Chapter.order_index, Chapter.id))).all())
+
+    existing_chapter_id: int | None = None
+    chapter_ids = [int(ch.id) for ch in chapters]
+    if chapter_ids:
+        existing_chapter_id = await db.scalar(
+            select(ChapterLearningState.chapter_id)
+            .where(
+                ChapterLearningState.user_id == int(user_id),
+                ChapterLearningState.chapter_id.in_(chapter_ids),
+            )
+            .order_by(ChapterLearningState.updated_at.desc(), ChapterLearningState.id.desc())
+            .limit(1)
+        )
+
+    outline_status = str(material.outline_status or "").strip().casefold()
+    content_status = str(material.content_status or "").strip().casefold()
+    if outline_status == "scanned":
+        parse_status = "scanned"
+    elif content_status == "failed" or outline_status == "failed":
+        parse_status = "failed"
+    elif content_status == "partial":
+        parse_status = "partial"
+    else:
+        parse_status = "ready"
+
+    return select_first_lesson_entry(
+        chapters,
+        existing_chapter_id=int(existing_chapter_id) if existing_chapter_id is not None else None,
+        requested_chapter_id=int(requested_chapter_id) if requested_chapter_id is not None else None,
+        parse_status=parse_status,
+        material_id=int(material.id),
+        material_title=material.title,
+        goal_title=goal_title,
+    )

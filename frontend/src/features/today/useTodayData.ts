@@ -115,7 +115,12 @@ export function resolveMaxRoadmapParam(setting: TodayTaskLimitSetting): number |
   return Number(setting)
 }
 
-export function useTodayData() {
+export interface UseTodayDataOptions {
+  enabled?: boolean
+}
+
+export function useTodayData(options?: UseTodayDataOptions) {
+  const enabled = options?.enabled ?? true
   const today = localDay()
   const userId = useAuthStore(st => st.user?.id)
   const [dailyLimit, setDailyLimitState] = useState<TodayTaskLimitSetting>(() => readTodayTaskLimit(userId))
@@ -127,18 +132,19 @@ export function useTodayData() {
     [userId],
   )
   const maxRoadmap = resolveMaxRoadmapParam(dailyLimit)
-  const dashboard = useQuery({ queryKey: qk.dashboard, queryFn: getDashboard })
-  const ctx = useQuery({ queryKey: qk.goalContext(), queryFn: () => getAgentGoalContext() })
-  const brief = useQuery({ queryKey: qk.brief(false), queryFn: () => getAgentBrief(false), staleTime: 60_000 })
+  const dashboard = useQuery({ queryKey: qk.dashboard, queryFn: getDashboard, enabled })
+  const ctx = useQuery({ queryKey: qk.goalContext(), queryFn: () => getAgentGoalContext(), enabled })
+  const brief = useQuery({ queryKey: qk.brief(false), queryFn: () => getAgentBrief(false), staleTime: 60_000, enabled })
   const tasks = useQuery({
     queryKey: [...qk.dailyTasks(today), dailyLimit],
     queryFn: () => listDailyTasks(today, maxRoadmap),
+    enabled,
   })
-  const reviews = useQuery({ queryKey: qk.reviewTasks('due', 'all'), queryFn: () => listReviewTasks('due', 'all') })
-  const week = useQuery({ queryKey: qk.pomodoroDaily(7), queryFn: () => getDailyStats(7), staleTime: 60_000 })
-  const quote = useQuery({ queryKey: qk.motivation, queryFn: () => getCurrentQuote(), staleTime: 30 * 60_000 })
-  const core = useQuery({ queryKey: qk.coreProfile, queryFn: getAgentCoreProfile, staleTime: 5 * 60_000 })
-  const candidates = useQuery({ queryKey: qk.memoryCandidates, queryFn: listAgentMemoryCandidates, staleTime: 60_000 })
+  const reviews = useQuery({ queryKey: qk.reviewTasks('due', 'all'), queryFn: () => listReviewTasks('due', 'all'), enabled })
+  const week = useQuery({ queryKey: qk.pomodoroDaily(7), queryFn: () => getDailyStats(7), staleTime: 60_000, enabled })
+  const quote = useQuery({ queryKey: qk.motivation, queryFn: () => getCurrentQuote(), staleTime: 30 * 60_000, enabled })
+  const core = useQuery({ queryKey: qk.coreProfile, queryFn: getAgentCoreProfile, staleTime: 5 * 60_000, enabled })
+  const candidates = useQuery({ queryKey: qk.memoryCandidates, queryFn: listAgentMemoryCandidates, staleTime: 60_000, enabled })
 
   const writeActions = useMemo(
     () => (brief.data?.next_actions ?? []).filter(a => WRITE_ACTIONS.includes(a.id)).slice(0, 2),
@@ -149,6 +155,7 @@ export function useTodayData() {
       queryKey: ['agent', 'action-draft', a.id, brief.data?.generated_at],
       queryFn: () => getAgentActionDraft(a.id),
       staleTime: 5 * 60_000,
+      enabled,
     })),
   })
 
@@ -196,8 +203,8 @@ export function useTodayData() {
     return groups.flatMap(g => g.items.slice(0, 2).map(text => ({ text: text.replace(/^画像摘要：/, ''), meta: `${label[g.category] ?? g.category} · 已确认` })))
   }, [core.data])
 
-  const loading = dashboard.isLoading || ctx.isLoading || tasks.isLoading || reviews.isLoading
-  const error = availability.allUnavailable
+  const loading = enabled && (dashboard.isLoading || ctx.isLoading || tasks.isLoading || reviews.isLoading)
+  const error = enabled && availability.allUnavailable
 
   return {
     today,

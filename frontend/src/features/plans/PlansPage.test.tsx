@@ -471,7 +471,9 @@ it('invokes Month / Week / Day AI endpoints and shows dismissible habit_notes at
     dayAiBtn.click()
   })
   await settle()
-  expect(mocks.generateDailyPlan).toHaveBeenCalledWith('2026-12-11')
+  const now = new Date()
+  const localToday = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+  expect(mocks.generateDailyPlan).toHaveBeenCalledWith(localToday)
   expect(host.textContent).toContain('已基于当前目标与到期项生成本地草案')
 })
 

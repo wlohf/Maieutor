@@ -17,7 +17,7 @@ import inspect
 import json
 import logging
 import re
-from typing import Any
+from typing import Any, Sequence
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
@@ -70,33 +70,166 @@ _MAX_WRONGS = 3
 _MAX_ANKI_PREVIEW = 5
 _SYNTHETIC_ORIGINS = {"demo", "simulation"}
 _TASK_MARKER_RE = re.compile(r"<!--\s*task:(\d+):v(\d+)\s*-->")
+_GOAL_ID_MARKER_RE = re.compile(r"(?:\bgoal\s*[:#]\s*|目标\s*#?\s*)(\d+)", re.IGNORECASE)
 _FENCE_START_RE = re.compile(r"^```(?:markdown|md)?\s*\n", re.IGNORECASE)
 _FENCE_END_RE = re.compile(r"\n```\s*$")
 
 
-async def rolling_period_priorities(db: AsyncSession, user_id: int, day: date) -> dict[str, str]:
+def attribute_period_entry_to_goal(
+    entry: str,
+    goals: Sequence[tuple[int, str]],
+) -> int | None:
+    """Return a single unambiguous ``goal_id`` for a period-plan entry, or None if global/ambiguous."""
+    clean = " ".join(str(entry or "").split()).strip()
+    if not clean or not goals:
+        return None
+    norm = clean.casefold()
+    known_ids = {int(gid) for gid, _ in goals}
+
+    # 1. Explicit goal ID markers (e.g. `goal:2`, `[goal:2]`, `目标#2`)
+    explicit_ids: set[int] = set()
+    for match in _GOAL_ID_MARKER_RE.finditer(clean):
+        try:
+            gid = int(match.group(1))
+        except (TypeError, ValueError):
+            continue
+        if gid in known_ids:
+            explicit_ids.add(gid)
+    if len(explicit_ids) > 1:
+        return None
+
+    # 2. Explicit goal title mentions (with longest-match disambiguation for prefix titles)
+    title_matches: list[tuple[int, str]] = []
+    for gid, raw_title in goals:
+        t = " ".join(str(raw_title or "").split()).strip().casefold()
+        if len(t) < 2:
+            continue
+        if t in norm:
+            title_matches.append((int(gid), t))
+
+    filtered_title_ids: set[int] = set()
+    for gid, title in title_matches:
+        shadowed = any(
+            other_gid != gid and title in other_title and len(other_title) > len(title)
+            for other_gid, other_title in title_matches
+        )
+        if not shadowed:
+            filtered_title_ids.add(gid)
+
+    combined = explicit_ids | filtered_title_ids
+    if len(combined) == 1:
+        return next(iter(combined))
+    return None
+
+
+def partition_period_priorities_by_goal(
+    content: str,
+    goals: Sequence[tuple[int, str]],
+) -> dict[str, Any]:
+    """Partition open period-plan entries into unambiguous goal-scoped entries and global entries."""
+    lines = [line for line in (content or "").splitlines() if not _TASK_MARKER_RE.search(line)]
+    text = "\n".join(lines)
+    items = extract_unfinished_checklist_items(text, limit=50)
+    if not items and not parse_checklist_stats(text)[0]:
+        items = [
+            re.sub(r"^[-*+>\s]+", "", line).strip()
+            for line in lines
+            if line.strip() and not line.strip().startswith("#") and line.strip() != "---"
+        ]
+
+    by_goal: dict[int, list[str]] = {int(gid): [] for gid, _ in goals}
+    global_entries: list[str] = []
+    for item in items:
+        clean_item = " ".join(str(item or "").split()).strip()
+        if not clean_item:
+            continue
+        owner_id = attribute_period_entry_to_goal(clean_item, goals)
+        if owner_id is not None and owner_id in by_goal:
+            by_goal[owner_id].append(clean_item)
+        else:
+            global_entries.append(clean_item)
+    return {"by_goal": by_goal, "global": global_entries}
+
+
+async def rolling_period_priorities(
+    db: AsyncSession,
+    user_id: int,
+    day: date,
+    *,
+    goal_id: int | None = None,
+    goal_title: str | None = None,
+    all_goals: Sequence[tuple[int, str]] | None = None,
+) -> dict[str, str]:
     """Read one open priority per current period, without generating a plan.
 
-    Period plans are account-wide free text. Only use them in an unambiguous
-    single-goal context; a task marker is not a live task or a second action.
+    Period plans are account-wide free text. When ``goal_id`` or ``goal_title`` is
+    provided, ONLY entries with unambiguous attribution to that goal are projected
+    into the goal scope; ambiguous entries stay global and never leak across goals.
     """
     keys = {"month": month_key_for_date(day), "week": week_key_for_date(day)}
-    rows = await db.execute(select(PeriodPlan.period_type, PeriodPlan.content).where(
+    rows = (await db.execute(select(PeriodPlan.period_type, PeriodPlan.content).where(
         PeriodPlan.user_id == user_id,
         or_(*(and_(PeriodPlan.period_type == kind, PeriodPlan.period_key == key)
               for kind, key in keys.items())),
-    ))
-    priorities = {}
-    for kind, content in rows:
-        lines = [line for line in content.splitlines() if not _TASK_MARKER_RE.search(line)]
-        text = "\n".join(lines)
-        items = extract_unfinished_checklist_items(text, limit=1)
-        if items:
-            priority = items[0]
-        elif not parse_checklist_stats(text)[0]:
-            priority = build_plan_preview(text, max_chars=256)
+    ))).all()
+    if not rows:
+        return {}
+
+    scoped = goal_id is not None or bool((goal_title or "").strip())
+    known_goals: list[tuple[int, str]] = []
+    target_id: int | None = None
+    if scoped:
+        if all_goals is not None:
+            known_goals = [(int(gid), str(gtitle or "")) for gid, gtitle in all_goals]
         else:
-            continue
+            goal_rows = (await db.execute(
+                select(Goal.id, Goal.title).where(
+                    Goal.user_id == user_id,
+                    Goal.status == "active",
+                )
+            )).all()
+            known_goals = [(int(gid), str(gtitle or "")) for gid, gtitle in goal_rows]
+
+        by_id = {gid: title for gid, title in known_goals}
+        if goal_id is not None:
+            target_id = int(goal_id)
+            if target_id not in by_id:
+                known_goals.append((target_id, str(goal_title or "")))
+            elif goal_title and not by_id[target_id]:
+                known_goals = [
+                    (gid, str(goal_title) if gid == target_id else title)
+                    for gid, title in known_goals
+                ]
+        else:
+            norm_target = " ".join(str(goal_title or "").split()).strip().casefold()
+            matched = next(
+                (gid for gid, title in known_goals if " ".join(title.split()).strip().casefold() == norm_target),
+                None,
+            )
+            if matched is not None:
+                target_id = matched
+            else:
+                target_id = -1
+                known_goals.append((target_id, str(goal_title or "")))
+
+    priorities: dict[str, str] = {}
+    for kind, content in rows:
+        if scoped and target_id is not None:
+            partition = partition_period_priorities_by_goal(content, known_goals)
+            goal_items = partition["by_goal"].get(target_id) or []
+            if not goal_items:
+                continue
+            priority = goal_items[0]
+        else:
+            lines = [line for line in content.splitlines() if not _TASK_MARKER_RE.search(line)]
+            text = "\n".join(lines)
+            items = extract_unfinished_checklist_items(text, limit=1)
+            if items:
+                priority = items[0]
+            elif not parse_checklist_stats(text)[0]:
+                priority = build_plan_preview(text, max_chars=256)
+            else:
+                continue
         if priority:
             priorities[kind] = redact_sensitive_text(priority, max_chars=56)
     return priorities

@@ -21,14 +21,17 @@ import {
 } from '../../ui'
 import { MotivationQuoteContent } from '../../ui/MotivationQuoteContent'
 import { useAuthStore } from '../../stores/authStore'
-import { formatFullDay } from '../../lib/dates'
+import { formatFullDay, localDay } from '../../lib/dates'
 import { executeAgentAction, recordAgentActionFeedback } from '../../services/agentApi'
 import { listProjects } from '../../services/conversationApi'
 import { listGoals, updateGoalTask } from '../../services/goalApi'
 import { getLearningRoadmap } from '../../services/learningRoadmapApi'
 import { getPlan, savePlan } from '../../services/planApi'
 import { getDailyStats } from '../../services/pomodoroApi'
-import { getTodayPrimaryAction } from '../../services/todayApi'
+import {
+  getTodayPrimaryAction,
+  type TodayPrimaryActionParams,
+} from '../../services/todayApi'
 import { studyTaskRoute } from '../../services/studyEntry'
 import { ApiRequestError } from '../../services/apiClient'
 import { usePageChrome, useShell } from '../../app/shell/shellStore'
@@ -55,6 +58,73 @@ import s from './today.module.css'
 
 const TASK_MARKER_RE = /<!--\s*task:(\d+):v\d+\s*-->/
 
+function adjustmentStorageKey(userId?: number | string | null): string {
+  return `mnemox.today.adjustment.${userId ?? 'anon'}`
+}
+
+function hasActiveAdjustment(adj?: TodayPrimaryActionParams | null): boolean {
+  if (!adj) return false
+  return (
+    typeof adj.available_minutes === 'number' ||
+    Boolean(adj.exclude_action_id) ||
+    Boolean(adj.skip_review_today) ||
+    typeof adj.goal_id === 'number'
+  )
+}
+
+function normalizeAdjustment(adj?: TodayPrimaryActionParams | null): TodayPrimaryActionParams {
+  if (!adj) return {}
+  const next: TodayPrimaryActionParams = {}
+  if (typeof adj.available_minutes === 'number' && Number.isFinite(adj.available_minutes)) {
+    next.available_minutes = Math.max(0, Math.min(1440, Math.round(adj.available_minutes)))
+  }
+  if (typeof adj.exclude_action_id === 'string' && adj.exclude_action_id.trim()) {
+    next.exclude_action_id = adj.exclude_action_id.trim()
+  }
+  if (adj.skip_review_today) {
+    next.skip_review_today = true
+  }
+  if (typeof adj.goal_id === 'number' && Number.isFinite(adj.goal_id) && adj.goal_id > 0) {
+    next.goal_id = Math.round(adj.goal_id)
+  }
+  return next
+}
+
+function readTodayAdjustment(userId: number | string | null | undefined, today: string): TodayPrimaryActionParams {
+  try {
+    const raw = window.sessionStorage.getItem(adjustmentStorageKey(userId))
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as { date?: string; params?: TodayPrimaryActionParams }
+    if (parsed?.date !== today) {
+      window.sessionStorage.removeItem(adjustmentStorageKey(userId))
+      return {}
+    }
+    return normalizeAdjustment(parsed.params)
+  } catch {
+    return {}
+  }
+}
+
+function writeTodayAdjustment(
+  userId: number | string | null | undefined,
+  today: string,
+  params: TodayPrimaryActionParams,
+): void {
+  try {
+    const clean = normalizeAdjustment(params)
+    if (!hasActiveAdjustment(clean)) {
+      window.sessionStorage.removeItem(adjustmentStorageKey(userId))
+      return
+    }
+    window.sessionStorage.setItem(
+      adjustmentStorageKey(userId),
+      JSON.stringify({ date: today, params: clean }),
+    )
+  } catch {
+    // Ignore storage unavailability in private/SSR contexts.
+  }
+}
+
 type Data = ReturnType<typeof useTodayData>
 
 /* ============================================================================
@@ -62,45 +132,89 @@ type Data = ReturnType<typeof useTodayData>
    ========================================================================== */
 export function TodayPage() {
   const userId = useAuthStore(st => st.user?.id)
-  const data = useTodayData()
+  const todayKey = localDay()
   const qc = useQueryClient()
   const [activeCite, setActiveCite] = useState<number | null>(null)
+  const [secondaryOpen, setSecondaryOpen] = useState(false)
+  const [secondaryIdle, setSecondaryIdle] = useState(false)
+  const [adjustment, setAdjustmentState] = useState<TodayPrimaryActionParams>(() =>
+    readTodayAdjustment(userId, todayKey),
+  )
+  const handoffWrapRef = useRef<HTMLDivElement | null>(null)
 
-  const heatmap = useQuery({
-    queryKey: qk.pomodoroDaily(35),
-    queryFn: () => getDailyStats(35),
-    enabled: userId != null,
-    staleTime: 60_000,
-  })
+  useEffect(() => {
+    setAdjustmentState(readTodayAdjustment(userId, todayKey))
+  }, [userId, todayKey])
+
+  const activeAdjustment = useMemo(() => normalizeAdjustment(adjustment), [adjustment])
+  const adjusted = hasActiveAdjustment(activeAdjustment)
+  const adjustmentKey = useMemo(() => JSON.stringify(activeAdjustment), [activeAdjustment])
+
+  const updateAdjustment = (next: TodayPrimaryActionParams) => {
+    const clean = normalizeAdjustment(next)
+    setAdjustmentState(clean)
+    writeTodayAdjustment(userId, todayKey, clean)
+  }
+
+  const resetAdjustment = () => {
+    setAdjustmentState({})
+    writeTodayAdjustment(userId, todayKey, {})
+  }
+
+  // Primary action always loads FIRST and independently of secondary details (G3 · C11, C15, D12).
   const primaryAction = useQuery({
-    queryKey: ['today', 'primary-action', userId],
-    queryFn: () => getTodayPrimaryAction(),
+    queryKey: ['today', 'primary-action', userId, adjustmentKey],
+    queryFn: () => (adjusted ? getTodayPrimaryAction(activeAdjustment) : getTodayPrimaryAction()),
     enabled: userId != null,
     staleTime: 0,
     refetchOnWindowFocus: true,
   })
+
+  // Secondary queries load on demand when <details> is opened or once primary settles (idle).
+  useEffect(() => {
+    if (userId == null || secondaryOpen || secondaryIdle) return
+    if (primaryAction.isLoading) return
+    let cancelled = false
+    const timer = window.setTimeout(() => {
+      if (!cancelled) setSecondaryIdle(true)
+    }, 0)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [userId, secondaryOpen, secondaryIdle, primaryAction.isLoading])
+
+  const secondaryEnabled = userId != null && (secondaryOpen || secondaryIdle)
+  const data = useTodayData({ enabled: secondaryEnabled })
+
+  const heatmap = useQuery({
+    queryKey: qk.pomodoroDaily(35),
+    queryFn: () => getDailyStats(35),
+    enabled: secondaryEnabled,
+    staleTime: 60_000,
+  })
   const todayPlan = useQuery({
     queryKey: ['plans', 'day', data.today],
     queryFn: () => getPlan(data.today),
-    enabled: userId != null,
+    enabled: secondaryEnabled,
     staleTime: 30_000,
   })
   const activeGoals = useQuery({
     queryKey: [...qk.goals, 'active'],
     queryFn: () => listGoals('active'),
-    enabled: userId != null,
+    enabled: secondaryEnabled,
     staleTime: 60_000,
   })
   const chatProjects = useQuery({
     queryKey: qk.projects,
     queryFn: () => listProjects(),
-    enabled: userId != null,
+    enabled: secondaryEnabled,
     staleTime: 60_000,
   })
   const roadmap = useQuery({
     queryKey: ['learning-roadmap', 'auto'],
     queryFn: () => getLearningRoadmap('auto'),
-    enabled: userId != null,
+    enabled: secondaryEnabled,
     staleTime: 60_000,
   })
   const insights = useQuery({
@@ -109,7 +223,7 @@ export function TodayPage() {
       const api = await import('../../services/coachApi')
       return typeof api.listCoachInsights === 'function' ? api.listCoachInsights('active', 5) : null
     },
-    enabled: userId != null,
+    enabled: secondaryEnabled,
     staleTime: 20_000,
     refetchOnWindowFocus: true,
     retry: false,
@@ -120,7 +234,7 @@ export function TodayPage() {
       const { listCoachNudges } = await import('../../services/coachApi')
       return listCoachNudges(undefined, 30)
     },
-    enabled: userId != null,
+    enabled: secondaryEnabled,
     staleTime: 20_000,
     refetchOnWindowFocus: true,
   })
@@ -168,7 +282,22 @@ export function TodayPage() {
     return () => setCompanionContext(null)
   }, [primaryTitle, setCompanionContext])
 
-  if (data.error) {
+  const handleEditNextFocus = () => {
+    setSecondaryOpen(true)
+    window.setTimeout(() => {
+      const wrap = handoffWrapRef.current
+      wrap?.scrollIntoView?.({ behavior: 'smooth', block: 'center' })
+      const editBtn = wrap
+        ? [...wrap.querySelectorAll<HTMLButtonElement>('button')].find(btn =>
+            /修改下一步|编辑/.test(btn.textContent ?? ''),
+          )
+        : null
+      editBtn?.click()
+    }, 0)
+  }
+
+  // Only show full-page error when BOTH secondary data AND primary action failed.
+  if (data.error && !primaryAction.data && !primaryAction.isLoading) {
     return (
       <div className={s.page}>
         <TopHeader data={data} activeDays={activeDaysCount} />
@@ -190,15 +319,40 @@ export function TodayPage() {
   return (
     <div ref={pageRef} className={s.page}>
       <TopHeader data={data} activeDays={activeDaysCount} />
-      <TodayDataNotices data={data} />
+      {secondaryEnabled && !data.error && <TodayDataNotices data={data} />}
 
-      <TodayPrimaryActionCard data={primaryAction.data} loading={primaryAction.isLoading} />
+      <TodayPrimaryActionCard
+        data={primaryAction.data}
+        loading={primaryAction.isLoading}
+        adjusting={primaryAction.isFetching && Boolean(primaryAction.data)}
+        adjustment={activeAdjustment}
+        onAdjust={updateAdjustment}
+        onResetAdjustment={resetAdjustment}
+        onEditNextFocus={handleEditNextFocus}
+      />
 
-      <details className={s.secondaryDetails}>
+      <details
+        className={s.secondaryDetails}
+        open={secondaryOpen}
+        onToggle={e => setSecondaryOpen(e.currentTarget.open)}
+      >
         <summary className={s.secondarySummary}>
           <span>{tr('展开今日更多细节（待办 · 专注热力图 · 项目进度 · 学习交接）')}</span>
         </summary>
         <div className={s.secondaryBody}>
+          {data.error && (
+            <Notice
+              tone="warning"
+              title="次要详情暂时没能加载"
+              actions={
+                <Button size="sm" variant="secondary" icon={<RefreshCw />} onClick={data.refetchAll}>
+                  重新加载
+                </Button>
+              }
+            >
+              上方的今日主行动仍可直接操作；次要详情稍后重试即可。
+            </Notice>
+          )}
           {primaryAction.data?.primary_action.kind !== 'due_retest' && <NoteMorningProbeCard />}
           <div className={s.bentoGrid} data-reveal>
             <div className={s.colMain}>
@@ -252,7 +406,7 @@ export function TodayPage() {
             </div>
           </div>
 
-          <div className={s.handoffWrap} data-reveal>
+          <div ref={handoffWrapRef} className={s.handoffWrap} data-reveal>
             <LearningHandoff />
           </div>
         </div>
