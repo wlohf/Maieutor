@@ -141,13 +141,16 @@ async def _learning_loop(tmp_path, monkeypatch):
         assert scored["score"] == 50
         assert scored["result"]["mastery_after"] is None
         assert len(scored["result"]["items"]) == 3
-        # F6: the dots animate from the pre-answer snapshot to the post-answer one.
+        # AI-authored questions and grades provide feedback, not verified mastery.
+        assert scored["result"]["verification"] == "unverified"
+        assert scored["result"]["mastery_reason"] == "ai_feedback_only"
         assert scored["result"]["progress_before"]["concepts"][0]["ways"] == []
-        assert scored["result"]["progress_after"]["concepts"][0]["ways"] == ["quiz"]
+        assert scored["result"]["progress_after"] == scored["result"]["progress_before"]
         assert await post(f"/api/quiz/attempts/{quiz['id']}/submit", {"answers": answers}) == scored
         assert (await get("/api/review/due-count"))["due_count"] == 0
         async with factory() as db:
             assert await db.scalar(select(func.count(ReviewSchedule.id))) == 0
+            assert await db.scalar(select(func.count(LearnerEvidence.id))) == 0
 
         # A02 completion is one transaction: saved output, task, session, events and LP1 schedule.
         evaluation_body = {"task_id": task_id, "attempt_id": str(uuid4()),
@@ -168,8 +171,7 @@ async def _learning_loop(tmp_path, monkeypatch):
         assert progress["reviews"]["done"] == 0
         assert progress["tomorrow_reviews"] == 1
         assert progress["mastery_changes"] == []
-        assert [c["name"] for c in progress["concepts_lit"][0]["concepts"]] == ["Vector"]
-        assert progress["concepts_lit"][0]["concepts"][0]["new"] is True
+        assert progress["concepts_lit"] == []
         async with factory() as db:
             schedule = await db.scalar(select(ReviewSchedule).where(ReviewSchedule.user_id == uid))
             review_id, scheduled_date = schedule.id, schedule.scheduled_date
@@ -178,7 +180,10 @@ async def _learning_loop(tmp_path, monkeypatch):
             assert (await db.get(Chapter, chapter_id)).mastery_level == 12
             assert await db.scalar(select(func.count(OutputEvaluation.id))) == 1
             assert await db.scalar(select(func.count(ChapterQuizAttempt.id))) == 1
-            assert await db.scalar(select(func.count(LearnerEvidence.id))) == 2
+            feedback = (await db.scalars(select(LearnerEvidence))).one()
+            assert feedback.source_type == "task_evaluation"
+            assert feedback.evidence_category == "indirect"
+            assert feedback.payload["verification"] == "unverified"
 
         # Advance the test clock, not the persisted due date, to tomorrow's review.
         tomorrow = scheduled_date + timedelta(minutes=1)
