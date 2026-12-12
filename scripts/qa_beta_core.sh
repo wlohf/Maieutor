@@ -31,12 +31,12 @@ printf '[BETA QA] Memory, Coach, retrieval, SiliconFlow mock and consent regress
     tests/test_retrieval_router.py tests/test_material_retrieval_backend.py \
     --tb=short
 )
-printf '[BETA QA] Disposable SQLite migrations and multi-subject HTTP learning loop\n'
-bash scripts/qa_v21_database.sh sqlite \
-  first_party_outcome_loop shared_learning_session_context adaptive_teaching_multi_banks
-printf '[BETA QA] Disposable PostgreSQL migrations and multi-subject HTTP loop\n'
-bash scripts/qa_v21_database.sh postgresql \
-  first_party_outcome_loop shared_learning_session_context adaptive_teaching_multi_banks
+learning_gates=(first_party_outcome_loop shared_learning_session_context adaptive_teaching_multi_banks
+  growth12_user_path_review growth12_classroom_entry g2_c10_snapshot_queries)
+for dialect in sqlite postgresql; do
+  printf '[BETA QA] Disposable %s migrations, learning loop and growth 1.2 gates\n' "$dialect"
+  bash scripts/qa_v21_database.sh "$dialect" "${learning_gates[@]}"
+done
 printf '[BETA QA] Synthetic provider benchmark dry-run: no real API calls\n'
 "$backend_python" scripts/qa_siliconflow_retrieval_benchmark.py
 if [ "$mode" = full ]; then
