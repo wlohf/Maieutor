@@ -16,6 +16,7 @@ import { useAuthStore } from './stores/authStore'
 import { usePomodoroStore } from './stores/pomodoroStore'
 import { useLocaleStore } from './i18n'
 import { syncBrowserTimeZone } from './services/browserTimeZone'
+import { listenForHandoffWakeups } from './services/learningHandoffApi'
 import { PomodoroTicker } from './features/focus/PomodoroTicker'
 import { AuthGate } from './app/AuthGate'
 import { SettingsRedirect } from './app/SettingsRedirect'
@@ -149,12 +150,14 @@ function App() {
 
   useEffect(() => {
     if (!isAuthenticated || !userId) return
+    const stopWakeups = listenForHandoffWakeups()
     const syncIfVisible = () => {
       if (document.visibilityState === 'visible') void syncBrowserTimeZone(userId)
     }
     document.addEventListener('visibilitychange', syncIfVisible)
     window.addEventListener('focus', syncIfVisible)
     return () => {
+      stopWakeups()
       document.removeEventListener('visibilitychange', syncIfVisible)
       window.removeEventListener('focus', syncIfVisible)
     }

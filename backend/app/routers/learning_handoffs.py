@@ -1,5 +1,6 @@
 """Explicit daily handoffs for the website. Previewing a draft never saves it."""
 from datetime import date
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,6 +19,17 @@ from app.services.learning_handoff_service import (
 )
 
 router = APIRouter()
+
+
+@router.post("/handoffs/wakeup")
+async def wakeup(reason: Literal["resume", "online", "visible", "ready"] = "resume",
+                 user: User = Depends(get_current_user)):
+    """Only signal the local retry consumer. Never start a scan, writer or provider here."""
+    from app.services.coach_idle_digest_worker import get_active_idle_digest_worker
+    from app.services.handoff_refinement import notify_handoff_wakeup
+
+    worker = get_active_idle_digest_worker()
+    return {"signalled": bool(worker and worker.retry_only and notify_handoff_wakeup(reason))}
 
 
 async def _with_next_action(db, uid, result, goal_id=None):

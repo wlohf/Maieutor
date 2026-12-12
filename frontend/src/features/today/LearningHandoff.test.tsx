@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { useLocaleStore } from '../../i18n'
-import type { AutoDailyHandoffResponse } from '../../services/learningHandoffApi'
+import { listenForHandoffWakeups, type AutoDailyHandoffResponse } from '../../services/learningHandoffApi'
 import { TooltipProvider } from '../../ui'
 import { LearningHandoff } from './LearningHandoff'
 
@@ -194,4 +194,61 @@ it('ignores an automatic read that finishes after a successful correction', asyn
   })
   expect(qc.getQueryData(queryKey)).toEqual(saved)
   expect(host.textContent).toContain(saved.handoff.next_step)
+})
+
+it('shows a pending verbal instruction and lets the learner cancel before it takes effect', async () => {
+  const echo = '明天（2026-12-13）先接「索引项目」（范围：数据库），可撤销'
+  await renderCard({ ...original, directive_echo: echo, user_directives: [{ directive_id: 'p', status: 'pending' }] })
+  expect(host.querySelector('[role="status"]')?.textContent).toBe(echo)
+  expect(host.textContent).toContain(original.handoff.next_step)
+  request.mockResolvedValueOnce(Response.json({ ...original, version: 1, directive_echo: '已撤销自定义安排，恢复自动建议' }))
+  await click('恢复自动')
+  expect(host.textContent).toContain('已撤销')
+  expect(host.textContent).not.toContain(echo)
+  expect(button('恢复自动')).toBeUndefined()
+})
+
+it('preserves an ambiguous draft and displays only one copy of the grounded closure', async () => {
+  const progress = '本轮你提交了章节练习的答案。'
+  const hook = '下次先花约 60 秒试试：找出一个条件。'
+  await renderCard({ ...original, natural_closure: { progress_sentence: progress, next_step_hook: hook },
+    handoff: { ...original.handoff, completed: [progress] } })
+  expect(host.textContent!.split(progress)).toHaveLength(2)
+  expect(host.textContent).toContain(hook)
+  request.mockResolvedValueOnce(Response.json({ ...original, needs_clarification: true, directive_echo: '请说明具体任务。' }))
+  await click('改一句')
+  await type('下次先做那个')
+  await click('保存')
+  expect(host.querySelector('[role="alert"]')?.textContent).toBe('请说明具体任务。')
+  expect(editor().value).toBe('下次先做那个')
+})
+
+it('coalesces resume, online and returning to a visible page and detaches on logout', async () => {
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(1000)
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  request.mockImplementation(async () => Response.json({ signalled: true }))
+  const stop = listenForHandoffWakeups()
+  try {
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(request).not.toHaveBeenCalled()
+    window.dispatchEvent(new Event('mnemox:resume'))
+    window.dispatchEvent(new Event('online'))
+    visibility.mockReturnValue('visible')
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(request).toHaveBeenCalledTimes(1)
+    expect(request).toHaveBeenCalledWith('/api/learning/handoffs/wakeup?reason=resume', expect.objectContaining({ method: 'POST' }))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    clock.mockReturnValue(2000)
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(request).toHaveBeenCalledTimes(2)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    clock.mockReturnValue(3000)
+    stop()
+    window.dispatchEvent(new Event('online'))
+    expect(request).toHaveBeenCalledTimes(2)
+  } finally {
+    stop()
+    visibility.mockRestore()
+    clock.mockRestore()
+  }
 })

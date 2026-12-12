@@ -498,6 +498,15 @@ class CoachIdleDigestWorker:
                 self.first_check_latency_ms = round((now_mono - self.started_at_monotonic) * 1000.0, 2)
         self.check_count += 1
         try:
+            # Check the local queue before any digest retry can block on a
+            # provider. A SQLite wakeup never schedules a raw-chat sweep.
+            from app.services.handoff_refinement import run_due_handoffs
+            if self.retry_only:
+                self.last_handoff_summary = await run_due_handoffs(
+                    self.session_factory, limit=min(2, self.batch_size),
+                )
+            if self._stopping.is_set():
+                return
             await run_idle_digest_iteration(
                 self.session_factory, limit=self.batch_size, retry_only=self.retry_only,
             )
@@ -505,12 +514,9 @@ class CoachIdleDigestWorker:
                 await run_idle_settlement_iteration(
                     self.session_factory, limit=self.batch_size,
                 )
-            # SQLite drains only explicitly queued checkpoints, including
-            # those left pending across a desktop restart. No raw chat scan.
-            from app.services.handoff_refinement import run_due_handoffs
-            self.last_handoff_summary = await run_due_handoffs(
-                self.session_factory, limit=min(2, self.batch_size),
-            )
+                self.last_handoff_summary = await run_due_handoffs(
+                    self.session_factory, limit=min(2, self.batch_size),
+                )
         except asyncio.CancelledError:
             raise
         except Exception as exc:

@@ -21,6 +21,10 @@ export interface AutoDailyHandoffResponse {
   scope_key: string
   version: number
   next_step_overridden: boolean
+  directive_echo?: string | null
+  needs_clarification?: boolean
+  user_directives?: { directive_id: string; status: string }[]
+  natural_closure?: { progress_sentence: string; next_step_hook?: string | null } | null
   updated_at?: string | null
   goal_id: number | null
   goal_title: string | null
@@ -29,6 +33,36 @@ export interface AutoDailyHandoffResponse {
   action_label?: string | null
   refining?: boolean
   handoff: HandoffContent | null
+}
+
+export function listenForHandoffWakeups() {
+  // The OS and browser frequently report the same resume. One authenticated
+  // signal suffices; the backend owns all scheduling, leases and retries.
+  let lastSignal = -Infinity
+  let sending = false
+  const signal = (reason: 'resume' | 'online' | 'visible' | 'ready') => {
+    const now = performance.now()
+    if (sending || now - lastSignal < 500) return
+    lastSignal = now
+    sending = true
+    void apiFetch(`/api/learning/handoffs/wakeup?reason=${reason}`, {
+      method: 'POST', quiet: true, authRedirect: false, timeoutMs: 4000,
+    })
+      .catch(() => { lastSignal = -Infinity })
+      .finally(() => { sending = false })
+  }
+  const resume = () => signal('resume')
+  const online = () => signal('online')
+  const visible = () => { if (document.visibilityState === 'visible') signal('visible') }
+  window.addEventListener('mnemox:resume', resume)
+  window.addEventListener('online', online)
+  document.addEventListener('visibilitychange', visible)
+  if (window.mnemoxDesktop) signal('ready')
+  return () => {
+    window.removeEventListener('mnemox:resume', resume)
+    window.removeEventListener('online', online)
+    document.removeEventListener('visibilitychange', visible)
+  }
 }
 
 export function getAutoDailyHandoff(refresh = false) {

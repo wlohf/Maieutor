@@ -62,6 +62,33 @@ _FOLLOWUP_RE = re.compile(
 )
 
 
+def _wake_after_settlement_commit(db: AsyncSession) -> None:
+    """A released SAVEPOINT is not a durable settlement. Bubble up only on success."""
+    from sqlalchemy import event
+    from app.services.handoff_refinement import notify_handoff_wakeup
+
+    session = db.sync_session
+    key = "handoff_settlement_wakeups"
+    if key not in session.info:
+        pending = session.info[key] = set()
+
+        @event.listens_for(session, "after_commit")
+        def committed(s):
+            tx = s.get_nested_transaction() or s.get_transaction()
+            if tx not in pending:
+                return
+            if tx.parent is not None:
+                pending.add(tx.parent)
+            else:
+                notify_handoff_wakeup("settlement")
+
+        @event.listens_for(session, "after_transaction_end")
+        def ended(s, tx):
+            pending.discard(tx)
+
+    session.info[key].add(session.get_nested_transaction() or session.get_transaction())
+
+
 def _gap_evidence(ids, user_messages):
     """An assistant's diagnosis or one curious question is not a durable gap."""
     turns = [user_messages[mid] for mid in ids if mid in user_messages]
@@ -965,12 +992,14 @@ async def settle_conversation_session(
     try:
         from app.services.learning_handoff_service import auto_sync_daily_handoff
 
-        await auto_sync_daily_handoff(
+        checkpoint = await auto_sync_daily_handoff(
             db,
             user_id,
             conversation_id=conversation_id,
             allow_llm=True,
         )
+        if checkpoint and checkpoint.get("refining"):
+            _wake_after_settlement_commit(db)
     except Exception as exc:
         logger.debug("Post-settlement AI daily handoff sync skipped: %s", exc)
 

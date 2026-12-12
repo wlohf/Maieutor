@@ -233,6 +233,12 @@ async def record_learning_event(
     # This happens before the caller commits, so the event and outbox cannot
     # become durable independently.
     await _ensure_projection_outbox(db, event)
+    # Dedupe returns above must never replay an old action against a later edit.
+    if normalized_type in {CanonicalEventType.OUTCOME_OBJECTIVE_ASSESSED, "task.evaluated",
+                           "task.completed", "practice.answered", "artifact.verified"}:
+        from app.services.handoff_refinement import consume_learning_action
+
+        await consume_learning_action(db, event)
     # Routine study times are learned from recent activity. When new study
     # evidence arrives, wake the worker to recompute its persisted schedule;
     # otherwise the UI can show an earlier time than the worker actually polls.

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, Notification, Tray, WebContentsView, dialog, nativeImage, nativeTheme, shell, ipcMain, safeStorage } = require('electron')
+const { app, BrowserWindow, Menu, Notification, Tray, WebContentsView, dialog, nativeImage, nativeTheme, shell, ipcMain, safeStorage, powerMonitor } = require('electron')
 const { spawn } = require('node:child_process')
 const fs = require('node:fs')
 const path = require('node:path')
@@ -524,6 +524,11 @@ async function maybeAutoCheckForUpdates() {
 if (singleInstanceLock) {
   app.whenReady().then(async () => {
     try {
+      powerMonitor.on('resume', () => {
+        if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+          mainWindow.webContents.send('desktop-handoff:resume')
+        }
+      })
       updateSettingsPath = path.join(app.getPath('userData'), 'desktop-update-settings.json')
       registerDesktopPreferences()
       const splashTheme = resolveSplashTheme({

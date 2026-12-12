@@ -88,6 +88,10 @@ class UserDirective:
     timezone: str
     clause_text: str | None = None
     timing: DirectiveTiming | None = None
+    # A spoken chapter number is not a database primary key. Only the server
+    # may pin an unambiguous owned object when accepting the instruction.
+    bound_kind: str | None = None
+    bound_id: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -113,6 +117,8 @@ class UserDirective:
             payload["clause_text"] = self.clause_text
         if self.timing is not None:
             payload["timing"] = self.timing
+        if self.bound_kind and self.bound_id is not None:
+            payload.update(bound_kind=self.bound_kind, bound_id=self.bound_id)
         return payload
 
     @classmethod
@@ -143,6 +149,8 @@ class UserDirective:
                 str(data["clause_text"]) if data.get("clause_text") is not None else None
             ),
             timing=data.get("timing"),
+            bound_kind=data.get("bound_kind"),
+            bound_id=data.get("bound_id"),
         )
 
 
@@ -485,6 +493,10 @@ def _extract_chapter_number(text: str) -> int | None:
     if m_en:
         return _parse_int_token(m_en.group(1))
     return None
+
+
+def chapter_number_matches(title: str, number: int) -> bool:
+    return _extract_chapter_number(title) == number
 
 
 def strip_quoted_spans(text: str) -> str:
@@ -917,7 +929,12 @@ def build_manual_directive(
         re.match(r"^(?:先)?(?:别|不要|不学|不做|不复习|跳过)", cleaned)
         or re.match(r"^(?:don't|do not|skip|avoid|no)\b", cleaned, re.IGNORECASE)
     )
-    t_kind, t_id, t_label, _ = _classify_target(cleaned)
+    # The editor already implies "next time". Strip the same action prefix
+    # used in chat for binding, but preserve the user's full display text.
+    action = (_CN_START_AT_RE.match(cleaned) or _EN_START_AT_RE.match(cleaned)
+              or _CN_PREFER_RE.match(cleaned) or _EN_PREFER_RE.match(cleaned))
+    target = action.group(1) if action and not neg else cleaned
+    t_kind, t_id, t_label, _ = _classify_target(target)
     if t_kind == "unknown":
         t_kind = "topic"
         t_label = cleaned[:120]
@@ -1086,6 +1103,16 @@ def _strip_task_prefix(norm_label: str) -> str:
     return re.sub(r"^(?:任务|练习|作业|实验|task\s+|exercise\s+|lab\s+)", "", norm_label).strip()
 
 
+def directive_title_matches(d: UserDirective, title: str, *, project: bool = False) -> bool:
+    label = _normalize_label(d.target_label)
+    name = _normalize_label(title)
+    if project:
+        if label in _GENERIC_PROJECT_LABELS:
+            return True
+        return label == name or re.sub(r"项目$|^project\s+", "", label).strip() == name
+    return bool(name) and name in (label, _strip_task_prefix(label).lstrip("：: "))
+
+
 def _targets_match(
     directive: UserDirective,
     *,
@@ -1095,6 +1122,9 @@ def _targets_match(
 ) -> bool:
     if directive.target_kind == "unknown":
         return False
+
+    if directive.bound_kind and target_id is not None and target_kind == directive.bound_kind:
+        return str(directive.bound_id) == str(target_id)
 
     d_kind = directive.target_kind
     e_kind = (target_kind or "").strip().lower() or None
@@ -1173,10 +1203,11 @@ def _should_replace(existing: UserDirective, incoming: UserDirective) -> bool:
     if existing.status in TERMINAL_STATUSES:
         return False
     # Same target (e.g. "先学第三章" replaced by "先别学第三章", or vice versa) always replaces.
-    if _targets_match(
+    if (existing.bound_kind and existing.bound_kind == incoming.bound_kind
+            and existing.bound_id == incoming.bound_id) or _targets_match(
         existing,
         target_kind=incoming.target_kind,
-        target_id=incoming.target_id,
+        target_id=incoming.bound_id if incoming.bound_kind == incoming.target_kind else incoming.target_id,
         target_label=incoming.target_label,
     ):
         return True

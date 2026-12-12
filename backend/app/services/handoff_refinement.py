@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 from typing import Any
 from uuid import uuid4
@@ -12,18 +13,24 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.models.agent import AgentJob
-from app.models.chat import ChatConversation
+from app.models.chat import ChatConversation, ChatProject
 from app.models.coach import CoachPreference
+from app.models.goal import Goal, Task
+from app.models.learning_event import LearningEvent
+from app.models.material import Chapter, Material
 from app.models.learning_handoff import LearningHandoff
 from app.schemas.learning_handoff import HandoffContent, HandoffNextStep, HandoffSave
 from app.services.agent_budget_service import get_agent_kernel_daily_budget
 from app.services.learning_closure import build_natural_closure, revalidate_closure_hook
 from app.services.learning_directives import (
     NON_SUBSTANTIVE_EVENT_TYPES,
+    UserDirective,
     apply_directive_consumption,
     build_directive,
     build_manual_directive,
     cancel_directives,
+    chapter_number_matches,
+    directive_title_matches,
     filter_active_directives,
     format_directive_echo,
     invalidate_directives_for_target,
@@ -35,12 +42,17 @@ from app.services.learning_directives import (
 )
 from app.services.learning_handoff_service import (
     HandoffError,
+    _active_handoff_goals,
     _build_heuristic_handoff,
     _collect_daily_study_evidence,
+    _handoff_conversations,
+    _handoff_material_goal,
     _synthesize_handoff_with_ai,
+    handoff_material_ids,
     resolve_handoff_day,
     resolve_handoff_scope,
     save_handoff,
+    verified_answer_time,
 )
 from app.utils.mutation_lock import lock_user_mutation
 from app.utils.utc import to_db_utc, to_utc_iso, utc_now_db
@@ -70,7 +82,7 @@ def notify_handoff_wakeup(reason: str = "settlement") -> bool:
     """Signal the single registered CoachIdleDigestWorker after a committed settlement."""
     from app.services.coach_idle_digest_worker import trigger_idle_digest_wakeup
 
-    return trigger_idle_digest_wakeup(reason)
+    return bool(settings.COACH_IDLE_DIGEST_ENABLED and trigger_idle_digest_wakeup(reason))
 
 
 def _set_row_meta(row: AgentJob, **updates: Any) -> dict[str, Any]:
@@ -104,6 +116,93 @@ def _scope(goal, cid):
     return f"goal:{goal.id}" if goal else f"conversation:{cid}" if cid else None
 
 
+async def _target_queries(db, uid, scope):
+    """Scope object lookup exactly as for handoff evidence, including folder ambiguity."""
+    goal, cid = await resolve_handoff_scope(db, uid, **_params(scope))
+    if _scope(goal, cid) != scope:
+        raise HandoffError(404, "Handoff scope changed")
+    conversations = _handoff_conversations(uid)
+    if goal:
+        mids = await handoff_material_ids(db, uid, goal)
+        conversations = conversations.where(Material.id.in_(mids))
+    else:
+        conversations = conversations.where(ChatConversation.id == cid)
+        mids = [row.material_id for row in await db.execute(conversations) if row.material_id]
+    chapters = select(Chapter.id, Chapter.title).where(Chapter.material_id.in_(mids))
+    scoped = conversations.add_columns(ChatConversation.project_id).subquery()
+    projects = select(ChatProject.id, ChatProject.name).where(
+        ChatProject.user_id == uid, ChatProject.is_archived.is_(False),
+        ChatProject.id.in_(select(scoped.c.project_id)),
+    )
+    queries = {"chapter": chapters, "project": projects}
+    if goal:
+        queries["task"] = select(Task.id, Task.title).where(
+            Task.goal_id == goal.id, Task.status.in_(("pending", "in_progress", "completed")),
+            or_(Task.chapter_id.is_(None), Task.chapter_id.in_(chapters.with_only_columns(Chapter.id))))
+    return goal, queries
+
+
+async def _bind_target(db, directive: UserDirective, targets):
+    """Never resolve a label again at event time: a replacement can have the same title."""
+    goal, queries = targets
+    kind = directive.target_kind
+    matches = []
+    if kind in ("task", "topic", "project") and goal:
+        tasks = queries["task"].where(Task.status != "completed")
+        matches = [("task", tid) for tid, title in await db.execute(tasks)
+                   if directive_title_matches(directive, title)]
+    if kind == "chapter":
+        matches = [(kind, cid) for cid, title in await db.execute(queries[kind])
+                   if chapter_number_matches(title, directive.target_id)]
+    elif kind == "project" and not matches:
+        matches = [(kind, pid) for pid, title in await db.execute(queries[kind])
+                   if directive_title_matches(directive, title, project=True)]
+        if not matches and goal:
+            projects = queries["task"].where(Task.status != "completed", or_(
+                Task.task_type == "project", Task.title.contains("项目"), Task.title.ilike("%project%")))
+            matches = [("task", tid) for tid, title in await db.execute(projects)
+                       if directive_title_matches(directive, title, project=True)]
+            if (not matches and ("项目" in goal.title or "project" in goal.title.lower())
+                    and directive_title_matches(directive, goal.title, project=True)):
+                matches = [("goal", goal.id)]
+    if len(matches) == 1:
+        bound_kind, bound_id = matches[0]
+        return replace(directive, bound_kind=bound_kind, bound_id=bound_id)
+    if matches or kind in ("chapter", "task"):
+        return None
+    # Free-form topics and project reminders without an identified object
+    # remain text only. No arbitrary goal/task may consume them.
+    return directive
+
+
+async def valid_scope_directives(db, uid, scope, directives):
+    """Return a read-only projection; write paths persist terminal invalidations."""
+    live = [d for d in directives if d.get("status") in ("pending", "active")]
+    if not live:
+        return directives
+    valid = set()
+    try:
+        goal, queries = await _target_queries(db, uid, scope)
+    except HandoffError:
+        pass
+    else:
+        valid.add((None, None))
+        if goal:
+            valid.add(("goal", goal.id))
+        for kind, query in queries.items():
+            ids = {d["bound_id"] for d in live if d.get("bound_kind") == kind}
+            if ids:
+                column = query.selected_columns[0]
+                valid.update((kind, key) for key in await db.scalars(query.where(column.in_(ids))))
+    return [
+        {**d, "status": "invalidated", "version": d["version"] + 1}
+        if d.get("status") in ("pending", "active") and (
+            d.get("user_id") != uid or d.get("scope") != scope or
+            (d.get("bound_kind"), d.get("bound_id")) not in valid)
+        else d for d in directives
+    ]
+
+
 async def _row(db: AsyncSession, uid: int, scope: str) -> AgentJob | None:
     return await db.scalar(
         select(AgentJob)
@@ -128,7 +227,8 @@ async def _saved(db: AsyncSession, goal) -> LearningHandoff | None:
     )
 
 
-def _view(row, saved, today: date, scope, goal, route, *, moment: datetime | None = None):
+def _view(row, saved, today: date, scope, goal, route, *, moment: datetime | None = None,
+          validated_directives=None):
     data = dict(row.result or {}) if row else {}
     # Explicit web/MCP writes take precedence over a derived copy, even if
     # both refer to the same day and the input fingerprint is unchanged.
@@ -153,7 +253,7 @@ def _view(row, saved, today: date, scope, goal, route, *, moment: datetime | Non
 
     card = data.get("handoff")
     if card:
-        raw_directives = data.get("user_directives")
+        raw_directives = validated_directives if "user_directives" in data else None
         if isinstance(raw_directives, list):
             auto_step = (
                 data.get("auto_next_step")
@@ -196,32 +296,6 @@ def _view(row, saved, today: date, scope, goal, route, *, moment: datetime | Non
         projected_directives = []
         active_directives = []
 
-    natural_closure = None
-    if isinstance(card, dict):
-        completed_items = card.get("completed") or []
-        real_outputs = [
-            {"kind": "answer", "summary": str(item).strip(), "substantive": True}
-            for item in completed_items
-            if isinstance(item, str) and item.strip()
-        ]
-        if real_outputs:
-            raw_closure = build_natural_closure(
-                real_outputs=real_outputs,
-                checkpoint_topic=card.get("next_lesson") or card.get("stage"),
-                next_question_candidate=card.get("next_step"),
-            )
-            try:
-                card_day = date.fromisoformat(str(data.get("study_date") or today.isoformat()))
-            except ValueError:
-                card_day = today
-            natural_closure = revalidate_closure_hook(
-                raw_closure,
-                current_scope_key=scope,
-                closure_scope_key=scope,
-                study_date=card_day,
-                current_date=today,
-            )
-
     refinement_outcome = _resolve_refinement_outcome(row, data, today)
     return {
         "status": "ready" if card else "empty",
@@ -238,7 +312,8 @@ def _view(row, saved, today: date, scope, goal, route, *, moment: datetime | Non
         "updated_at": data.get("updated_at"),
         "continue_route": route,
         "handoff": card,
-        "natural_closure": natural_closure,
+        "directive_echo": _directive_echo(projected_directives, goal.title if goal else None),
+        "natural_closure": None,
         "version": data.get("version", 0),
         "next_step_overridden": overridden,
         "user_edited": overridden,
@@ -256,6 +331,11 @@ def _view(row, saved, today: date, scope, goal, route, *, moment: datetime | Non
     }
 
 
+def _directive_echo(directives, goal_title):
+    live = [d for d in directives if d["status"] in ("pending", "active")]
+    return "\n".join(format_directive_echo(d, scope_label=goal_title or "本次对话") for d in live) or None
+
+
 async def _snapshot(db, uid, *, goal_id=None, conversation_id=None, timezone=None, now=None):
     moment = now or utc_now_db()
     _, today, start, end = await resolve_handoff_day(db, uid, timezone, moment)
@@ -263,6 +343,7 @@ async def _snapshot(db, uid, *, goal_id=None, conversation_id=None, timezone=Non
         db, uid, goal_id=goal_id, conversation_id=conversation_id
     )
     scope = _scope(goal, cid)
+    row = await _row(db, uid, scope) if scope else None
     # Goal snapshots always use the same ordering, regardless of the opening surface.
     evidence = await _collect_daily_study_evidence(
         db,
@@ -271,10 +352,14 @@ async def _snapshot(db, uid, *, goal_id=None, conversation_id=None, timezone=Non
         conversation_id=None if goal else cid,
         start=start,
         end=end,
+        include_answers=True,
+        previous_answer_id=(row.result or {}).get("answer_event_id") if row else None,
     )
-    row = await _row(db, uid, scope) if scope else None
     saved = await _saved(db, goal)
-    view = _view(row, saved, today, scope, goal, evidence["continue_route"], moment=moment)
+    raw = (row.result or {}).get("user_directives") if row else None
+    checked = await valid_scope_directives(db, uid, scope, raw) if isinstance(raw, list) else None
+    view = _view(row, saved, today, scope, goal, evidence["continue_route"], moment=moment,
+                 validated_directives=checked)
     if row and view["generated_by"] != "saved" and view["handoff"]:
         previous_route = (row.result or {}).get("continue_route", "")
         if previous_route.startswith("/conversations/") and previous_route != view["continue_route"]:
@@ -309,6 +394,26 @@ async def _snapshot(db, uid, *, goal_id=None, conversation_id=None, timezone=Non
                 active_directives=[],
                 refining=False,
             )
+    # Generate the closure before the first store as well as on subsequent reads.
+    # Neither an edited card nor an AI-generated next_step is an answer or a safe hook.
+    if evidence.get("answer_fact"):
+        view["natural_closure"] = build_natural_closure(
+            real_outputs=[{"kind": "answer", "fact": evidence["answer_fact"]}],
+            checkpoint_topic=None,
+            next_question_candidate="回想刚才那道题，找出决定答案的一个条件。",
+        )
+    elif row and view["handoff"] and not view["is_today"] and not evidence["has_today_activity"]:
+        previous = row.result or {}
+        if evidence.get("previous_answer") and previous.get("study_date") == view["study_date"]:
+            view["natural_closure"] = revalidate_closure_hook(
+                previous.get("natural_closure"), current_scope_key=scope,
+                closure_scope_key=previous.get("scope_key"), study_date=date.fromisoformat(view["study_date"]),
+                current_date=today,
+            )
+        elif previous.get("answer_event_id") and view["generated_by"] != "saved":
+            view["handoff"] = {**view["handoff"], "completed": []}
+    if not view["handoff"]:
+        view["directive_echo"] = None
     return view, row, saved, evidence
 
 
@@ -400,11 +505,11 @@ async def _store(
         status="ready",
         refining=row.status == "pending",
     )
-    if directive_echo is not None:
-        view["directive_echo"] = directive_echo
+    view["directive_echo"] = _directive_echo(synced or [], view.get("goal_title")) or directive_echo
 
     stored: dict[str, Any] = {
         **view,
+        "answer_event_id": (row.payload or {}).get("answer_event_id"),
         "automatic_step": auto_step,
         "auto_next_step": auto_step,
         "saved_version": saved_version,
@@ -441,6 +546,12 @@ async def prepare_handoff(
         timezone=timezone,
         now=moment,
     )
+    if row and view["handoff"] and any(d["status"] == "invalidated" for d in view["user_directives"]):
+        raw = (row.result or {}).get("user_directives") or []
+        if view["user_directives"] != raw:
+            await _sync_row_directives_mutation(db, uid, view["scope_key"], row, view["user_directives"],
+                                                local_day=date.fromisoformat(view["study_date"]), moment=moment)
+            view["version"] = row.result["version"]
     if not view["scope_key"] or not evidence["has_today_activity"]:
         return view
     if view["generated_by"] == "saved" and view["is_today"]:
@@ -497,7 +608,8 @@ async def prepare_handoff(
     elif previous:
         previous = {**previous, "next_step": prev_auto or ""}
 
-    row.payload = {"fingerprint": fingerprint, "timezone": timezone}
+    row.payload = {**(row.payload or {}), "fingerprint": fingerprint, "timezone": timezone,
+                   "answer_event_id": evidence.get("answer_event_id")}
     row.lease_owner = row.lease_expires_at = None
     row.status, row.attempt_count = "pending", 0
     row.scheduled_for = (
@@ -574,11 +686,7 @@ async def change_next_step(
             or _build_heuristic_handoff(evidence)["next_step"]
         )
 
-    existing_directives: list[dict[str, Any]] = (
-        list(existing_result["user_directives"])
-        if isinstance(existing_result.get("user_directives"), list)
-        else []
-    )
+    existing_directives = list(view["user_directives"])
 
     def _ensure_row() -> AgentJob:
         nonlocal row
@@ -595,7 +703,7 @@ async def change_next_step(
             db.add(row)
         return row
 
-    scope_label = view.get("goal_title") or data.scope_key
+    scope_label = view.get("goal_title") or "本次对话"
     cancel_id = getattr(data, "cancel_directive_id", None)
 
     if data.next_step is None or cancel_id is not None:
@@ -689,44 +797,21 @@ async def change_next_step(
 
     directive_source = "chat_verbal" if source == "chat_verbal" else "manual_edit"
     updated_directives = list(existing_directives)
-    created_last = None
-
-    if actionable:
-        for item in actionable:
-            built = build_directive(
-                item,
-                user_id=uid,
-                scope=data.scope_key,
-                source=directive_source,
-                local_day=today,
-                created_at=moment,
-                timezone=zone,
-            )
-            updated_directives = upsert_directive(
-                updated_directives, built, local_day=today, now=moment
-            )
-            created_last = built
-    elif directive_source == "manual_edit":
-        built = build_manual_directive(
-            data.next_step,
-            user_id=uid,
-            scope=data.scope_key,
-            local_day=today,
-            created_at=moment,
-            timezone=zone,
-        )
+    targets = await _target_queries(db, uid, data.scope_key)
+    anchor = dict(user_id=uid, scope=data.scope_key, local_day=today, created_at=moment, timezone=zone)
+    proposed = [build_directive(item, source=directive_source, **anchor) for item in actionable]
+    if not proposed and directive_source == "manual_edit":
+        proposed = [build_manual_directive(data.next_step, **anchor)]
+    if not proposed:
+        return view
+    for candidate in proposed:
+        built = await _bind_target(db, candidate, targets)
+        if built is None:
+            return {**view, "needs_clarification": True, "clarification_reason": "unresolved_target",
+                    "directive_echo": "没有找到唯一匹配的对象，请说明具体章节、项目或任务。"}
         updated_directives = upsert_directive(
             updated_directives, built, local_day=today, now=moment
         )
-        created_last = built
-    else:
-        return view
-
-    echo = (
-        format_directive_echo(created_last, scope_label=scope_label)
-        if created_last is not None
-        else None
-    )
     return await _store(
         db,
         uid,
@@ -737,7 +822,6 @@ async def change_next_step(
         directives=updated_directives,
         moment=moment,
         local_day=today,
-        directive_echo=echo,
     )
 
 
@@ -749,6 +833,7 @@ async def apply_chat_instruction(
     *,
     timezone: str | None = None,
     now: datetime | None = None,
+    turn_id: str | None = None,
 ) -> dict[str, Any]:
     """Parse speaker directives from chat via `learning_directives` without writing quotes/questions."""
     if not view or not view.get("handoff"):
@@ -757,6 +842,20 @@ async def apply_chat_instruction(
     parsed_items = parse_user_directives(message)
     if not parsed_items:
         return {"applied": False, "action": "none", "directives": [], "echo": None}
+
+    if turn_id:
+        # Both the synchronous save and detached enrichment see the same turn.
+        # Keep the receipt across regeneration, cancellation and consumption.
+        await lock_user_mutation(db, uid)
+        row = await _row(db, uid, view["scope_key"])
+        if row:
+            seen = (row.payload or {}).get("directive_turns", [])
+            if turn_id in seen:
+                return {"applied": False, "action": "none", "directives": [], "echo": None}
+            if any(p.action == "cancel" or (p.kind != "long_term_candidate" and not p.needs_clarification)
+                   for p in parsed_items):
+                row.payload = {**(row.payload or {}), "directive_turns": [*seen[-23:], turn_id]}
+                await db.flush()
 
     moment = now or utc_now_db()
     has_cancel = any(p.action == "cancel" for p in parsed_items)
@@ -858,6 +957,9 @@ async def apply_chat_instruction(
         now=moment,
         source="chat_verbal",
     )
+    if updated.get("needs_clarification"):
+        return {"applied": False, "action": "clarify", "needs_clarification": True,
+                "directives": [], "echo": updated["directive_echo"]}
     live_directives = [
         d for d in (updated.get("user_directives") or []) if d.get("status") in ("pending", "active")
     ]
@@ -885,7 +987,8 @@ async def get_active_directives(
     raw_directives = (row.result or {}).get("user_directives")
     if not isinstance(raw_directives, list):
         return []
-    return filter_active_directives(raw_directives, local_day, now=now, scope=scope)
+    checked = await valid_scope_directives(db, user_id, scope, raw_directives)
+    return filter_active_directives(checked, local_day, now=now, scope=scope)
 
 
 async def _sync_row_directives_mutation(
@@ -922,21 +1025,14 @@ async def _sync_row_directives_mutation(
                 )
                 .execution_options(populate_existing=True)
             )
-            if saved is not None and saved.version == saved_version:
-                validated = HandoffContent.model_validate(card)
-                res = await save_handoff(
-                    db,
-                    user_id,
-                    HandoffSave(
-                        goal_id=goal_id,
-                        study_date=saved.study_date,
-                        time_zone=(row.payload or {}).get("timezone"),
-                        expected_version=saved.version,
-                        card=validated,
-                    ),
-                    now=moment,
-                )
-                saved_version = res["handoff"]["version"]
+            if saved is not None and saved.version == saved_version and saved.content.get("next_step") != card["next_step"]:
+                # An automatic overlay only changes this field. Re-submitting
+                # the whole body would fail when a historical reference was
+                # deleted, rolling back an otherwise valid learner submission.
+                saved.content = {**saved.content, "next_step": card["next_step"]}
+                saved.version += 1
+                saved.updated_at = moment
+                saved_version = saved.version
 
     overridden = bool(override_text)
     data.update(
@@ -954,6 +1050,101 @@ async def _sync_row_directives_mutation(
     )
     row.result = data
     await db.flush()
+
+
+async def consume_learning_action(db: AsyncSession, event: LearningEvent) -> None:
+    """Called once, in the domain transaction, only for a newly inserted action."""
+    uid, data = event.user_id, event.event_data or {}
+    if data.get("revoked") or data.get("retracted") or data.get("skipped"):
+        return
+    cid = data.get("conversation_id") if event.source in ("coach_chat", "coach_practice_feedback") else None
+    gid = event.goal_id
+    project_id = None
+    chapter_id = event.chapter_id
+    task = None
+    if event.task_id:
+        task = await db.scalar(select(Task).join(Goal).where(
+            Task.id == event.task_id, Goal.user_id == uid, Goal.status == "active"))
+        if not task or (gid and task.goal_id != gid) or task.status not in ("pending", "in_progress", "completed"):
+            return
+        if chapter_id and task.chapter_id and task.chapter_id != chapter_id:
+            return
+        gid, chapter_id = task.goal_id, chapter_id or task.chapter_id
+    if cid:
+        conv = (await db.execute(_handoff_conversations(uid).add_columns(ChatConversation.project_id)
+                                 .where(ChatConversation.id == cid))).first()
+        if (not conv or (conv.chapter_id and chapter_id and conv.chapter_id != chapter_id)
+                or (conv.material_id and event.material_id and conv.material_id != event.material_id)):
+            return
+        project_id = conv.project_id
+        chapter_id = chapter_id or conv.chapter_id
+    if chapter_id:
+        material = (await db.execute(select(Material.id, Material.title).join(Chapter).where(
+            Material.user_id == uid, Chapter.id == chapter_id))).first()
+        if not material or (event.material_id and event.material_id != material.id):
+            return
+        goals = (await db.scalars(_active_handoff_goals(uid))).all()
+        owner = _handoff_material_goal(goals, material.id, material.title)
+        if gid and (not owner or owner.id != gid):
+            return
+        if owner:
+            gid = owner.id
+    if cid:
+        goal, _ = await resolve_handoff_scope(db, uid, conversation_id=cid)
+        if gid and (not goal or gid != goal.id):
+            return
+        gid = goal.id if goal else None
+    scope = f"goal:{gid}" if gid else f"conversation:{cid}" if cid else None
+    if not scope:
+        return
+    if event.event_type == "task.completed":
+        if not task or task.status != "completed" or not task.completed_at:
+            return
+        when = min(task.completed_at, event.timestamp)
+    elif event.event_type == "artifact.verified":
+        if event.source != "artifact_verification" or not data.get("formal_verified") or not data.get("submission_id"):
+            return
+        when = event.timestamp
+    else:
+        when = await verified_answer_time(db, event)
+        if not when:
+            return
+    # The same source action may implement a task and its chapter, but an
+    # unrelated task in a goal is never evidence for a named sibling project.
+    targets = {("task", event.task_id), ("chapter", chapter_id), ("project", project_id)}
+    if task or event.event_type == "artifact.verified":
+        targets.add(("goal", gid))
+    await lock_user_mutation(db, uid)
+    row = await _row(db, uid, scope)
+    original = ((row.result or {}).get("user_directives") or []) if row else []
+    checked = await valid_scope_directives(db, uid, scope, original)
+    updated = checked
+    for d in checked:
+        if (d["status"] not in ("pending", "active") or not d.get("bound_id")
+                or (d.get("bound_kind"), d["bound_id"]) not in targets):
+            continue
+        result = apply_directive_consumption(
+            updated, scope=scope, directive_id=d["directive_id"], expected_version=d["version"],
+            event_id=str(event.id), event_type=event.event_type, event_occurred_at=when, local_day=when.date(),
+        )
+        updated = result.directives
+    if row and updated != original:
+        # Offline delivery may be later than the original action. Apply the
+        # action at its source time but never backdate a newer saved card.
+        moment = max(when, utc_now_db())
+        await _sync_row_directives_mutation(db, uid, scope, row, updated, local_day=moment.date(), moment=moment)
+    if event.event_type in ("practice.answered", "outcome.objective_assessed", "task.evaluated"):
+        # Save the local checkpoint before acknowledging the submission. A
+        # delayed/offline event must not create activity on the delivery day.
+        zone = (row.payload or {}).get("timezone") if row else None
+        now = utc_now_db()
+        _, _, start, end = await resolve_handoff_day(db, uid, zone, now)
+        if start <= when < end:
+            try:
+                async with db.begin_nested():
+                    await prepare_handoff(db, uid, **_params(scope), timezone=zone, now=now)
+            except HandoffError as exc:
+                logger.debug("Skipped out-of-scope answer checkpoint uid=%s status=%s", uid, exc.status)
 
 
 async def consume_matching_directives(
@@ -995,8 +1186,9 @@ async def consume_matching_directives(
             "active_directives": [],
         }
 
+    checked = await valid_scope_directives(db, user_id, scope, row.result["user_directives"])
     result = apply_directive_consumption(
-        row.result["user_directives"],
+        checked,
         scope=scope,
         target_kind=target_kind,
         target_id=target_id,
@@ -1326,7 +1518,7 @@ async def refine_handoff(
             )
             raw_directives = (row.result or {}).get("user_directives")
             if isinstance(raw_directives, list):
-                directives = raw_directives
+                directives = current["user_directives"]
                 legacy_override = None
             else:
                 directives = None

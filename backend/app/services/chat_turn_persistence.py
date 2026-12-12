@@ -430,6 +430,28 @@ async def persist_streamed_chat_turn_once(
     if consulted is not None:
         kwargs["consulted"] = consulted
     await saver(**kwargs)
+    if body.conversation_id:
+        from app.services.learning_directives import parse_user_directives
+
+        if parse_user_directives(body.message):
+            # A verbal edit must be visible when the client invalidates its
+            # handoff query at [DONE], even if later enrichment is offline.
+            async with sessionmaker() as db:
+                await _checkpoint_turn(db, user_id, body.conversation_id, str(body.turn_id), body.message)
+
+
+async def _checkpoint_turn(db, user_id, conversation_id, turn_id, message):
+    from app.services.handoff_refinement import apply_chat_instruction
+    from app.services.learning_handoff_service import auto_sync_daily_handoff
+
+    try:
+        checkpoint = await auto_sync_daily_handoff(db, user_id, conversation_id=conversation_id, allow_llm=False)
+        if checkpoint:
+            await apply_chat_instruction(db, user_id, checkpoint, message, turn_id=turn_id)
+        await db.commit()
+    except Exception as exc:
+        await db.rollback()
+        logger.debug("每日学习交接卡静默同步跳过: %s", safe_exception_summary(exc))
 
 
 async def enrich_streamed_chat_turn(
@@ -533,32 +555,7 @@ async def enrich_streamed_chat_turn(
                 await enrich_db.rollback()
                 logger.warning("学习事件追踪失败: %s", safe_exception_summary(e))
 
-            try:
-                from app.services.learning_directives import parse_user_directives
-                from app.services.learning_handoff_service import auto_sync_daily_handoff
-                from app.services.handoff_refinement import apply_chat_instruction
-
-                checkpoint = await auto_sync_daily_handoff(
-                    enrich_db,
-                    user_id,
-                    conversation_id=conversation_id,
-                    allow_llm=False,
-                )
-                parsed_directives = parse_user_directives(message)
-                if checkpoint and any(
-                    item.action == "cancel"
-                    or (
-                        item.action == "directive"
-                        and item.kind != "long_term_candidate"
-                        and not item.needs_clarification
-                    )
-                    for item in parsed_directives
-                ):
-                    await apply_chat_instruction(enrich_db, user_id, checkpoint, message)
-                await enrich_db.commit()
-            except Exception as e:
-                await enrich_db.rollback()
-                logger.debug("每日学习交接卡静默同步跳过: %s", safe_exception_summary(e))
+            await _checkpoint_turn(enrich_db, user_id, conversation_id, turn_id, message)
         except Exception as exc:
             await enrich_db.rollback()
             logger.warning(

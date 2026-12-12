@@ -1,5 +1,7 @@
 const { contextBridge, ipcRenderer } = require('electron')
 
+ipcRenderer.on('desktop-handoff:resume', () => window.dispatchEvent(new Event('mnemox:resume')))
+
 contextBridge.exposeInMainWorld('mnemoxDesktop', {
   checkForUpdates: () => ipcRenderer.invoke('desktop-updater:check'),
   getUpdateState: () => ipcRenderer.invoke('desktop-updater:get-state'),

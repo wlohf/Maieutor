@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import defaultdict
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 import hashlib
 import json
 import logging
@@ -31,7 +31,7 @@ from app.services.coach_time_service import local_day_utc_bounds, normalize_coac
 from app.utils.error_safety import redact_sensitive_text
 from app.utils.mutation_lock import lock_user_mutation
 from app.utils.prompt_safety import wrap_untrusted_context
-from app.utils.utc import to_utc_iso, utc_now_db
+from app.utils.utc import to_db_utc, to_utc_iso, utc_now_db
 
 logger = logging.getLogger(__name__)
 
@@ -81,6 +81,7 @@ async def _project_saved_handoff(
 ) -> dict[str, Any]:
     """Read-only projection: expire or apply directives without mutating DB in GET."""
     from app.models.agent import AgentJob
+    from app.services.handoff_refinement import valid_scope_directives
     from app.services.learning_directives import select_display_directive
 
     card = _view(row)
@@ -102,13 +103,21 @@ async def _project_saved_handoff(
         moment = now or utc_now_db()
         effective_tz = timezone or (job.payload or {}).get("timezone")
         _, local_day, _, _ = await resolve_handoff_day(db, uid, effective_tz, moment)
-        display = select_display_directive(raw_directives, local_day, now=moment, scope=scope)
+        checked = await valid_scope_directives(db, uid, scope, raw_directives)
+        display = select_display_directive(checked, local_day, now=moment, scope=scope)
         auto_step = data.get("auto_next_step") or data.get("automatic_step") or card["next_step"]
         card["next_step"] = (
             (display.get("clause_text") or display.get("raw_text"))
             if display is not None
             else auto_step
         )
+        if data.get("answer_event_id") and data.get("generated_by") != "saved":
+            from app.models.learning_event import LearningEvent
+
+            event = await db.scalar(select(LearningEvent).where(
+                LearningEvent.user_id == uid, LearningEvent.id == data["answer_event_id"]))
+            if not event or not await verified_answer_time(db, event):
+                card["completed"] = []
     return card
 
 
@@ -392,6 +401,150 @@ async def resolve_handoff_scope(
     return linked, conv.id
 
 
+async def handoff_material_ids(db, uid, goal):
+    goals = (await db.scalars(_active_handoff_goals(uid))).all()
+    if not any(g.id == goal.id for g in goals):
+        raise HandoffError(404, "Goal not found")
+    if goal.material_id is None and not goal.folder_path:
+        return []
+    from app.models.material import Material
+
+    materials = select(Material.id, Material.title).where(Material.user_id == uid)
+    if goal.material_id is not None:
+        materials = materials.where(Material.id == goal.material_id)
+    return [mid for mid, title in await db.execute(materials)
+            if (owner := _handoff_material_goal(goals, mid, title)) and owner.id == goal.id]
+
+
+def _answer_text(value):
+    """Reject passive turns even when a tool mistakenly classified one as an answer."""
+    from app.services.learning_intent import parse_turn_intent
+
+    text = " ".join(str(value or "").split())
+    if not text or re.search(r"查(?:一下|个)?(?:词|单词)|什么意思|怎么翻译|^翻译|\blook up\b|\btranslate\b", text, re.I):
+        return False
+    if re.fullmatch(r"(?:好[的吧]?|知道了|收到|谢谢|懂了|明白了|跳过|不做了|不用了|ok|thanks|skip)[。！! .]*", text, re.I):
+        return False
+    intent = parse_turn_intent(text)
+    return intent.intent not in ("stop", "direct_answer") and not intent.no_quiz
+
+
+async def verified_answer_time(db, event):
+    """Check the original submission, not a provider's conclusions or its delivery time."""
+    from app.models.chapter_quiz import ChapterQuizAttempt
+    from app.models.chat import ChatMessage
+    from app.models.outcome import OutcomeRetest
+
+    data = event.event_data or {}
+    if data.get("revoked") or data.get("retracted") or data.get("skipped"):
+        return None
+    if event.event_type in ("outcome.objective_assessed", "task.evaluated"):
+        source = "first_party_outcome" if event.event_type == "outcome.objective_assessed" else "evaluation"
+        if event.source != source or not event.task_id or not data.get("evaluation_id"):
+            return None
+        if data.get("retest_id"):
+            row = await db.scalar(select(OutcomeRetest).where(
+                OutcomeRetest.id == data["retest_id"], OutcomeRetest.user_id == event.user_id,
+                OutcomeRetest.task_id == event.task_id, OutcomeRetest.goal_id == event.goal_id,
+                OutcomeRetest.evaluation_id == data["evaluation_id"], OutcomeRetest.status.in_(("passed", "failed"))))
+            if (not row or not _answer_text(row.response_text) or event.dedupe_key != f"retest:{row.id}"
+                    or (row.source_ref or {}).get("source_event_id") not in (None, event.id)):
+                return None
+            return row.completed_at
+        row = await db.scalar(select(OutputEvaluation).where(
+            OutputEvaluation.id == data["evaluation_id"], OutputEvaluation.user_id == event.user_id,
+            OutputEvaluation.task_id == event.task_id, OutputEvaluation.chapter_id == event.chapter_id,
+            OutputEvaluation.material_id == event.material_id))
+        if not row or not _answer_text(row.output_text):
+            return None
+        meta = row.assessment_meta or {}
+        if source == "first_party_outcome" and (
+            event.dedupe_key != f"evaluation:{row.id}" or meta.get("source_event_id") not in (None, event.id)
+            or meta.get("assessment_status") != "objective_verified"
+        ):
+            return None
+        submitted = meta.get("submitted_at")
+        if submitted:
+            try:
+                return to_db_utc(datetime.fromisoformat(str(submitted).replace("Z", "+00:00")))
+            except ValueError:
+                return None
+        return row.created_at
+    if event.event_type != "practice.answered" or not data.get("attempt_id"):
+        return None
+    if event.source == "chapter_quiz":
+        quiz = await db.scalar(select(ChapterQuizAttempt).where(
+            ChapterQuizAttempt.user_id == event.user_id, ChapterQuizAttempt.id == data.get("quiz_attempt_id"),
+            ChapterQuizAttempt.chapter_id == event.chapter_id, ChapterQuizAttempt.attempt_id == data["attempt_id"]))
+        if quiz and quiz.status in ("grading", "completed") and any(_answer_text(x) for x in quiz.answers_json.values()):
+            return min(quiz.updated_at, event.timestamp)
+        return None
+    if event.source not in ("coach_chat", "coach_practice_feedback") or not _answer_text(data.get("user_answer")):
+        return None
+    if not data.get("conversation_id") or not data.get("question_message_id"):
+        return None
+    question = await db.scalar(select(ChatMessage.id).where(
+        ChatMessage.conversation_id == data["conversation_id"], ChatMessage.role == "assistant",
+        ChatMessage.id == data["question_message_id"], ChatMessage.status == "completed"))
+    if not question:
+        return None
+    if event.source == "coach_practice_feedback":
+        return event.timestamp if data.get("block_id") and event.dedupe_key == f"qset_l1:{data['attempt_id']}" else None
+    msg = await db.scalar(select(ChatMessage).where(
+        ChatMessage.conversation_id == data["conversation_id"], ChatMessage.role == "user",
+        ChatMessage.id == data.get("user_message_id"), ChatMessage.id > question,
+        ChatMessage.turn_id == event.session_id, ChatMessage.status == "completed"))
+    if msg and _answer_text(msg.content) and data["user_answer"] in " ".join(msg.content.split()):
+        return min(msg.created_at, event.timestamp)
+    return None
+
+
+async def _answer_checkpoint(db, uid, goal, source_ids, chapter_ids, material_ids, start, end, target,
+                             *, event_id=None):
+    """Recheck a bounded, scope-filtered slice. Never copy answers or reserved questions into a card."""
+    from sqlalchemy import or_
+    from app.models.chat import ChatMessage
+    from app.models.learning_event import LearningEvent as Event
+
+    conversation = Event.event_data["conversation_id"].as_integer()
+    chat = Event.source.in_(("coach_chat", "coach_practice_feedback"))
+    linked = chat & conversation.in_(source_ids)
+    goal_scope = Event.goal_id == goal.id if goal else Event.goal_id.is_(None)
+    if goal:
+        scoped = (goal_scope & ~chat) | (linked & or_(goal_scope, Event.goal_id.is_(None))) | (
+            (Event.source == "chapter_quiz") & Event.goal_id.is_(None) & Event.chapter_id.in_(chapter_ids))
+    else:
+        scoped = linked & goal_scope & Event.task_id.is_(None)
+    stmt = select(Event, Task.title).outerjoin(Task, Task.id == Event.task_id).where(
+        Event.user_id == uid, Event.timestamp >= start, Event.timestamp < end,
+        Event.event_type.in_(("practice.answered", "task.evaluated", "outcome.objective_assessed")), scoped,
+        or_(Event.chapter_id.is_(None), Event.chapter_id.in_(chapter_ids)),
+        or_(Event.material_id.is_(None), Event.material_id.in_(material_ids)),
+        or_(Event.task_id.is_(None), Task.goal_id == (goal.id if goal else None)),
+    ).order_by(Event.timestamp.desc(), Event.id.desc()).limit(6)
+    if event_id is not None:
+        stmt = stmt.where(Event.id == event_id)
+    for event, title in await db.execute(stmt):
+        when = await verified_answer_time(db, event)
+        if when is None or not start <= when < end:
+            continue
+        if target:
+            last = await db.scalar(select(ChatMessage).where(
+                ChatMessage.conversation_id == target.id, ChatMessage.role == "user",
+                ChatMessage.created_at >= when, ChatMessage.created_at < end,
+            ).order_by(ChatMessage.id.desc()).limit(1))
+            if last and (last.status != "completed" or not _answer_text(last.content)):
+                return None
+        if title:
+            fact = f"本轮你为「{title[:60]}」提交了一次作答。"
+        elif event.source == "chapter_quiz":
+            fact = "本轮你提交了章节练习的答案。"
+        else:
+            fact = "本轮你在课堂练习中给出了自己的回答。"
+        return {"event_id": event.id, "fact": fact}
+    return None
+
+
 async def _collect_daily_study_evidence(
     db: AsyncSession,
     uid: int,
@@ -400,6 +553,8 @@ async def _collect_daily_study_evidence(
     conversation_id: int | None,
     start,
     end,
+    include_answers: bool = False,
+    previous_answer_id: int | None = None,
 ) -> dict[str, Any]:
     from sqlalchemy import or_
     from app.models.chat import ChatConversation
@@ -411,17 +566,7 @@ async def _collect_daily_study_evidence(
     conversations = _handoff_conversations(uid)
     material_ids = []
     if goal is not None:
-        goals = (await db.scalars(_active_handoff_goals(uid))).all()
-        if not any(g.id == goal.id for g in goals):
-            raise HandoffError(404, "Goal not found")
-        if goal.material_id is not None or goal.folder_path:
-            materials = select(Material.id, Material.title).where(Material.user_id == uid)
-            if goal.material_id is not None:
-                materials = materials.where(Material.id == goal.material_id)
-            for mid, title in await db.execute(materials):
-                owner = _handoff_material_goal(goals, mid, title)
-                if owner is not None and owner.id == goal.id:
-                    material_ids.append(mid)
+        material_ids = await handoff_material_ids(db, uid, goal)
         conversations = conversations.where(Material.id.in_(material_ids))
     else:
         conversations = conversations.where(ChatConversation.id == conversation_id)
@@ -657,6 +802,10 @@ async def _collect_daily_study_evidence(
         "has_today_activity": bool(conv_digests or sessions_payload or evals_payload or cards_payload
                                    or wqs_payload or fresh_checkpoint),
     }
+    if include_answers:
+        answer = await _answer_checkpoint(db, uid, goal, source_ids, chapter_ids, material_ids, start, end, target)
+        if answer:
+            evidence.update(answer_fact=answer["fact"], answer_event_id=answer["event_id"], has_today_activity=True)
     fingerprint_material = {
         "user_id": uid, "goal_id": goal.id if goal else None,
         "conversation_id": conversation_id, "next_task_id": next_task.id if next_task else None,
@@ -665,6 +814,13 @@ async def _collect_daily_study_evidence(
     evidence["evidence_hash"] = hashlib.sha256(
         json.dumps(fingerprint_material, ensure_ascii=False, sort_keys=True).encode("utf-8")
     ).hexdigest()[:16]
+    if previous_answer_id and not evidence["has_today_activity"]:
+        # Scope and source can change overnight. This evidence is only used
+        # for revalidation and never contributes to today's fingerprint.
+        evidence["previous_answer"] = await _answer_checkpoint(
+            db, uid, goal, source_ids, chapter_ids, material_ids, start - timedelta(days=4), start,
+            target=None, event_id=previous_answer_id,
+        )
     return evidence
 
 
@@ -678,15 +834,10 @@ def _build_heuristic_handoff(
     completed: list[str] = []
     pending: list[str] = list(prev.get("pending_verification") or [])
 
-    for sess in evidence.get("sessions") or []:
-        completed.append((sess.get("summary") or sess.get("title") or "").strip())
-    for pt in ch.get("mastered") or []:
-        completed.append(pt)
-    for c in convs:
-        if c.get("summary"):
-            completed.append(c["summary"][:200])
-        elif c.get("title"):
-            completed.append(f"推进学习对话：{c['title']}")
+    # Conversation titles, generated summaries and timers are resume context,
+    # never accomplishments. Only the separately validated answer may be shown.
+    if evidence.get("answer_fact"):
+        completed.append(evidence["answer_fact"])
 
     for ev in evidence.get("evaluations") or []:
         if ev.get("passed") is not True and ev.get("title"):
@@ -799,7 +950,7 @@ async def _synthesize_handoff_with_ai(
             "要求：\n"
             "1. stage: 当前所处学习阶段或主题脉络（1句，<=50字）。\n"
             "2. next_lesson: 明天最值得直接续学的具体节点/课节（<=60字）。\n"
-            "3. completed: 0到4条今天有依据的学习活动（每条<=90字）。自评、摘要和 AI 反馈不证明独立掌握，不能把看过写成通过。\n"
+            "3. completed 由系统根据真实回答填写，返回空数组。自评、摘要和 AI 反馈不证明独立掌握，不能把看过写成通过。\n"
             "4. pending_verification: 0到4条今天暴露出、明天需要优先独立验收或防遗忘的薄弱点（每条<=90字）。\n"
             "5. next_step: 明天打开软件第一件事该如何无缝接上（具体可执行的一句话，<=160字）。\n"
             '输出格式：{"stage":"...","next_lesson":"...","completed":["..."],"pending_verification":["..."],"next_step":"..."}\n'
@@ -820,13 +971,7 @@ async def _synthesize_handoff_with_ai(
         stage = str(parsed.get("stage") or "").strip()[:180] or fallback["stage"]
         next_lesson = str(parsed.get("next_lesson") or "").strip()[:180] or fallback["next_lesson"]
         next_step = str(parsed.get("next_step") or "").strip()[:400] or fallback["next_step"]
-        completed_raw = parsed.get("completed")
         pending_raw = parsed.get("pending_verification")
-        completed = (
-            _dedupe_lines([str(x) for x in completed_raw if isinstance(x, str)], limit=6)
-            if isinstance(completed_raw, list)
-            else fallback["completed"]
-        )
         pending = (
             _dedupe_lines([str(x) for x in pending_raw if isinstance(x, str)], limit=6)
             if isinstance(pending_raw, list)
@@ -836,7 +981,7 @@ async def _synthesize_handoff_with_ai(
             "stage": stage,
             "teaching_round": (previous_card or {}).get("teaching_round"),
             "next_lesson": next_lesson,
-            "completed": completed,
+            "completed": fallback["completed"],
             "pending_verification": pending,
             "next_step": next_step,
             "evidence_refs": evidence.get("evidence_refs") or [],

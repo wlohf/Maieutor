@@ -140,6 +140,9 @@ function DailyHandoff({ owner }: { owner: number | undefined }) {
     || card.evidence_refs.length > 0
 
   const editable = data.scope_key && Number.isInteger(data.version)
+  const canRestore = data.next_step_overridden || data.user_directives?.some(d => ['active', 'pending'].includes(d.status))
+  const closure = data.natural_closure
+  const completed = card.completed.filter(item => item !== closure?.progress_sentence)
   const changed = draft && !moved && draft.source.version !== data.version
   const text = draft?.text.trim() ?? ''
   const canSave = !busy && !moved && text.length > 0 && text !== card.next_step
@@ -161,6 +164,10 @@ function DailyHandoff({ owner }: { owner: number | undefined }) {
             expected_version: data.version,
             next_step: action === 'restore' ? null : text,
           })
+      if (fresh.needs_clarification) {
+        setError(fresh.directive_echo || tr('交接卡保存失败，请重试。'))
+        return
+      }
       // An earlier GET must not replace a successful edit, nor a late response a newer card.
       await qc.cancelQueries({ queryKey })
       qc.setQueryData<AutoDailyHandoffResponse>(queryKey, current => {
@@ -236,6 +243,12 @@ function DailyHandoff({ owner }: { owner: number | undefined }) {
       </header>
 
       <div className={s.summaryBody}>
+        {closure && (
+          <div className={s.meta}>
+            <p>{closure.progress_sentence}</p>
+            {closure.next_step_hook && !canRestore && <p>{closure.next_step_hook}</p>}
+          </div>
+        )}
         <div className={s.nextBox}>
           <div className={s.nextMeta}>
             <strong>{card.next_lesson}</strong>
@@ -294,7 +307,7 @@ function DailyHandoff({ owner }: { owner: number | undefined }) {
                   >
                     {tr('改一句')}
                   </Button>
-                  {data.next_step_overridden && (
+                  {canRestore && (
                     <Button size="sm" variant="ghost" disabled={!!busy || detailOpen} loading={busy === 'restore'} onClick={() => void update('restore')}>
                       {tr('恢复自动')}
                     </Button>
@@ -303,19 +316,20 @@ function DailyHandoff({ owner }: { owner: number | undefined }) {
               )}
             </div>
           )}
+          {!draft && data.directive_echo && <p className={s.meta} role="status">{data.directive_echo}</p>}
           {error && <p className={s.meta} role="alert">{error}</p>}
         </div>
 
-        {(card.completed.length > 0 || card.pending_verification.length > 0) && (
+        {(completed.length > 0 || card.pending_verification.length > 0) && (
           <div className={s.columns}>
-            {card.completed.length > 0 && (
+            {completed.length > 0 && (
               <div className={s.colBlock}>
                 <span className={s.colLabel}>
                   <CheckCircle2 size={13} aria-hidden />
-                  <span>{tr('今日拿下')}</span>
+                  <span>{tr('你自己的学习记录')}</span>
                 </span>
                 <ul className={s.bulletList}>
-                  {card.completed.slice(0, 2).map(item => (
+                  {completed.slice(0, 2).map(item => (
                     <li key={item}>{item}</li>
                   ))}
                 </ul>
