@@ -95,8 +95,9 @@ _STOP_RE = re.compile(
 
 # Fatigue cues (ephemeral current-turn modifier; only stops if not paired with continue/topic).
 _TIRED_RE = re.compile(
-    r"(?:有点累|好累|太累|很累|累了|学不动|没精力|没状态|精力不够|累(?=[，,、。！!\s]|但|$)|"
-    r"\b(?:too\s+tired|tired|exhausted|low\s+energy)\b)",
+    r"(?:(?:我|今天|现在|实在|真的?)?(?:有点累|好累|太累|很累|累了|学不动|没精力|没状态|精力不够)(?:了|啊|呀)?|"
+    r"(?:我|今天|现在)?累(?=[，,、。！!\s]|但|$)|"
+    r"\b(?:i(?:'m| am)\s+)?(?:too\s+tired|tired|exhausted|low\s+energy)\b)",
     re.I,
 )
 _NOT_TIRED_OR_DEEP_RE = re.compile(
