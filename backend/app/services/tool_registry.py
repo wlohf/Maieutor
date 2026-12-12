@@ -451,7 +451,7 @@ class PresentMindmapArguments(ToolArguments):
 
 COACH_READ_TOOLS['present_question_set'] = ToolSpec(
     'present_question_set',
-    '在当前回复下方展示一张交互式表单题卡（1-5 题，支持 free_text 简答、single_choice 单选、boolean 判断），供学习者逐题作答并填入聊天输入框后发送；用于随堂检验、查漏补缺或课后练习',
+    '在当前回复下方展示一张交互题卡（1-5 题，支持 free_text 简答、single_choice 单选 2-6 项、boolean 判断 2 项），供学习者直接提交或填入草稿。选项须完整，每项不超过 240 字，超限请重新出题，不要截断。',
     PresentQuestionSetArguments,
     permission='owner_write_explicit',
     risk_level='bounded_write',

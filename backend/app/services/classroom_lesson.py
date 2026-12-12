@@ -16,6 +16,36 @@ from app.services.study_session_service import evaluate_focus_protection
 from app.utils.utc import to_db_utc, to_utc
 
 
+_NON_PROSE = re.compile(
+    r"```[\s\S]*?(?:```|\Z)|~~~[\s\S]*?(?:~~~|\Z)|`[^`\n]+`|\$\$[\s\S]*?\$\$|\$[^$\n]+\$"
+    r"|https?://[^\s<>）)。，！？]+|^\s*>[^\n]*", re.MULTILINE,
+)
+_ANSWER_REQUEST = re.compile(
+    r"(?:^|[，,：:])\s*(?:现在|接下来|最后|不妨)?(?:请你?|你来|你先|试着|试试看|自己|轮到你)\s*"
+    r"(?:再|先|用[^，。！？\n]{1,16})?(?:说说|想想|回答|解释|给出|判断|选择|选出|算一算|算出|试试|写出|描述|举例|填入|比较|预测|推导|完成)"
+    r"|(?:你觉得|你认为|你会怎么|换作你|轮到你了|说说你的|想一想|猜一猜)"
+    r"|\b(?:your turn|what do you think|(?:please |can you |could you |try to )"
+    r"(?:tell|give|explain|choose|predict|answer|solve|describe|compare|write))\b", re.I,
+)
+
+
+def reply_requests_answer(reply: str) -> bool:
+    """Reserve one learner response, ignoring punctuation in markup and answered setup questions."""
+    prose = _NON_PROSE.sub(" ", reply).strip(" \t\n*_~")
+    if not prose:
+        return True  # Code alone is not a natural pause.
+    sentences = [s.strip() for s in re.split(r"(?<=[。！？!?])|(?<=\.)\s+|\n+", prose) if s.strip()]
+    for sentence in sentences[-2:]:
+        if _ANSWER_REQUEST.search(sentence):
+            return True
+    if re.search(r"[?？][\s*_'\"”’）)】]*$", prose):
+        return True
+    if len(sentences) > 1 and sentences[-2].endswith(("?", "？")):
+        return bool(re.search(r"你|\byou\b|选哪|哪一个|是多少|怎么做|如何判断", sentences[-2], re.I)
+                    and not re.match(r"(?:因为|答案|所以|这是|也就是说|例如|because\b|the answer\b)", sentences[-1], re.I))
+    return False
+
+
 async def prepare_lesson_pause(db, uid, conversation_id, snapshot, intent, *, now, zone, protection_checked):
     move = snapshot["teaching_move"]
     concept = move["concept_id"]

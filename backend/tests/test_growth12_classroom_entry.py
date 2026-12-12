@@ -16,6 +16,7 @@ from app.models.chat import ChatConversation, ChatMessage
 from app.models.chat_ui_block import ChatUIBlock
 from app.models.goal import Task
 from app.routers import chat
+from app.services.classroom_lesson import reply_requests_answer
 from app.services.classroom_interleaving_service import record_review_triage_signal
 from app.services.learning_session_context import build_learning_session_context
 from app.services.today_primary_action_service import resolve_today_primary_action
@@ -24,10 +25,27 @@ from app.utils.utc import utc_now_db
 pytestmark = pytest.mark.asyncio
 
 
-async def test_streamed_lesson_attaches_one_due_card_without_exposing_binding(site, bank, monkeypatch):
+@pytest.mark.parametrize(("reply", "asks"), [
+    ("为什么索引能加速？因为可以少读很多页。", False),
+    ("示例：`a ? b : c`。参考 https://example.org/docs?q=x", False),
+    ("下面是语法。\n```js\nconst flag = ok ? 1 : 0\n```", False),
+    ("对照公式 $x ? y : z$。", False),
+    ("讲到这里。**你会选哪个？**", True),
+    ("你会选哪个？不用着急。", True),
+    ("请你给出自己的判断。", True),
+    ("试着解释一下。", True),
+    ("Please explain your reasoning.", True),
+])
+async def test_reply_budget_distinguishes_markup_from_learner_requests(reply, asks):
+    assert reply_requests_answer(reply) is asks
+
+
+@pytest.mark.parametrize("asks", [False, True])
+async def test_streamed_lesson_attaches_one_due_card_without_exposing_binding(site, bank, monkeypatch, asks):
     monkeypatch.setattr(settings, "CHAT_QUESTION_SETS_ENABLED", True)
     monkeypatch.setattr("app.database.async_session_maker", site.sessions)
-    provider = _RecordingStreamProvider(chunks=["先看输入是否合法，再判断转换结果。"])
+    reply = "请你给出自己的判断。" if asks else "为什么需要转换？因为输入是文本。示例：`a ? b : c`。"
+    provider = _RecordingStreamProvider(chunks=[reply])
     monkeypatch.setattr(chat.AIProviderFactory, "create_provider", AsyncMock(return_value=provider))
     monkeypatch.setattr(chat, "detect_progress_feedback", AsyncMock(return_value=None))
     monkeypatch.setattr(chat, "_enrich_streamed_chat_turn", AsyncMock())
@@ -46,11 +64,15 @@ async def test_streamed_lesson_attaches_one_due_card_without_exposing_binding(si
         response = await chat.chat_send(body, db, SimpleNamespace(id=1))
         frames = "".join([frame async for frame in response.body_iterator])
         assert "[DONE]" in frames, frames
-        assert body._classroom_review and "_classroom_review" not in body.model_dump()
+        assert "_classroom_review" not in body.model_dump()
         for private in (card.front, card.back, "prompt_preview", "content_revision"):
             assert private not in provider.captured_system_prompt and private not in frames
     async with site.sessions() as db:
-        block = (await db.scalars(select(ChatUIBlock).where(ChatUIBlock.conversation_id == conv.id))).one()
+        blocks = (await db.scalars(select(ChatUIBlock).where(ChatUIBlock.conversation_id == conv.id))).all()
+        if asks:
+            assert not blocks and (await db.get(AnkiCard, card.id)).due_at == due
+            return
+        [block] = blocks
         msg = await db.get(ChatMessage, block.source_message_id)
         assert msg.role == "assistant" and msg.turn_id == str(body.turn_id) and msg.status == "completed"
         assert (await db.get(AnkiCard, card.id)).due_at == due

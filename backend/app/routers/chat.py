@@ -12,7 +12,6 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy import select, desc, or_
 from pydantic import BaseModel, Field, PrivateAttr
-import re
 from typing import Any, Iterable, List, Optional, Literal, Sequence
 
 from app.services.chat_skill_service import resolve_chat_skill_for_user, selected_skill_system_appendix
@@ -57,6 +56,7 @@ from app.services.context_builder import (
     estimate_tokens,
 )
 from app.services.learning_session_context import build_learning_session_context
+from app.services.classroom_lesson import reply_requests_answer
 from app.services.g7_chat_service import ChatTeachingTurn, prepare_feedback, record_chat_receipt, turn_metadata
 from app.services.prompt_assembler import (
     DEFAULT_SESSION_CONTEXT_BYTE_BUDGET,
@@ -2654,8 +2654,9 @@ async def chat_send(
                             if isinstance(src, dict) and src.get('url') and str(src['url']) not in seen_urls:
                                 seen_urls.add(str(src['url']))
                                 consulted_sources['web'].append(src)
-                if (prompt_parts and not runtime_stop_reason and not getattr(provider, 'last_response_truncated', False)
-                        and not runtime_records and not re.search(r"[?？]", full_reply)):
+                if (prompt_parts and prompt_parts.classroom_review and not runtime_stop_reason
+                        and not getattr(provider, 'last_response_truncated', False)
+                        and not runtime_records and not reply_requests_answer(full_reply)):
                     body._classroom_review = prompt_parts.classroom_review
                 # Only the G7 receipt records the planned policy. Legacy
                 # ai.question.asked metrics cannot verify strategy execution.
