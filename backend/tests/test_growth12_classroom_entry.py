@@ -2,6 +2,7 @@
 from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import select
@@ -12,17 +13,52 @@ from test_g2_prompt_assembler_chat import _RecordingStreamProvider
 
 from app.config import settings
 from app.models.anki import AnkiCard
-from app.models.chat import ChatConversation, ChatMessage
+from app.models.chat import ChatConversation, ChatMessage, ChatTurn
 from app.models.chat_ui_block import ChatUIBlock
 from app.models.goal import Task
 from app.routers import chat
 from app.services.classroom_lesson import reply_requests_answer
+from app.services.chat_question_sets import create_coach_question_set
+from app.services.coach_answer_feedback import chapter_practice_scope, record_coach_practice_result
+from app.services.coach_chat_store import load_coach_history, persist_tool_receipts
 from app.services.classroom_interleaving_service import record_review_triage_signal
 from app.services.learning_session_context import build_learning_session_context
 from app.services.today_primary_action_service import resolve_today_primary_action
 from app.utils.utc import utc_now_db
 
 pytestmark = pytest.mark.asyncio
+
+
+async def test_replay_only_the_previous_visible_ai_exercise_for_feedback(site, bank):
+    first, second = str(uuid4()), str(uuid4())
+    prompt = '异常后这行会执行吗？\n```python\nint("abc")\nprint("继续")\n```'
+    async with site.sessions.begin() as db:
+        conv = ChatConversation(user_id=1, material_id=bank.material_id, chapter_id=bank.chapter_id)
+        assert f'{bank.concept_id}: Python conversion' in await chapter_practice_scope(db, 1, bank.chapter_id)
+        assert not await chapter_practice_scope(db, 2, bank.chapter_id)
+        db.add(conv)
+        await db.flush()
+        db.add_all([ChatMessage(conversation_id=conv.id, role='user', content='考我一道题', turn_id=first),
+                    ChatMessage(conversation_id=conv.id, role='assistant', content='请看题卡。', turn_id=first)])
+    await create_coach_question_set(1, conv.id, first, {'questions':[{'text':prompt}]}, sessionmaker=site.sessions)
+    await persist_tool_receipts(1, conv.id, first, [{'call_id':'exercise', 'tool_name':'present_question_set',
+        'status':'ok', 'result_digest':'一张题卡'}], sessionmaker=site.sessions)
+    async with site.sessions.begin() as db:
+        assert 'print("继续")' not in (await load_coach_history(db, 1, conv.id))[-1].content
+        history = await load_coach_history(db, 1, conv.id, include_last_exercise=True)
+        assert '异常后这行会执行吗' in history[-1].content and 'binding' not in history[-1].content
+        answer = '不会，因为转换错误会中断这段代码的执行。'
+        db.add_all([ChatTurn(id=second, user_id=1, conversation_id=conv.id, request_hash=second,
+                             status='streaming', updated_at=utc_now_db()),
+                    ChatMessage(conversation_id=conv.id, role='user', content=answer, turn_id=second)])
+        await db.flush()
+        args = dict(user_answer=answer, question='教材里的另一个例子会怎样？', verdict='correct')
+        assert not (await record_coach_practice_result(db, 1, conv.id, second, args))['recorded']
+        args['question'] = '异常后这行会执行吗？'
+        result = await record_coach_practice_result(db, 1, conv.id, second, args)
+        assert result['recorded'] and not result['durable_diagnostic_allowed']
+        assert all('异常后这行会执行吗' not in m.content for m in await load_coach_history(
+            db, 1, conv.id, include_last_exercise=True))
 
 
 @pytest.mark.parametrize(("reply", "asks"), [

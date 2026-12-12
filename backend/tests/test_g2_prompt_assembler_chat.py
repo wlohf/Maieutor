@@ -953,9 +953,11 @@ async def test_d09_streaming_run_turn_tool_gating_and_direct_answer_restriction(
         "trace_concept_graph": COACH_READ_TOOLS["trace_concept_graph"],
     }
     captured_prompts: dict[str, str] = {}
+    runtime_tools = {}
 
     async def _fake_run_turn(*, system_prompt="", **_kwargs):
         captured_prompts["last"] = system_prompt
+        runtime_tools["last"] = set(_kwargs["enabled_tools"])
         yield "工具流式回复。"
 
     fake_route = SimpleNamespace(source="test", use_tools=True, auto_retrieve=False, attempts=1)
@@ -963,8 +965,12 @@ async def test_d09_streaming_run_turn_tool_gating_and_direct_answer_restriction(
     for label, move, allow_q, user_msg in (
         ("worked_example", "worked_example", 1, "画个导图帮我理解向量检索"),
         ("answer_directly", "answer_directly", 0, "直接告诉我什么是点积，不要提问"),
+        ("independent_check", "independent_check", 1, "接着学"),
     ):
         session_ctx = _sample_session_context(move=move, questions=allow_q)
+        if move == 'independent_check':
+            session_ctx.update(recommended_next_step={'kind':'take_retest', 'retest_id':5},
+                               action_route='/practice/22?evaluation=3&retest_id=5')
         stream_provider = _RecordingStreamProvider(max_context_tokens=8192, supports_tools=True)
         async with evaluation_account("zh-CN", "kind-mentor", "普通学习记录") as (db, user_id):
             with (
@@ -986,6 +992,9 @@ async def test_d09_streaming_run_turn_tool_gating_and_direct_answer_restriction(
                 chunks = [c async for c in resp.body_iterator]
             assert any("工具流式回复" in c for c in chunks)
             captured_prompts[label] = captured_prompts["last"]
+            if move == 'independent_check':
+                assert not runtime_tools['last']
+                assert '/practice/22?evaluation=3&retest_id=5' in captured_prompts[label]
 
     worked = captured_prompts["worked_example"]
     assert TOOL_POLICY_MODULES["mindmap"] in worked

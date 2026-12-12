@@ -77,16 +77,17 @@ MOVE_POLICY_MODULES: dict[str, str] = {
     ),
     "active_recall": (
         "【本轮教法】在给出完整解释前，请学习者用自己的话先回忆核心机制、关键条件或上一步结论；"
-        "已在本单元讲清的部分直接复用，不机械重复摸底，最多 1 次回忆追问。"
+        "已在本单元讲清的部分直接复用，不机械重复摸底。只问一个可独立作答的问题，不把多个判断串成一问。"
     ),
     "independent_check": (
         "【本轮教法】先请学习者针对当前绑定题目独立作答；提交前严禁提供任何提示、示范、解题线索、"
-        "关键步骤或替代题目，严禁提前透露结论。"
+        "关键步骤或替代题目，严禁提前透露结论。题面在复测入口展示，不要求学员粘贴题面或在聊天内作答。"
     ),
     "exploratory_discussion": (
         "【本轮教法】围绕学习者提出的论文、源码或开放架构问题直接展开探讨；重点追踪其前提假设、"
         "约束条件、可追溯依据、推导过程与工程取舍（如可接受边界与代价），"
         "不强行套用 2~3 条标准要点打分，不把合理工程分歧判错；仅在学习者明确要求核对某段证明或代码行为时，才针对该项使用可验证判据。"
+        "默认先说判断、一个关键反例与一个验证方法，控制在三小段内。除非明确要求深入，不展开长篇教程、整套实验或附加推导。"
     ),
 }
 
@@ -648,6 +649,13 @@ def _render_session_fragments(
         if isinstance(kind, str) and kind.strip():
             human_kind = _NEXT_STEP_LABELS.get(kind.strip(), "当前主线学习")
             t1_lines.append(f"建议主行动：{human_kind}")
+            route = snapshot.get('action_route')
+            if (kind == 'take_retest' and teaching_move == 'independent_check' and isinstance(route, str)
+                    and re.fullmatch(r'/(?:practice/\d+\?evaluation=\d+|roadmap\?goal_id=\d+)&retest_id=\d+', route)):
+                t1_lines.append(f"仅引导学习者点击[开始独立复测]({route})，不要自行出题或索取题面")
+    lesson = snapshot.get('teaching_move')
+    if isinstance(lesson, dict) and lesson.get('followup') and teaching_move not in RESTRICTED_TOOL_MOVES:
+        t1_lines.append("本轮由题卡承接回忆；只讲解到自然停顿，正文不再提问或布置作答。")
     lesson_plan = snapshot.get("lesson_plan")
     if isinstance(lesson_plan, dict):
         minutes = lesson_plan.get("estimated_minutes")

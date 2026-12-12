@@ -1037,6 +1037,7 @@ class _ChatPromptParts:
     g7_turn: ChatTeachingTurn | None = None
     classroom_review: dict[str, Any] | None = None
     chapter_focus_block: str = ""
+    practice_scope: str = ""
     opening_chapter: tuple[int, int] | None = None
     chapter_continuation_block: str = ""
     anchor_case_block: str = ""
@@ -1408,7 +1409,7 @@ def assemble_chat_prompt_with_budget(
                     min_tokens=30,
                 )
             )
-        elif not restricted_move and effective_allow_q > 0:
+        elif not restricted_move and effective_allow_q > 0 and effective_move != 'exploratory_discussion':
             fragments.append(
                 PromptFragment(
                     name="coach_mode_prompt",
@@ -1489,7 +1490,7 @@ def assemble_chat_prompt_with_budget(
     effective_practice_text = ""
     if parts.practice_instructions and parts.practice_instructions.strip():
         effective_practice_text = (
-            COACH_PRACTICE_INSTRUCTIONS.replace('hint_exposure', '提示使用情况')
+            COACH_PRACTICE_INSTRUCTIONS.replace('hint_exposure', '提示使用情况') + parts.practice_scope
             if (supports_tools and parts.include_practice_tools and 'practice_feedback' in enabled_policy_tools)
             else COACH_PRACTICE_INSTRUCTIONS_NO_TOOLS
         )
@@ -1724,6 +1725,13 @@ def assemble_chat_prompt_with_budget(
                 min_tokens=20,
             )
         )
+
+    if (effective_move == 'exploratory_discussion' and parts.chat_mode in ('coach', 'normal')
+            and parts.project_id is None and not parts.skill_appendix and not parts.is_custom_mode_prompt):
+        fragments.append(PromptFragment(
+            name='discussion_pacing', tier=3, source='policy:discussion_pacing',
+            content='本轮是和同伴讨论，不是编写教材。若未要求详解，首答只写三个短段落，合计约 300 字：判断、反例、如何验证。不要目录、表格或章节标题，讲到关键分歧就停。',
+        ))
 
     assembler = PromptAssembler(
         default_token_budget=system_budget,
@@ -2076,10 +2084,11 @@ async def chat_send(
         note_context_hits = []
 
     from app.services.coach_chat_store import load_coach_history, prepare_context_window
-    history_rows = await load_coach_history(db, user_id, body.conversation_id,
-                                            exclude_turn_id=str(body.turn_id))
-    messages = [entry.wire() for entry in history_rows]
     prompt_parts: Optional[_ChatPromptParts] = getattr(context_builder, "_prompt_parts", None)
+    move = _infer_turn_teaching_move(body.message, prompt_parts.session_context if prompt_parts else None)
+    history_rows = await load_coach_history(db, user_id, body.conversation_id,
+        exclude_turn_id=str(body.turn_id), include_last_exercise=move['teaching_move'] not in RESTRICTED_TOOL_MOVES)
+    messages = [entry.wire() for entry in history_rows]
     is_project_scope = bool(
         (prompt_parts and (prompt_parts.project_id is not None or prompt_parts.chat_mode == "project"))
         or bool(getattr(conv_obj, "project_id", None))
@@ -2100,6 +2109,12 @@ async def chat_send(
         if chapter_focus:
             if prompt_parts is not None:
                 prompt_parts.chapter_focus_block = chapter_focus["prompt_block"]
+                if (history_rows and prompt_parts.project_id is None and prompt_parts.chat_mode in ('coach', 'normal')
+                        and move['teaching_move'] not in RESTRICTED_TOOL_MOVES and not prompt_parts.classroom_review
+                        and chapter_focus.get('chapter_id')):
+                    from app.services.coach_answer_feedback import chapter_practice_scope
+                    prompt_parts.practice_scope = await chapter_practice_scope(db, user_id, chapter_focus['chapter_id'],
+                        conversation_id=body.conversation_id, message=body.message)
                 if not history_rows and chapter_focus.get('material_id') and chapter_focus.get('chapter_id'):
                     prompt_parts.opening_chapter = (chapter_focus['material_id'], chapter_focus['chapter_id'])
             else:
@@ -2328,6 +2343,14 @@ async def chat_send(
         enabled_tools = tool_caps.enabled_tools
         supports_tools = tool_caps.supports_tools
         declarations = tool_caps.declarations
+        if move['teaching_move'] == 'independent_check':
+            # Prompt policy alone cannot prevent the provider looking up a protected exercise.
+            enabled_tools, declarations, search_allowed = {}, [], False
+        elif prompt_parts and prompt_parts.classroom_review:
+            from app.services.coach_chat_store import coach_tool_declarations
+            enabled_tools = {name: spec for name, spec in enabled_tools.items()
+                             if name not in ('present_question_set', 'present_mindmap')}
+            declarations = coach_tool_declarations(provider, enabled_tools) if supports_tools else []
         time_line = await _coach_current_time_line(db, user_id, request)
         language_line = language_instruction(request_locale(request))
         from app.services.coach_persona_service import build_coach_persona_prompt
@@ -2656,7 +2679,9 @@ async def chat_send(
                                 consulted_sources['web'].append(src)
                 if (prompt_parts and prompt_parts.classroom_review and not runtime_stop_reason
                         and not getattr(provider, 'last_response_truncated', False)
-                        and not runtime_records and not reply_requests_answer(full_reply)):
+                        and not any(r.get('tool_name') in ('present_question_set', 'record_practice_result', 'user_steer')
+                                    or r.get('draft_id') for r in runtime_records)
+                        and not reply_requests_answer(full_reply)):
                     body._classroom_review = prompt_parts.classroom_review
                 # Only the G7 receipt records the planned policy. Legacy
                 # ai.question.asked metrics cannot verify strategy execution.
