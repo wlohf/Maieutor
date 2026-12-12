@@ -11,7 +11,7 @@ import { parseConversationRouteId, getConversationPath } from '../../services/co
 import { listConversations, listProjects, type ChatProject } from '../../services/conversationApi'
 import { saveChapterMindmap } from '../../services/materialApi'
 import { getLearningFocus, type LearningFocusHook } from '../../services/coachApi'
-import { createNote, dismissNoteDiagnosisProbe, resolveNoteDiagnosisProbe, suggestNoteMetadata } from '../../services/noteApi'
+import { createNote, dismissNoteDiagnosisProbe, suggestNoteMetadata } from '../../services/noteApi'
 import { adoptServerNote } from '../../sync/adoptServerNote'
 import { mergeQuoteMetadata, type QuoteDraft } from './quoteMetadata'
 import { formatMonthDay, localDay } from '../../lib/dates'
@@ -568,6 +568,7 @@ export function CoachPage() {
       return
     }
     const hookId = searchParams.get('probe_hook_id') || undefined
+    const noteMatch = hookId?.match(/^chk:note_diag:([1-9]\d*)$/)
     const title = searchParams.get('probe_title') || ''
     const badge = searchParams.get('probe_badge') || tr('1 分钟回想')
     const role = searchParams.get('probe_role') === 'explore' ? 'explore' : 'check'
@@ -576,6 +577,7 @@ export function CoachPage() {
     const ctx = searchParams.get('context')
     setActiveProbe({
       hookId,
+      diagnosisProbeId: noteMatch ? Number(noteMatch[1]) : null,
       role,
       badge,
       title,
@@ -969,9 +971,6 @@ export function CoachPage() {
       })
       if (ok) {
         if (replyQuotes.length > 0) setReplyQuotes([])
-        if (activeProbe?.diagnosisProbeId) {
-          void resolveNoteDiagnosisProbe(activeProbe.diagnosisProbeId)
-        }
         if (activeProbe) setActiveProbe(null)
       }
       return ok

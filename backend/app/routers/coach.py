@@ -186,7 +186,13 @@ async def answer_opening_probe(body: OpeningProbeAnswerRequest,
                               current_user: User = Depends(get_current_user)):
     from app.services.coach_action_attempt_service import record_opening_probe_answer
     try:
-        result = await record_opening_probe_answer(db, current_user.id, **body.model_dump())
+        if body.hook_id.startswith("chk:note_diag:"):
+            from app.services.note_diagnosis_service import answer_note_probe
+            result = await answer_note_probe(db, current_user.id, hook_id=body.hook_id,
+                conversation_id=body.conversation_id, turn_id=body.turn_id,
+                user_answer=body.user_answer, prompt_question=body.prompt_question)
+        else:
+            result = await record_opening_probe_answer(db, current_user.id, **body.model_dump())
         await db.commit()
         return result
     except ValueError as exc:
@@ -438,7 +444,10 @@ async def get_nudges(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    return await list_coach_nudges(db, int(current_user.id), status=status, limit=limit)
+    from app.services.coach_intervention_service import visible_nudges
+    from app.utils.utc import utc_now_db
+    rows = await list_coach_nudges(db, int(current_user.id), status=status, limit=limit)
+    return await visible_nudges(db, int(current_user.id), rows, utc_now_db())
 
 
 @router.get("/learning/stats")

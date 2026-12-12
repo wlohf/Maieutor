@@ -19,23 +19,31 @@ import logging
 import re
 from datetime import datetime, timedelta
 from typing import Any, Optional
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import or_, select
-from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
 
 from app.ai.base import close_provider_safely
 from app.ai.factory import AIProviderFactory
+from app.config import settings
+from app.models.agent import AgentJob
 from app.models.coach import CoachPreference
+from app.models.goal import Goal
 from app.models.material import Chapter, Material
 from app.models.note import Note, NoteLink
 from app.models.note_diagnosis import NoteDiagnosisRecord
+from app.models.user import User
+from app.services.agent_budget_service import get_agent_kernel_daily_budget
+from app.services.coach_intervention_service import intervention_blocks, note_intents
 from app.services.coach_redline_service import guard_generated_copy
+from app.services.coach_time_service import is_quiet_time, local_day_utc_bounds
 from app.services.doc_role_service import is_authoritative_study_material
 from app.utils.prompt_safety import wrap_untrusted_context
-from app.utils.utc import to_utc, to_utc_iso, utc_now_db
+from app.utils.mutation_lock import lock_user_mutation
+from app.utils.utc import to_db_utc, to_utc, to_utc_iso, utc_now_db
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +52,7 @@ VALID_ISSUE_TYPES = frozenset({"deviation", "missing_boundary", "confusion", "no
 NIGHTLY_START_HOUR = 22
 NIGHTLY_END_HOUR = 6
 SCHEDULER_POLL_SECONDS = 1800  # Check every 30 minutes
+DIAGNOSIS_TIMEOUT_SECONDS = 20
 
 _CJK_TOKEN_RE = re.compile(r"[\u4e00-\u9fff]{2,6}")
 _ASCII_TOKEN_RE = re.compile(r"[A-Za-z][A-Za-z0-9_\-]{1,24}")
@@ -240,18 +249,58 @@ def sanitize_socratic_probe(probe_text: str) -> Optional[str]:
 
 
 async def _create_diagnosis_provider(db: AsyncSession, user_id: int):
-    for scenario in ("coach", "chat_main"):
-        try:
-            provider = await AIProviderFactory.create_provider(
-                db=db,
-                user_id=user_id,
-                scenario=scenario,
-            )
-            if provider is not None:
-                return provider
-        except Exception:
-            continue
-    return None
+    try:
+        return await AIProviderFactory.create_provider(db=db, user_id=user_id, scenario="coach")
+    except Exception as exc:
+        logger.info("Note diagnosis provider unavailable user=%s reason=%s", user_id, type(exc).__name__)
+        return None
+
+
+async def _diagnosis_zone(db, user_id):
+    pref = await db.get(CoachPreference, user_id)
+    if pref and not (pref.enabled and pref.sleep_consolidation_enabled and pref.ai_judgement_enabled):
+        return None
+    if not await db.scalar(select(User.is_active).where(User.id == user_id)):
+        return None
+    return (pref.time_zone if pref else None) or "Asia/Shanghai"
+
+
+async def _claim_diagnosis(db, user_id, note_id, digest, estimate):
+    """Use the existing study prep ledger: one bounded attempt per revision and local day."""
+    await lock_user_mutation(db, user_id)
+    now = utc_now_db()
+    zone = await _diagnosis_zone(db, user_id)
+    if not zone:
+        return None
+    day, _, _ = local_day_utc_bounds(now, time_zone=zone)
+    key = f"note-probe:{note_id}:{digest}:{day}"
+    prior = await db.scalar(select(AgentJob).where(AgentJob.user_id == user_id, AgentJob.run_key == key))
+    if prior:
+        if prior.status == "running" and prior.lease_expires_at and prior.lease_expires_at <= now:
+            prior.status, prior.finished_at, prior.lease_expires_at = "failed", now, None
+            prior.result = {**prior.result, "error": "lease_expired"}
+        return None
+    from app.services.study_brief_prep_service import DAILY_PREP_MODEL_CAP
+    utc_day = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    used = await db.scalar(select(func.count()).select_from(AgentJob).where(
+        AgentJob.user_id == user_id, AgentJob.agent == "study_brief_gen", AgentJob.started_at >= utc_day,
+        func.coalesce(AgentJob.result["usage"]["run_model_calls"].as_integer(), 1) > 0,
+        AgentJob.started_at < utc_day + timedelta(days=1)))
+    if used >= DAILY_PREP_MODEL_CAP:
+        logger.info("Note diagnosis skipped: prep_cap user=%s", user_id)
+        return None
+    budget = await get_agent_kernel_daily_budget(db, user_id, now=now,
+        model_call_limit=settings.AGENT_KERNEL_DAILY_MODEL_CALLS_PER_USER,
+        estimated_token_limit=settings.AGENT_KERNEL_DAILY_ESTIMATED_TOKENS_PER_USER)
+    if budget["remaining_model_calls"] < 1 or budget["remaining_estimated_tokens"] < estimate:
+        logger.info("Note diagnosis skipped: daily_budget user=%s", user_id)
+        return None
+    job = AgentJob(id=uuid4().hex, user_id=user_id, agent="study_brief_gen", task="note_probe",
+        scenario="note_diagnosis_v1", run_key=key, status="running", started_at=now,
+        lease_expires_at=now + timedelta(seconds=90), payload={"day": str(day)},
+        result={"usage": {"run_model_calls": 1, "run_estimated_total_tokens": estimate}})
+    db.add(job)
+    return job.id
 
 
 async def diagnose_note(
@@ -264,32 +313,33 @@ async def diagnose_note(
 ) -> Optional[NoteDiagnosisRecord]:
     """对照权威资料静默诊断单条笔记；无实质偏差时静默记录 no_issue。"""
     content = (note.content or "").strip()
-    if len(content) < MIN_NOTE_CHARS:
+    if note.user_id != user_id or len(content) < MIN_NOTE_CHARS or note.source_sync_state in {"missing", "conflict"}:
         return None
 
     content_hash = compute_note_hash(note.title, content)
-    existing = await db.scalar(
-        select(NoteDiagnosisRecord).where(
-            NoteDiagnosisRecord.user_id == user_id,
-            NoteDiagnosisRecord.note_id == int(note.id),
-            NoteDiagnosisRecord.note_content_hash == content_hash,
-        )
-    )
-    if existing is not None and not force:
-        return existing
-
-    evidence = await find_authoritative_material_evidence(db, user_id, note)
-    if evidence is None:
-        # Zero-hallucination rule: never diagnose without authoritative material grounding
-        return existing
-
-    if not allow_llm:
-        return existing
-
-    provider = await _create_diagnosis_provider(db, user_id)
+    sessions = async_sessionmaker(db.bind, expire_on_commit=False)
+    identity = select(NoteDiagnosisRecord).where(NoteDiagnosisRecord.user_id == user_id,
+        NoteDiagnosisRecord.note_id == int(note.id), NoteDiagnosisRecord.note_content_hash == content_hash)
+    async with sessions() as reader:
+        existing = await reader.scalar(identity)
+        if existing is not None and (not force or existing.status != "no_issue"):
+            return existing
+        if not allow_llm or not await _diagnosis_zone(reader, user_id):
+            return existing
+        live = await reader.scalar(select(Note).options(selectinload(Note.links)).where(
+            Note.user_id == user_id, Note.id == note.id))
+        if not live or compute_note_hash(live.title, live.content) != content_hash:
+            return existing
+        evidence = await find_authoritative_material_evidence(reader, user_id, live)
+        if evidence is None:
+            return existing
+        provider = await _create_diagnosis_provider(reader, user_id)
     if provider is None:
+        logger.info("Note diagnosis skipped: no_provider user=%s", user_id)
         return existing
 
+    job_id = error = None
+    actual_tokens, cost = 0, 0.0
     try:
         note_block = wrap_untrusted_context(
             "用户个人笔记（学习者输出）",
@@ -317,19 +367,73 @@ async def diagnose_note(
             '"note_excerpt": "笔记中的关键原句（<=140字）", "material_evidence": "权威资料中对应的关键原文（<=180字）", '
             '"socratic_probe": "反例/情景式引导提问", "internal_gap_summary": "一句话内部缺口说明"}'
         )
-        raw = await provider.chat(
+        from app.services.context_builder import estimate_tokens
+        estimate = estimate_tokens(system_prompt + note_block + material_block) + 900
+        async with sessions.begin() as claim:
+            job_id = await _claim_diagnosis(claim, user_id, note.id, content_hash, estimate)
+        if not job_id:
+            return existing
+        provider.max_output_tokens = min(int(getattr(provider, "max_output_tokens", 800) or 800), 800)
+        raw = await asyncio.wait_for(provider.chat(
             messages=[{"role": "user", "content": f"{note_block}\n\n{material_block}"}],
             system_prompt=system_prompt,
             temperature=0.15,
-        )
+        ), timeout=DIAGNOSIS_TIMEOUT_SECONDS)
         parsed = _extract_json_object(raw)
+        if not isinstance(parsed.get("has_issue"), bool):
+            raise ValueError("invalid_diagnosis")
     except Exception as exc:
-        logger.debug("Nightly note diagnosis failed for note #%s: %s", note.id, exc)
-        return existing
+        error = type(exc).__name__
+        logger.warning("Note diagnosis failed note=%s reason=%s", note.id, error)
+        if not job_id:
+            return existing
     finally:
+        if job_id:
+            try:
+                usage = provider.get_last_usage()
+                if isinstance(usage, dict):
+                    actual_tokens = max(0, int(usage.get("total_tokens") or 0))
+                    cost = max(0.0, float(usage.get("configured_cost_usd") or 0))
+            except Exception:
+                pass
         await close_provider_safely(provider)
 
-    has_issue = bool(parsed.get("has_issue"))
+    async with sessions.begin() as writer:
+        await lock_user_mutation(writer, user_id)
+        job = await writer.get(AgentJob, job_id)
+        if job is None or job.status != "running":
+            return existing
+        now = utc_now_db()
+        zone = await _diagnosis_zone(writer, user_id)
+        if (not zone or now >= job.lease_expires_at or
+                str(local_day_utc_bounds(now, time_zone=zone)[0]) != job.payload["day"]):
+            error = error or "stale_or_revoked"
+        job.finished_at, job.lease_expires_at = now, None
+        latest = await writer.scalar(select(Note).options(selectinload(Note.links)).where(
+            Note.user_id == user_id, Note.id == note.id))
+        if not error and (not latest or latest.source_sync_state in {"missing", "conflict"}
+                or compute_note_hash(latest.title, latest.content) != content_hash
+                or await find_authoritative_material_evidence(writer, user_id, latest) != evidence):
+            error = "source_changed"
+        job.status = "failed" if error else "completed"
+        job.result = {"usage": {"run_model_calls": 1, "run_estimated_total_tokens": max(estimate, actual_tokens),
+            "run_actual_usage_calls": int(actual_tokens > 0), "run_actual_total_tokens": actual_tokens,
+            "run_configured_cost_usd": cost}, "error": error}
+        if error:
+            return existing
+        current = await writer.scalar(identity)
+        if current and (not force or current.status != "no_issue"):
+            return current
+        record = current or NoteDiagnosisRecord(user_id=user_id, note_id=note.id,
+                                                 note_content_hash=content_hash, created_at=now)
+        _apply_diagnosis(record, latest, evidence, parsed)
+        writer.add(record)
+        await writer.flush()
+        return record
+
+
+def _apply_diagnosis(record, note, evidence, parsed):
+    has_issue = parsed["has_issue"]
     issue_type = str(parsed.get("issue_type") or "none").strip().lower()
     if issue_type not in VALID_ISSUE_TYPES:
         issue_type = "none"
@@ -337,56 +441,28 @@ async def diagnose_note(
     probe = sanitize_socratic_probe(str(parsed.get("socratic_probe") or "")) if has_issue else None
     note_excerpt = str(parsed.get("note_excerpt") or "").strip()[:280] or None
     mat_evidence = str(parsed.get("material_evidence") or "").strip()[:360] or None
+    if mat_evidence and mat_evidence not in evidence["excerpt"]:
+        mat_evidence = mat_evidence.rstrip("。.!！")
     gap_summary = str(parsed.get("internal_gap_summary") or "").strip()[:300] or None
 
     # Require both grounded material evidence and a clean Socratic probe to surface
-    if not (has_issue and issue_type != "none" and probe and mat_evidence):
+    if not (has_issue and issue_type != "none" and probe and mat_evidence and mat_evidence in evidence["excerpt"]):
         status = "no_issue"
         issue_type = "none"
         probe = None
+        mat_evidence = None
     else:
         status = "probe_ready"
 
-    if existing is not None:
-        existing.note_title = (note.title or "未命名笔记")[:200]
-        existing.status = status
-        existing.issue_type = issue_type
-        existing.note_excerpt = note_excerpt
-        existing.material_id = evidence["material_id"]
-        existing.material_title = evidence["material_title"][:255]
-        existing.material_evidence = mat_evidence
-        existing.socratic_probe = probe
-        existing.internal_gap_summary = gap_summary
-        await db.flush()
-        return existing
-
-    record = NoteDiagnosisRecord(
-        user_id=user_id,
-        note_id=int(note.id),
-        note_title=(note.title or "未命名笔记")[:200],
-        note_content_hash=content_hash,
-        status=status,
-        issue_type=issue_type,
-        note_excerpt=note_excerpt,
-        material_id=evidence["material_id"],
-        material_title=evidence["material_title"][:255],
-        material_evidence=mat_evidence,
-        socratic_probe=probe,
-        internal_gap_summary=gap_summary,
-    )
-    try:
-        async with db.begin_nested():
-            db.add(record)
-            await db.flush()
-        return record
-    except IntegrityError:
-        return await db.scalar(
-            select(NoteDiagnosisRecord).where(
-                NoteDiagnosisRecord.user_id == user_id,
-                NoteDiagnosisRecord.note_id == int(note.id),
-                NoteDiagnosisRecord.note_content_hash == content_hash,
-            )
-        )
+    record.note_title = (note.title or "未命名笔记")[:200]
+    record.status = status
+    record.issue_type = issue_type
+    record.note_excerpt = note_excerpt if note_excerpt and note_excerpt in note.content else None
+    record.material_id = evidence["material_id"]
+    record.material_title = evidence["material_title"][:255]
+    record.material_evidence = mat_evidence
+    record.socratic_probe = probe
+    record.internal_gap_summary = gap_summary
 
 
 async def diagnose_recent_notes_for_user(
@@ -399,20 +475,17 @@ async def diagnose_recent_notes_for_user(
 ) -> dict[str, Any]:
     """扫描用户近期新建/修改的个人笔记并生成次日苏格拉底探针（幂等去重）。"""
     since = utc_now_db() - timedelta(hours=max(1, lookback_hours))
-    notes = list(
-        (
-            await db.scalars(
-                select(Note)
-                .options(selectinload(Note.links))
-                .where(
-                    Note.user_id == user_id,
-                    or_(Note.updated_at >= since, Note.created_at >= since),
-                )
-                .order_by(Note.updated_at.desc(), Note.id.desc())
-                .limit(max(1, limit))
-            )
-        ).all()
-    )
+    sessions = async_sessionmaker(db.bind, expire_on_commit=False)
+    async with sessions() as reader:
+        if not await _diagnosis_zone(reader, user_id):
+            return {"scanned": 0, "probes_created": 0, "probes": []}
+        notes = list(await reader.scalars(select(Note).where(Note.user_id == user_id,
+            or_(Note.updated_at >= since, Note.created_at >= since),
+            or_(Note.source_sync_state.is_(None), Note.source_sync_state == "active"))
+            .order_by(Note.updated_at.desc(), Note.id.desc()).limit(max(1, limit))))
+        prior = {(row.note_id, row.note_content_hash): row for row in await reader.scalars(
+            select(NoteDiagnosisRecord).where(NoteDiagnosisRecord.user_id == user_id,
+                NoteDiagnosisRecord.note_id.in_([n.id for n in notes])))}
     scanned = 0
     probes_created = 0
     ready_records: list[NoteDiagnosisRecord] = []
@@ -422,15 +495,9 @@ async def diagnose_recent_notes_for_user(
         if len(content) < MIN_NOTE_CHARS:
             continue
         content_hash = compute_note_hash(note.title, content)
-        already = await db.scalar(
-            select(NoteDiagnosisRecord).where(
-                NoteDiagnosisRecord.user_id == user_id,
-                NoteDiagnosisRecord.note_id == int(note.id),
-                NoteDiagnosisRecord.note_content_hash == content_hash,
-            )
-        )
+        already = prior.get((note.id, content_hash))
         if already is not None:
-            if already.status in ("probe_ready", "surfaced") and already.socratic_probe:
+            if already.status == "probe_ready" and already.socratic_probe:
                 ready_records.append(already)
             continue
 
@@ -453,53 +520,77 @@ async def list_active_note_probes(
     *,
     limit: int = 3,
     max_age_days: int = 7,
+    now: datetime | None = None,
+    primary: dict | None = None,
 ) -> list[NoteDiagnosisRecord]:
-    """返回仍有效（未忽略、未解决、且笔记内容哈希仍一致）的次日笔记苏格拉底探针。"""
-    cutoff = utc_now_db() - timedelta(days=max_age_days)
-    rows = list(
-        (
-            await db.scalars(
-                select(NoteDiagnosisRecord)
-                .where(
-                    NoteDiagnosisRecord.user_id == user_id,
-                    NoteDiagnosisRecord.status.in_(("probe_ready", "surfaced")),
-                    NoteDiagnosisRecord.socratic_probe.is_not(None),
-                    NoteDiagnosisRecord.created_at >= cutoff,
-                )
-                .order_by(NoteDiagnosisRecord.created_at.desc(), NoteDiagnosisRecord.id.desc())
-                .limit(limit * 3)
-            )
-        ).all()
-    )
+    """Read-only prep candidates, never a second intervention or evidence of failure."""
+    moment = to_db_utc(now) if now else utc_now_db()
+    primary = primary or {}
+    if limit <= 0 or primary.get("priority_tier") == "P1" or primary.get("kind") == "review_due":
+        return []
+    pref = await db.get(CoachPreference, user_id)
+    zone = (pref.time_zone if pref else None) or "UTC"
+    if pref and (not pref.enabled or not pref.sleep_consolidation_enabled or not pref.ai_judgement_enabled
+                 or is_quiet_time(moment, time_zone=zone, start=pref.quiet_hours_start, end=pref.quiet_hours_end)):
+        return []
+    stmt = _valid_probe_query(user_id, moment, max_age_days).where(NoteDiagnosisRecord.status == "probe_ready")
+    if primary.get("material_id"):
+        stmt = stmt.where(NoteDiagnosisRecord.material_id == primary["material_id"])
+    if primary.get("chapter_id"):
+        stmt = stmt.where(or_(Note.chapter_id == primary["chapter_id"], Note.id.in_(select(NoteLink.note_id).where(
+            NoteLink.link_type == "chapter", NoteLink.link_id == primary["chapter_id"]))))
+    if primary.get("goal_id"):
+        goal = await db.scalar(select(Goal).where(Goal.user_id == user_id, Goal.id == primary["goal_id"],
+                                                  Goal.status == "active"))
+        if goal is None:
+            return []
+        linked = select(NoteLink.note_id).where(NoteLink.link_type == "goal", NoteLink.link_id == goal.id)
+        unbound = ~select(NoteLink.id).where(NoteLink.note_id == Note.id, NoteLink.link_type == "goal").exists()
+        stmt = stmt.where(or_(Note.id.in_(linked), unbound & (Note.material_id == goal.material_id)
+                             & (NoteDiagnosisRecord.material_id == goal.material_id)))
+    if primary.get("conversation_id") and not primary.get("material_id") and not primary.get("goal_id"):
+        stmt = stmt.where(Note.id.in_(select(NoteLink.note_id).where(
+            NoteLink.link_type == "conversation", NoteLink.link_id == primary["conversation_id"])))
+    rows = (await db.execute(stmt.order_by(NoteDiagnosisRecord.created_at.desc(), NoteDiagnosisRecord.id.desc()))).all()
     if not rows:
         return []
-
-    note_ids = list({int(r.note_id) for r in rows})
-    notes_by_id = {
-        int(n.id): n
-        for n in (
-            await db.scalars(
-                select(Note).where(Note.user_id == user_id, Note.id.in_(note_ids))
-            )
-        ).all()
-    }
-
+    blocked = await intervention_blocks(db, user_id, moment, time_zone=zone, primary=primary)
+    identities = await note_intents(db, user_id, {row.note_id for row, *_ in rows})
     active: list[NoteDiagnosisRecord] = []
-    seen_notes: set[int] = set()
-    for row in rows:
-        note = notes_by_id.get(int(row.note_id))
-        if note is None:
+    seen = set(blocked)
+    for row, title, content, doc_role in rows:
+        keys = identities[row.note_id]
+        if not keys.isdisjoint(seen) or not _valid_probe(row, title, content, doc_role):
             continue
-        # Auto-retire stale probe if the user already revised the note!
-        if compute_note_hash(note.title, note.content) != row.note_content_hash:
-            continue
-        if int(row.note_id) in seen_notes:
-            continue
-        seen_notes.add(int(row.note_id))
+        seen.update(keys)
         active.append(row)
         if len(active) >= limit:
             break
     return active
+
+
+def _valid_probe_query(user_id: int, moment: datetime, max_age_days: int = 7):
+    return (select(NoteDiagnosisRecord, Note.title, Note.content, Material.doc_role)
+            .join(Note, Note.id == NoteDiagnosisRecord.note_id)
+            .join(Material, Material.id == NoteDiagnosisRecord.material_id)
+            .where(NoteDiagnosisRecord.user_id == user_id, Note.user_id == user_id, Material.user_id == user_id,
+                   or_(Note.source_sync_state.is_(None), Note.source_sync_state == "active"),
+                   or_(Material.updated_at.is_(None), Material.updated_at <= NoteDiagnosisRecord.created_at),
+                   NoteDiagnosisRecord.socratic_probe.is_not(None), NoteDiagnosisRecord.material_evidence.is_not(None),
+                   NoteDiagnosisRecord.created_at.between(moment - timedelta(days=max_age_days), moment)))
+
+
+def _valid_probe(row, title, content, doc_role) -> bool:
+    return bool(is_authoritative_study_material(doc_role) and row.material_evidence.strip()
+                and compute_note_hash(title, content) == row.note_content_hash
+                and sanitize_socratic_probe(row.socratic_probe))
+
+
+async def _locked_probe(db, user_id, probe_id, now):
+    await lock_user_mutation(db, user_id)
+    result = (await db.execute(_valid_probe_query(user_id, now).where(NoteDiagnosisRecord.id == probe_id)
+                               .execution_options(populate_existing=True))).one_or_none()
+    return result[0] if result and _valid_probe(*result) else None
 
 
 async def update_note_probe_status(
@@ -508,22 +599,73 @@ async def update_note_probe_status(
     probe_id: int,
     new_status: str,
 ) -> Optional[NoteDiagnosisRecord]:
-    row = await db.scalar(
-        select(NoteDiagnosisRecord).where(
-            NoteDiagnosisRecord.id == probe_id,
-            NoteDiagnosisRecord.user_id == user_id,
-        )
-    )
-    if row is None:
+    """Navigation is never an answer, including the legacy /resolve request."""
+    if new_status not in {"surfaced", "dismissed"}:
+        raise ValueError("invalid_note_probe_transition")
+    now = utc_now_db()
+    row = await _locked_probe(db, user_id, probe_id, now)
+    if row is None or row.status not in {"probe_ready", "surfaced", new_status}:
+        return None
+    if new_status == "surfaced" and not await _diagnosis_zone(db, user_id):
         return None
     row.status = new_status
-    now = utc_now_db()
-    if new_status == "surfaced" and row.surfaced_at is None:
-        row.surfaced_at = now
-    elif new_status in ("resolved", "dismissed"):
-        row.resolved_at = now
+    row.surfaced_at = row.surfaced_at or now
     await db.flush()
     return row
+
+
+async def answer_note_probe(db: AsyncSession, user_id: int, *, hook_id: str, conversation_id: int,
+                            turn_id: str, user_answer: str, prompt_question: str | None) -> dict:
+    """Verify the persisted, quoted opening turn before consuming a note candidate."""
+    from app.models.chat import ChatConversation, ChatMessage
+    from app.models.learning_event import LearningEvent
+    from app.services.coach_action_attempt_service import record_opening_probe_answer
+    from app.services.learning_event_service import CanonicalEventType
+
+    match = re.fullmatch(r"chk:note_diag:([1-9][0-9]{0,17})", hook_id)
+    if not match or not user_answer.strip() or not prompt_question:
+        raise ValueError("invalid_note_probe_answer")
+    now = utc_now_db()
+    row = await _locked_probe(db, user_id, int(match[1]), now)
+    if (row is None or row.status not in {"probe_ready", "surfaced", "resolved"}
+            or prompt_question not in {row.socratic_probe, row.socratic_probe[:140]}):
+        raise ValueError("stale_note_probe")
+    message = await db.scalar(select(ChatMessage.content).join(ChatConversation).where(
+        ChatConversation.user_id == user_id, ChatConversation.is_archived.is_(False),
+        ChatConversation.id == conversation_id, ChatMessage.turn_id == turn_id,
+        ChatMessage.role == "user", ChatMessage.status == "completed", ChatMessage.created_at >= row.created_at))
+    heading, _, response = (message or "").partition("\n\n")
+    answer = user_answer.strip()
+    prefix = response.strip().removesuffix(answer)
+    # The composer can insert quoted excerpts and an optional context label
+    # before the user's text. A suffix of an unrelated message isn't a reply.
+    bound_answer = not prefix or prefix.endswith("\n\n") or re.search(r"(?:^|\n\n)关于「[^\n]+」：$", prefix)
+    if (heading not in {f"> 教练开场问题：{prompt_question}", f"> Coach opening prompt：{prompt_question}"}
+            or not response.strip().endswith(answer) or not bound_answer or answer == prompt_question
+            or answer.casefold().strip("。.!！") in {"skip", "pass", "later", "跳过", "略过", "先略过", "稍后", "暂不探讨"}
+            or not any(line.strip() and not line.lstrip().startswith(">") for line in answer.splitlines())):
+        raise ValueError("unverified_note_probe_answer")
+    previous = await db.scalar(select(LearningEvent).where(
+        LearningEvent.user_id == user_id, LearningEvent.event_type == CanonicalEventType.COACH_PROBE_ANSWERED,
+        LearningEvent.event_data["turn_id"].as_string() == turn_id))
+    if previous is not None and (previous.event_data.get("hook_id") != hook_id
+                                 or previous.event_data.get("conversation_id") != conversation_id):
+        raise ValueError("probe_turn_already_used")
+    if row.status == "resolved" and previous is None:
+        raise ValueError("note_probe_already_answered")
+    result = await record_opening_probe_answer(db, user_id, hook_id=hook_id, conversation_id=conversation_id,
+                                               turn_id=turn_id, user_answer=user_answer, now=now)
+    # The note comparison can be expanded before submission. It is a response,
+    # not evidence that the learner answered independently or passed a test.
+    if not result["idempotent"]:
+        event = await db.get(LearningEvent, result["event_id"])
+        event.event_data = {**event.event_data, "hint_exposure": "unknown"}
+    result["hint_exposure"] = "unknown"
+    row.surfaced_at = row.surfaced_at or now
+    row.resolved_at = row.resolved_at or now
+    row.status = "resolved"
+    await db.flush()
+    return result
 
 
 def serialize_diagnosis_probe(row: NoteDiagnosisRecord) -> dict[str, Any]:
@@ -581,15 +723,14 @@ async def run_nightly_note_diagnosis_cycle(
     for uid in user_ids:
         try:
             async with session_maker() as db:
-                pref = await db.get(CoachPreference, int(uid))
-                if pref is not None and getattr(pref, "sleep_consolidation_enabled", True) is False:
+                tz_name = await _diagnosis_zone(db, int(uid))
+                if not tz_name:
                     continue
-                tz_name = getattr(pref, "time_zone", None) if pref is not None else "Asia/Shanghai"
                 if not ignore_window and not _in_nightly_window(moment, tz_name):
                     continue
                 users_checked += 1
-                res = await diagnose_recent_notes_for_user(db, int(uid), lookback_hours=48, limit=5)
                 await db.commit()
+                res = await diagnose_recent_notes_for_user(db, int(uid), lookback_hours=48, limit=5)
                 total_scanned += res["scanned"]
                 total_probes += res["probes_created"]
         except asyncio.CancelledError:

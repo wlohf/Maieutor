@@ -3,59 +3,64 @@ import { useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowRight, BookOpen, FileText, Sparkles, X } from 'lucide-react'
 import { useAuthStore } from '../../stores/authStore'
+import { apiFetch } from '../../services/apiClient'
 import {
   dismissNoteDiagnosisProbe,
   listNoteDiagnosisProbes,
-  resolveNoteDiagnosisProbe,
   type NoteDiagnosisProbe,
 } from '../../services/noteApi'
 import { Button, IconButton, toast } from '../../ui'
 import s from './NoteMorningProbeCard.module.css'
 
-export function NoteMorningProbeCard() {
+export function NoteMorningProbeCard({ probe: selected }: { probe?: NoteDiagnosisProbe | null }) {
   const userId = useAuthStore(st => st.user?.id ?? null)
   const navigate = useNavigate()
   const qc = useQueryClient()
   const [busyId, setBusyId] = useState<number | null>(null)
+  const [hiddenId, setHiddenId] = useState<number | null>(null)
 
   const query = useQuery({
     queryKey: ['today', 'note-diagnosis-probes', userId],
-    queryFn: () => listNoteDiagnosisProbes(2),
-    enabled: userId != null,
+    queryFn: () => listNoteDiagnosisProbes(1),
+    enabled: userId != null && selected === undefined,
     staleTime: 60_000,
     retry: false,
   })
 
-  const probe: NoteDiagnosisProbe | undefined = query.data?.[0]
-  if (!probe || !probe.socratic_probe) return null
+  const probe = selected === undefined ? query.data?.[0] : selected
+  if (!userId || !probe?.socratic_probe || probe.status !== 'probe_ready' || probe.id === hiddenId) return null
 
-  const handleDismiss = async () => {
+  const takeAction = async (discuss: boolean) => {
     setBusyId(probe.id)
     try {
-      await dismissNoteDiagnosisProbe(probe.id)
+      if (discuss) {
+        const { item } = await apiFetch<{ item: NoteDiagnosisProbe }>(
+          `/api/notes/diagnosis-probes/${probe.id}/surface`, { method: 'POST' },
+        )
+        if (item.id !== probe.id || item.status !== 'surfaced' || !item.socratic_probe) throw new Error()
+        if (useAuthStore.getState().user?.id !== userId) return
+        navigate(`/?${new URLSearchParams({
+          probe: item.socratic_probe,
+          probe_hook_id: `chk:note_diag:${item.id}`,
+          probe_title: item.note_title,
+          probe_badge: '来自昨日笔记的思考',
+          probe_role: 'check',
+        })}`)
+      } else if (!await dismissNoteDiagnosisProbe(probe.id)) {
+        throw new Error()
+      }
+      setHiddenId(probe.id)
       qc.setQueryData<NoteDiagnosisProbe[]>(
         ['today', 'note-diagnosis-probes', userId],
         prev => (prev ?? []).filter(item => item.id !== probe.id),
       )
       void qc.invalidateQueries({ queryKey: ['coach', 'focus'] })
+      void qc.invalidateQueries({ queryKey: ['today', 'primary-action'] })
     } catch {
       toast.error('操作失败，请稍后重试')
     } finally {
       setBusyId(null)
     }
-  }
-
-  const handleDiscuss = () => {
-    void resolveNoteDiagnosisProbe(probe.id)
-    const contextParts = [
-      `来自昨日个人笔记《${probe.note_title || '未命名笔记'}》的思考`,
-      probe.note_excerpt ? `笔记原句：「${probe.note_excerpt}」` : '',
-      probe.material_title ? `关联权威资料：《${probe.material_title}》` : '',
-    ].filter(Boolean)
-    const askPrompt =
-      `昨天我写了笔记《${probe.note_title || '个人笔记'}》，你提出了一个很有意思的反例/场景问题：「${probe.socratic_probe}」。`
-      + '请先听我说说我的直觉，再用苏格拉底追问带我把边界理清楚，先别直接给答案。'
-    navigate(`/?${new URLSearchParams({ ask: askPrompt, context: contextParts.join(' · ') })}`)
   }
 
   return (
@@ -73,7 +78,7 @@ export function NoteMorningProbeCard() {
           label="暂不探讨"
           size="sm"
           disabled={busyId === probe.id}
-          onClick={() => void handleDismiss()}
+          onClick={() => void takeAction(false)}
         >
           <X />
         </IconButton>
@@ -108,7 +113,7 @@ export function NoteMorningProbeCard() {
       )}
 
       <footer className={s.actions}>
-        <Button size="sm" variant="primary" icon={<ArrowRight />} onClick={handleDiscuss}>
+        <Button size="sm" variant="primary" icon={<ArrowRight />} disabled={busyId === probe.id} onClick={() => void takeAction(true)}>
           和教练聊聊这个场景
         </Button>
         <Button
@@ -123,7 +128,7 @@ export function NoteMorningProbeCard() {
           size="sm"
           variant="ghost"
           loading={busyId === probe.id}
-          onClick={() => void handleDismiss()}
+          onClick={() => void takeAction(false)}
         >
           先略过
         </Button>

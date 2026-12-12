@@ -161,7 +161,7 @@ export function TodayPage() {
 
   const pageRef = useRef<HTMLDivElement | null>(null)
   useSoftReveal(pageRef, [data.loading])
-  const primaryTitle = data.plan.candidates[0]?.title ?? data.ctx.data?.active_goal?.title ?? null
+  const primaryTitle = primaryAction.data?.primary_action.title ?? data.plan.candidates[0]?.title ?? data.ctx.data?.active_goal?.title ?? null
   const setCompanionContext = useCompanion(st => st.setContext)
   useEffect(() => {
     setCompanionContext(primaryTitle)
@@ -193,13 +193,13 @@ export function TodayPage() {
       <TodayDataNotices data={data} />
 
       <TodayPrimaryActionCard data={primaryAction.data} loading={primaryAction.isLoading} />
-      <NoteMorningProbeCard />
 
       <details className={s.secondaryDetails}>
         <summary className={s.secondarySummary}>
           <span>{tr('展开今日更多细节（待办 · 专注热力图 · 项目进度 · 学习交接）')}</span>
         </summary>
         <div className={s.secondaryBody}>
+          {primaryAction.data?.primary_action.kind !== 'due_retest' && <NoteMorningProbeCard />}
           <div className={s.bentoGrid} data-reveal>
             <div className={s.colMain}>
               <TodayTasksCard

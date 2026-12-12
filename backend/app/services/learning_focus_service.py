@@ -97,7 +97,7 @@ async def _hooks(db, uid, moment, primary, retest, *, prefer_check=False):
     if not check:
         from app.services.note_diagnosis_service import list_active_note_probes
 
-        note_probes = await list_active_note_probes(db, uid, limit=2)
+        note_probes = await list_active_note_probes(db, uid, limit=2, primary=primary, now=moment)
         for np in note_probes:
             evidence_lbl = f"对比《{(np.material_title or '')[:18]}》" if np.material_title else "昨日笔记复盘"
             hook = candidate_hook(

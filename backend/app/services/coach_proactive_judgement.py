@@ -15,6 +15,7 @@ from uuid import uuid4
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.ai.base import close_provider_safely
 from app.config import settings
 from app.models.agent import AgentJob
 from app.models.coach import CoachNudge, CoachPreference
@@ -22,6 +23,7 @@ from app.models.goal import Goal, Task
 from app.models.learning_event import LearningEvent
 from app.models.progress import OutputEvaluation
 from app.models.session import StudySession
+from app.services.coach_intervention_service import intent_keys, intervention_blocks
 from app.services.coach_preference_service import coach_preferences_to_dict
 from app.services.coach_redline_service import guard_generated_copy
 from app.services.coach_time_service import local_day_utc_bounds, quiet_hours_end_utc
@@ -175,7 +177,11 @@ async def additional_rule_candidates(db: AsyncSession, user_id: int, now: dateti
         .where(OutcomeRetest.user_id == user_id, Goal.user_id == user_id,
                Goal.status == "active", OutcomeRetest.status.in_(("scheduled", "needs_question")))
         .order_by(OutcomeRetest.id))
+    from app.services.learning_friction_service import friction_blocks
+    stopped = await friction_blocks(db, user_id, now)
     for row in retests:
+        if f"retest:{row.id}" in stopped or f"task:{row.task_id}" in stopped:
+            continue
         readiness = await retest_readiness(db, row, today=day)
         if readiness["ready"] and not readiness["pending_remediation"] and await live_retest_question(db, row):
             candidates.append(_candidate(
@@ -469,9 +475,22 @@ async def rule_candidates(db: AsyncSession, user_id: int, now: datetime,
             choice["source_items"] = [{"type": "concept", "id": p["concept_id"],
                 "title": p["concept_name"], "route": f"/mastery?view=concepts&concept={p['concept_id']}"}]
     inspiring = {"knowledge_bridge", "stuck_micro_probe", "momentum_spark", "repeated_stuck"}
-    return sorted(choices, key=lambda c: -(
+    ranked = sorted(choices, key=lambda c: -(
         float(c["payload"].get("score") or 0.4) +
-        (0.18 if c["focus_match"] and c["kind"] in inspiring else 0)))[:MAX_CANDIDATES]
+        (0.18 if c["focus_match"] and c["kind"] in inspiring else 0)))
+    if not ranked:
+        return []
+    # Do not spend a judgement call on a closed or already presented intent.
+    seen = set(await intervention_blocks(db, user_id, now, time_zone=zone))
+    selected = []
+    for choice in ranked:
+        keys = intent_keys(choice["payload"])
+        if keys.isdisjoint(seen):
+            selected.append(choice)
+            seen.update(keys)
+        if len(selected) == MAX_CANDIDATES:
+            break
+    return selected
 
 
 async def _reserve_model_call(db: AsyncSession, user_id: int, now: datetime,
@@ -691,6 +710,15 @@ async def prepare_proactive_judgement(session_factory, user_id: int,
         if quiet_hours_end_utc(current, time_zone=zone, start=prefs.get("quiet_hours_start"),
                              end=prefs.get("quiet_hours_end")):
             return None
+        from app.services.coach_proactivity_service import nudge_cap, proactive_policy_context
+        context = await proactive_policy_context(db, user_id, current, time_zone=zone)
+        if context["today_proactive_count"] >= nudge_cap(prefs):
+            return None
+        cooldown = timedelta(minutes=max(0, int(prefs.get("min_minutes_between_nudges") or 0)))
+        if any(nudge["channel"] != "silent_prep" and (nudge["window_key"] == window["id"] or
+                to_db_utc(datetime.fromisoformat(nudge["created_at"].replace("Z", "+00:00"))) + cooldown > current)
+               for nudge in context["recent_nudges"]):
+            return None
         candidates = await rule_candidates(db, user_id, current, zone)
         if not candidates:
             return None
@@ -701,7 +729,10 @@ async def prepare_proactive_judgement(session_factory, user_id: int,
             provider = await AIProviderFactory.create_provider(
                 db=db, user_id=user_id, scenario="chat",
             )
-        except (ValueError, LookupError):
+        except (ValueError, LookupError, TimeoutError, OSError) as exc:
+            log.info("proactive provider unavailable user_id=%s reason=%s", user_id, type(exc).__name__)
+            return None
+        if provider is None:
             return None
         locale = await user_locale(db, user_id)
         candidate_kinds = {str(c.get("kind") or c.get("event_type") or "") for c in candidates}
@@ -748,6 +779,7 @@ async def prepare_proactive_judgement(session_factory, user_id: int,
             db, user_id, current, zone, window["id"], level, estimated_tokens,
         )
         if reserved is None:
+            await close_provider_safely(provider)
             return None
         job_id = reserved.id
         await db.commit()
@@ -793,6 +825,7 @@ async def prepare_proactive_judgement(session_factory, user_id: int,
             usage = usage_reader() if callable(usage_reader) else {}
         except Exception:
             usage = {}
+        await close_provider_safely(provider)
         await _settle(session_factory, user_id, job_id, success, validated, error,
                       provider_usage=usage if isinstance(usage, dict) else {})
     if validated is None:

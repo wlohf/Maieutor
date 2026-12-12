@@ -137,6 +137,9 @@ async def evaluate_coach_event(
                        evening_window=bool(current_window and "evening" in current_window["kinds"]))
         event["payload"] = payload
         context = await proactive_policy_context(db, user_id, now, time_zone=active_preferences.get("time_zone") or "UTC")
+        from app.services.coach_intervention_service import intervention_blocks
+        context["intervention_blocks"] = await intervention_blocks(
+            db, user_id, now, time_zone=active_preferences.get("time_zone") or "UTC")
         _, day_start, day_end = local_day_utc_bounds(now, time_zone=active_preferences.get("time_zone"))
         context["today_proactive_count"] = sum(1 for n in context["recent_nudges"] if n["proactive"] and n.get("channel") != "silent_prep" and
             day_start <= to_db_utc(datetime.fromisoformat(n["created_at"].replace("Z", "+00:00"))) < day_end)
@@ -162,6 +165,8 @@ async def evaluate_coach_event(
         policy["proactive"] = {"source": "automatic", "origin": str(event.get("source") or "unknown"), "concept_id": (event.get("payload") or {}).get("concept_id"),
             "candidate_kind": (event.get("payload") or {}).get("candidate_kind"),
             "commitment_id": (event.get("payload") or {}).get("commitment_id"),
+            **{key: payload[key] for key in ("review_schedule_id", "review_id", "retest_id", "card_id", "note_id", "diagnosis_probe_id")
+               if isinstance(payload.get(key), int)},
             "goal_id": (event.get("payload") or {}).get("goal_id"),
             "task_id": (event.get("payload") or {}).get("task_id"),
             "delivery_mode": "silent_prep" if policy.get("channel") == "silent_prep" else "suggest",

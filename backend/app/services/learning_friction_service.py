@@ -1,17 +1,20 @@
 """Persistent, tenant-scoped friction feedback. Never writes ability evidence."""
 from datetime import datetime, timedelta
 import re
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.goal import Goal, Task
 from app.models.outcome import OutcomeRetest
-from app.models.coach import CoachNudge
+from app.models.coach import CoachNudge, CoachPreference
 from app.models.learning_event import LearningEvent
+from app.services.coach_time_service import is_quiet_time
 from app.services.learning_event_service import CanonicalEventType, record_learning_event
 from app.services.learning_recommendation_service import compute_active_focus
-from app.utils.utc import to_db_utc, to_utc_iso, utc_now_db
+from app.utils.mutation_lock import lock_user_mutation
+from app.utils.utc import to_db_utc, to_utc, to_utc_iso, utc_now_db
 
 FRICTION_ESCAPE_COOLDOWN_HOURS = 48
 ACTION_EVENTS = {
@@ -19,6 +22,25 @@ ACTION_EVENTS = {
     "opt_out": CanonicalEventType.COACH_FRICTION_OPT_OUT,
     "confirm_obstacle": CanonicalEventType.COACH_FRICTION_CONFIRMED,
 }
+
+
+async def friction_blocks(db: AsyncSession, user_id: int, now: datetime) -> dict[str, str]:
+    """An opt-out is tied to the commitment, not the presenting skill or channel."""
+    moment = to_db_utc(now)
+    rows = await db.execute(select(LearningEvent.event_type, LearningEvent.event_data).where(
+        LearningEvent.user_id == user_id, LearningEvent.source == "coach", LearningEvent.timestamp <= moment,
+        (LearningEvent.event_type == ACTION_EVENTS["opt_out"]) |
+        ((LearningEvent.event_type == ACTION_EVENTS["escape_used"]) &
+         (LearningEvent.timestamp > moment - timedelta(hours=FRICTION_ESCAPE_COOLDOWN_HOURS)))))
+    blocked = {}
+    for event_type, data in rows:
+        cid = (data or {}).get("commitment_id")
+        if cid:
+            if event_type == ACTION_EVENTS["opt_out"]:
+                blocked[cid] = "commitment_opted_out"
+            else:
+                blocked.setdefault(cid, "commitment_cooldown")
+    return blocked
 
 
 async def record_friction_action(db: AsyncSession, user_id: int, *, commitment_id: str,
@@ -32,6 +54,7 @@ async def record_friction_action(db: AsyncSession, user_id: int, *, commitment_i
     match = re.fullmatch(r"(task|retest):([1-9][0-9]*)", commitment_id)
     if not match:
         raise ValueError("Invalid commitment_id")
+    await lock_user_mutation(db, user_id)
     kind, ident = match[1], int(match[2])
     if kind == "task":
         row = await db.scalar(select(Task).join(Goal, Goal.id == Task.goal_id).where(
@@ -54,7 +77,7 @@ async def record_friction_action(db: AsyncSession, user_id: int, *, commitment_i
                                 event_category="coach", payload=payload, occurred_at=current)
     result = {"ok": True, "commitment_id": commitment_id, "action": action}
     if action == "escape_used":
-        result["cooldown_until"] = to_utc_iso(current + timedelta(hours=48))
+        result["cooldown_until"] = to_utc_iso(current + timedelta(hours=FRICTION_ESCAPE_COOLDOWN_HOURS))
     elif action == "opt_out":
         result["opted_out"] = True
     else:
@@ -81,9 +104,13 @@ async def evaluate_commitment_friction(db: AsyncSession, user_id: int, *,
         return {**none, "opted_out": True, "reason": "已关闭该承诺的破冰建议"}
     recent = [e for e in events if e.timestamp >= moment - timedelta(days=7)]
     escapes = [e.timestamp for e in recent if e.event_type == ACTION_EVENTS["escape_used"]]
-    if escapes and max(escapes) + timedelta(hours=48) > moment:
-        return {**none, "cooldown_until": to_utc_iso(max(escapes) + timedelta(hours=48)),
+    if escapes and max(escapes) + timedelta(hours=FRICTION_ESCAPE_COOLDOWN_HOURS) > moment:
+        return {**none, "cooldown_until": to_utc_iso(max(escapes) + timedelta(hours=FRICTION_ESCAPE_COOLDOWN_HOURS)),
                 "reason": "破冰建议冷却中"}
+    pref = await db.get(CoachPreference, user_id)
+    if pref and (not pref.enabled or is_quiet_time(moment, time_zone=pref.time_zone,
+            start=pref.quiet_hours_start, end=pref.quiet_hours_end)):
+        return none
 
     from app.models.session import StudySession
     from app.models.pomodoro import Pomodoro
@@ -132,19 +159,19 @@ async def evaluate_commitment_friction(db: AsyncSession, user_id: int, *,
         feedback = await db.scalars(select(LearningEvent).where(
             LearningEvent.user_id == user_id, LearningEvent.timestamp >= moment - timedelta(days=7),
             LearningEvent.timestamp <= moment))
-        explicit, ignored = 0, set()
+        explicit = 0
         for e in feedback:
             data = e.event_data or {}
             if (progress and e.timestamp <= max(progress)) or data.get("nudge_id") not in related:
                 continue
             explicit += data.get("outcome") in {"later", "too_hard"}
-            if data.get("outcome") == "ignored_after_shown":
-                ignored.add(e.timestamp.date())
-        days = {a.date() for a in activity if a > last}
+        zone = ZoneInfo((pref.time_zone if pref else None) or "UTC")
+        days = {to_utc(a).astimezone(zone).date() for a in activity if a > last}
+        local_day = to_utc(moment).astimezone(zone).date()
         eligible = primary["kind"] in {"complete_remediation", "take_retest", "select_retest_question"} or (
-            task and task.planned_date and (moment.date() - task.planned_date).days >= 2)
+            task and task.planned_date and (local_day - task.planned_date).days >= 2)
         active = await compute_active_focus(db, user_id, moment)
-        if explicit < 2 and not (eligible and goal.id in active["goal_ids"] and (len(days) >= 2 or len(ignored) >= 2)):
+        if explicit < 2 and not (eligible and goal.id in active["goal_ids"] and len(days) >= 2):
             return none
     title = primary["title"]
     return {**none, "state": state, "allow_one_minute_escape": True,

@@ -693,6 +693,20 @@ export function useChatController(conversationId: number | null, options: ChatCo
       const emittedStructuredBlock = process.some(step => step.tool === 'present_question_set' || step.tool === 'present_mindmap')
         || timeline.some(item => item.type === 'tools' && item.steps.some(st => st.tool === 'present_question_set' || st.tool === 'present_mindmap'))
       const completedConvId = bgEntry ? bgEntry.conversationId : convRef.current
+      if (status === 'completed' && !scope.signal.aborted) {
+        void qc.invalidateQueries({ queryKey: ['auto-daily-handoff'] })
+        void qc.invalidateQueries({ queryKey: ['today', 'primary-action'] })
+        if (completedConvId && turnId && opts.openingProbe?.hook_id.startsWith('chk:note_diag:')) {
+          // The server verifies the persisted learner turn, which may not yet
+          // exist when the stream announces its ID.
+          void recordOpeningProbeAnswer({ ...opts.openingProbe, conversation_id: completedConvId, turn_id: turnId })
+            .then(res => {
+              if (!res?.ok || scope.signal.aborted) return
+              void qc.invalidateQueries({ queryKey: ['today', 'note-diagnosis-probes'] })
+              void qc.invalidateQueries({ queryKey: ['coach', 'focus'] })
+            })
+        }
+      }
       if (status === 'completed' && wasAttached && !wasSoftSteer && emittedStructuredBlock && completedConvId) {
         void getConversation(completedConvId).then(detail => {
           if (!mounted.current || convRef.current !== completedConvId || busyRef.current) return
@@ -973,7 +987,7 @@ export function useChatController(conversationId: number | null, options: ChatCo
             turnId = id
             if (bgEntry) bgEntry.turnId = id
             if (attached()) activeTurnIdRef.current = id
-            if (opts.openingProbe && convId && opts.openingProbe.hook_id && opts.openingProbe.user_answer.trim()) {
+            if (opts.openingProbe && convId && opts.openingProbe.hook_id && !opts.openingProbe.hook_id.startsWith('chk:note_diag:') && opts.openingProbe.user_answer.trim()) {
               void recordOpeningProbeAnswer({
                 ...opts.openingProbe,
                 conversation_id: convId,

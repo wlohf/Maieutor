@@ -57,6 +57,11 @@ async def maybe_send_review_reminder(db, user: User, preference: CoachPreference
     activity = await review_activity(db, user.id, start_utc=start, end_utc=end)
     if activity["done"] and due < 3:
         return False
+    from app.services.coach_intervention_service import intervention_blocks
+    from app.utils.mutation_lock import lock_user_mutation
+    await lock_user_mutation(db, user.id)
+    if "review" in await intervention_blocks(db, user.id, now, time_zone=zone):
+        return False
     minutes = max(2, int(due * 1.5 + 0.5))
     english = str(user.locale or "").lower().startswith("en")
     return await record_notification(

@@ -230,6 +230,23 @@ it('embedded (the orb quick chat): creates its conversation in place, never navi
   expect(router.state.location.pathname).toBe('/missing')
 })
 
+it('records a note probe only after its answer turn is durable, never when the stream ID arrives', async () => {
+  await render()
+  const answered = () => api.apiFetch.mock.calls.filter(([path]) => path === '/api/coach/probes/answer')
+  await act(async () => {
+    await chat.sendDraft('> 教练开场问题：怎样区分？\n\n对照使用条件', {
+      openingProbe: { hook_id: 'chk:note_diag:42', role: 'check', prompt_question: '怎样区分？', user_answer: '对照使用条件' },
+    })
+  })
+  expect(answered()).toHaveLength(0)
+  await act(async () => {
+    lastStreamParams.callbacks.onChunk('我们看看这个反例。')
+    lastStreamParams.callbacks.onDone()
+  })
+  expect(answered()).toHaveLength(1)
+  expect(JSON.parse(answered()[0][1].body)).toMatchObject({ hook_id: 'chk:note_diag:42', conversation_id: 1 })
+})
+
 it('sendDraft resolves true immediately once streaming begins so the composer clears right away', async () => {
   await render()
   let resolved: boolean | undefined
