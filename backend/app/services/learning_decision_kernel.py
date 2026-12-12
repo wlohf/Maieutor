@@ -191,6 +191,10 @@ class EvidenceSummary:
     latest_verified_status: str | None = None
     latest_verified_is_newer_than_l1: bool = False
     prereq_verified_passed: bool = False
+    # Already reconciled by the scoped L1/L2 adapter (including delayed corrections).
+    scoped_move: str | None = None
+    scoped_tier: EvidenceTier = "none"
+    scoped_questions: int = 1
 
 
 @dataclass(frozen=True)
@@ -553,7 +557,7 @@ def _directive_matches_candidate(directive: DirectiveConstraint, candidate: Acti
     tid = directive.target_id
 
     if tk == "review":
-        return bool(candidate.is_due_review or candidate.kind == "review_due")
+        return bool(candidate.is_due_review or candidate.kind in REVIEW_OR_RETEST_KINDS)
     if tk == "goal" and tid is not None:
         return candidate.goal_id is not None and str(candidate.goal_id) == str(tid)
     if tk == "task" and tid is not None:
@@ -675,6 +679,10 @@ def _evidence_for_candidate(
             if item.concept_name and item.concept_name.strip().casefold() == needle:
                 return item
     if candidate.goal_id is None and snapshot.scope.scope_kind == "conversation":
+        # Time-only policy is safe even for an independent conversation. Never
+        # borrow an unrelated goal's default evidence or its concept identity.
+        if snapshot.default_evidence and snapshot.default_evidence.scoped_move == "short_example":
+            return EvidenceSummary(scoped_move="short_example", scoped_questions=0)
         return None
     return snapshot.default_evidence
 
@@ -831,7 +839,13 @@ def resolve_teaching_move(
 
     if evidence is not None:
         missing_facets = evidence.l1_missing_facets
-        if evidence.verified_failure_streak >= 2:
+        if evidence.scoped_move:
+            move = evidence.scoped_move
+            evidence_tier = evidence.scoped_tier
+            questions = min(questions, evidence.scoped_questions)
+            if move in ("fade_support", "spaced_transfer", "active_recall"):
+                help_level = "minimal"
+        elif evidence.verified_failure_streak >= 2:
             move = "contrastive_examples" if evidence.prereq_verified_passed else "prerequisite_probe"
             help_level = "guided"
             evidence_tier = "L2"
@@ -948,7 +962,8 @@ def _check_candidate_eligibility(
     if scope.scope_kind in ("goal", "task"):
         if candidate.goal_id is not None and candidate.goal_id != scope.goal_id:
             return "out_of_scope_goal", False
-        if scope.task_id is not None and candidate.task_id is not None and candidate.task_id != scope.task_id:
+        if (scope.task_id is not None and candidate.task_id is not None and candidate.task_id != scope.task_id
+                and candidate.metadata.get("remediation_for") != scope.task_id):
             return "out_of_scope_task", False
         if scope.material_ids is not None:
             if candidate.material_id is not None and candidate.material_id not in scope.material_ids:
@@ -999,11 +1014,13 @@ def _check_candidate_eligibility(
             return "user_tired", False
 
     # 8. Review avoidance ("今天先不复习" / avoid directive).
-    if candidate.is_due_review or candidate.kind == "review_due":
+    if candidate.is_due_review or candidate.kind in REVIEW_OR_RETEST_KINDS:
         if intent.skip_review_today:
             return "skip_review_today", False
         if pause_review_directive:
             return "avoided_by_directive", False
+        if intent.no_quiz:
+            return "no_quiz_requested", False
 
     for directive in avoid_directives:
         if _directive_matches_candidate(directive, candidate):
@@ -1016,7 +1033,7 @@ def _check_candidate_eligibility(
     window = _effective_window_for_candidate(
         snapshot,
         intent.available_minutes,
-        is_review_or_retest=is_review_or_retest,
+        is_review_or_retest=is_review_or_retest or is_micro,
     )
     min_needed = max(1, int(candidate.min_minutes))
     if window is not None and window < min_needed:
@@ -1053,6 +1070,8 @@ def _candidate_rank_key(
         tier = 20
     elif candidate.kind == "resume_handoff":
         tier = 30
+    elif candidate.metadata.get("chapter_fallback"):
+        tier = 70
     elif candidate.kind in RESUMABLE_POSITION_KINDS or candidate.metadata.get("is_resumable_position"):
         tier = 35
     elif candidate.kind == "answer_question" and active_cid is not None and candidate.conversation_id == active_cid:
@@ -1699,7 +1718,7 @@ def decide_learning_action(snapshot: LearningWorldSnapshot, turn: TurnInput) -> 
     cand_window = _effective_window_for_candidate(
         snapshot,
         intent.available_minutes,
-        is_review_or_retest=is_review_or_retest,
+        is_review_or_retest=is_review_or_retest or chosen_is_micro,
     )
     unit_minutes = max(chosen.min_minutes, chosen.estimated_minutes)
     est = min(cand_window, unit_minutes) if cand_window is not None else unit_minutes
@@ -1825,7 +1844,7 @@ def project_primary_focus(decision: LearningDecision) -> dict[str, Any]:
         "decision_version": decision.decision_version,
         "verification_mode": decision.verification.mode,
     }
-    for key in ("review_id", "card_id", "overdue", "review_group"):
+    for key in ("review_id", "card_id", "overdue", "review_group", "deferred_retest_id", "micro_prompt"):
         if key in p.metadata:
             projected[key] = p.metadata[key]
     return projected
@@ -1846,6 +1865,11 @@ def project_session_context(decision: LearningDecision) -> dict[str, Any]:
             step["study_date"] = p.handoff_summary["study_date"]
     if p.kind == "explicit_topic":
         step["topic"] = p.title
+    if p.is_micro:
+        step.update(goal_id=p.goal_id, verification_mode="practice_only")
+        for key in ("card_id", "deferred_retest_id"):
+            if p.metadata.get(key) is not None:
+                step[key] = p.metadata[key]
 
     move_view: dict[str, Any] = {
         "move": decision.lesson.move,
