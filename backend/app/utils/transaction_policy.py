@@ -38,6 +38,10 @@ TRANSACTION_OWNERS: dict[str, TransactionOwner] = {
         TransactionOwnerKind.INDEPENDENT_WORKER,
         "Owns cancellation of expired or no-longer-owned handoff jobs in its isolated worker session.",
     ),
+    "app.services.chat_turn_persistence._checkpoint_turn": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Commits the daily handoff and the learner's explicit next-step edit together so the client can read the checkpoint when streaming ends.",
+    ),
     "app.services.chat_turn_persistence.enrich_streamed_chat_turn": TransactionOwner(
         TransactionOwnerKind.DURABLE_WORKFLOW,
         "Owns the independent post-turn session; commits compaction, evidence-backed mistake proposals and learning-event checkpoints separately after the core message is durable.",
@@ -325,6 +329,18 @@ TRANSACTION_OWNERS: dict[str, TransactionOwner] = {
     "app.services.chat_question_sets.create_coach_question_set": TransactionOwner(
         TransactionOwnerKind.DURABLE_WORKFLOW,
         "Owns an isolated Coach tool session to persist the generated in-chat practice question set ChatUIBlock and conversation update before returning its receipt.",
+    ),
+    "app.services.chat_question_sets.record_question_display": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Persists the execution and exposure receipt together before acknowledging display so subsequent attempts see prior exposure.",
+    ),
+    "app.services.chat_question_sets.submit_question_set_answers": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Commits accepted answers and idempotent receipts before model I/O; separately caches feedback without risking loss of submitted answers.",
+    ),
+    "app.services.chat_question_sets.coach_feedback_generator.generate": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Ends the provider-settings transaction after the answer checkpoint and before making the external feedback request.",
     ),
     "app.services.coach_idle_digest_worker.run_idle_settlement_iteration": TransactionOwner(
         TransactionOwnerKind.INDEPENDENT_WORKER,

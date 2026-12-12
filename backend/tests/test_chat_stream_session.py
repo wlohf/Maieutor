@@ -113,7 +113,8 @@ class ChatStreamSessionTests(unittest.IsolatedAsyncioTestCase):
         search.start()
         self.addCleanup(search.stop)
 
-        async def load_persisted_history(db, user_id, conversation_id, *, exclude_turn_id=None):
+        async def load_persisted_history(db, user_id, conversation_id, *, exclude_turn_id=None,
+                                         include_last_exercise=False):
             assert user_id == 1 and conversation_id == 1
             entries = [item.model_dump() if hasattr(item, 'model_dump') else item
                        for item in db.persisted_history]
