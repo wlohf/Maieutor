@@ -15,6 +15,7 @@ from app.models.chat import ChatConversation, ChatMessage, ChatProject
 from app.models.material import Chapter, Material
 from app.models.user import User
 from app.routers.conversations import router as conv_router
+from app.routers.coach import router as coach_router
 from app.services.chat_question_sets import blocks_for_messages, create_coach_question_set
 from app.services.teaching_policy_service import COACH_SYSTEM_PROMPT, TEACHING_POLICY_VERSION
 from app.services.tool_registry import COACH_READ_TOOLS
@@ -50,6 +51,7 @@ async def env(tmp_path):
 
     app = FastAPI()
     app.include_router(conv_router, prefix="/api/conversations")
+    app.include_router(coach_router, prefix="/api/coach")
 
     async def override_db():
         async with factory() as session:
@@ -77,7 +79,7 @@ def test_question_sets_enabled_by_default_and_tool_registered():
 
 
 @pytest.mark.asyncio
-async def test_coach_present_question_set_mixed_formats_and_project_conv_allowed(env):
+async def test_coach_present_question_set_mixed_formats_and_project_conv_allowed(env, monkeypatch):
     factory, client, ids = env
     create_resp = await client.post(
         "/api/conversations",
@@ -149,6 +151,37 @@ async def test_coach_present_question_set_mixed_formats_and_project_conv_allowed
     assert body["question_sets_available"] is True
     assert body["chapter_id"] == ids["ch1"]
     assert body["messages"][0]["ui_blocks"][0]["title"] == "特征值快速测漏"
+    from app.ai.factory import AIProviderFactory
+    from app.services.chat_tool_dispatch import build_coach_tool_dispatcher
+
+    monkeypatch.setattr("app.database.async_session_maker", factory)
+    dispatch = build_coach_tool_dispatcher(user_id=ids["u1"], conversation_id=conv_id, turn_id="turn-qset-1",
+                                           selected_skill=None, search_settings=None, search_allowed=False)
+    args = {"questions": [{"text": "请解释特征向量。", "binding": {"kind": "formal_outcome"}}, {"text": "未作答题干"}]}
+    created = await dispatch("present_question_set", args)
+    assert created == await dispatch("present_question_set", args)
+    detail = await client.get(f"/api/conversations/{conv_id}", headers=_auth(ids["u1"]))
+    blocks = detail.json()["messages"][0]["ui_blocks"]
+    assert len(blocks) == 2 and all(b["version"] == 2 and b["action"] == "submit_inline" for b in blocks)
+    calls = []
+
+    class Provider:
+        async def chat(self, *, messages, **kwargs):
+            calls.append(messages[0]["content"])
+            return "保持方向还需说明非零向量这个条件。"
+
+    async def create_provider(**kwargs):
+        return Provider()
+
+    monkeypatch.setattr(AIProviderFactory, "create_provider", create_provider)
+    submit = await client.post("/api/coach/question-sets/submit", headers=_auth(ids["u1"]), json={
+        "conversation_id": conv_id, "message_id": msg_id, "block_id": created["block_id"], "version": 2,
+        "items": [{"question_id": 1, "answer_text": "方向不变", "attempt_id": "prompt-1"}],
+    })
+    assert submit.status_code == 200, submit.text
+    item, = submit.json()["results"]
+    assert "非零向量" in item["feedback_text"] and item["binding_kind"] == "free_ai" and not item["l2_credited"]
+    assert len(calls) == 1 and "方向不变" in calls[0] and "未作答题干" not in calls[0]
 
 
 @pytest.mark.asyncio

@@ -104,9 +104,37 @@ async def test_question_set_retry_history_scope_and_flag(connector_api, monkeypa
     assert detail.status_code == 200, detail.text
     message, = detail.json()["messages"]
     block, = message["ui_blocks"]
-    assert len(block["questions"]) == 4 and block["version"] == 1
-    assert block["action"] == "append_to_draft" and len(block["source_refs"]) == 4
+    assert len(block["questions"]) == 4 and block["version"] == 2
+    assert block["action"] == "submit_inline" and len(block["source_refs"]) == 4
     assert "EXCLUDE_" not in detail.text
+    from app.ai.factory import AIProviderFactory
+    from app.models.learning_event import LearningEvent
+
+    calls = []
+
+    class Provider:
+        async def chat(self, *, messages, **kwargs):
+            # A separate connection must see the answer before the provider runs.
+            async with api.sessions() as reader:
+                assert await reader.scalar(select(LearningEvent.id).where(
+                    LearningEvent.event_type == "classroom.question_set.submitted"))
+            calls.append(messages[0]["content"])
+            raise TimeoutError
+
+    async def create_provider(**kwargs):
+        return Provider()
+
+    monkeypatch.setattr(AIProviderFactory, "create_provider", create_provider)
+    body = dict(conversation_id=chat, message_id=message["id"], block_id=block["block_id"], version=2,
+                items=[dict(question_id=block["questions"][1]["id"], attempt_id=str(uuid4()), answer_text="我的原答")])
+    for replay in (False, True):
+        result = await api.client.post("/api/coach/question-sets/submit", headers=login(), json=body)
+        assert result.status_code == 200, result.text
+        receipt, = result.json()["results"]
+        assert receipt["idempotent_replay"] is replay and receipt["feedback_status"] == "degraded"
+        assert receipt["question_index"] == 2 and not receipt["l2_credited"]
+        assert "我的原答" in receipt["feedback_text"] and "EXCLUDE_REFERENCE_ANSWER" in receipt["feedback_text"]
+    assert len(calls) == 1 and "Question 2" in calls[0] and "Question 1" not in calls[0]
     assert (await api.client.get(own, headers=login(2))).status_code == 404
     async with api.sessions.begin() as db:
         assert await db.scalar(select(func.count(LearnerEvidence.id))) == 0

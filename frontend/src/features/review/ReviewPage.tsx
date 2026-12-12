@@ -505,6 +505,7 @@ function QuestionReview({
     setSaving(true)
     try {
       const saved = await completeReviewTask(task.task_id, quality, coachAttemptId, answer, {
+        expected_due_at: task.scheduled_date,
         used_hint: usedHint,
         answer_revealed_before_attempt: !answer,
         lineage_explanation: lineageNote.trim() || undefined,

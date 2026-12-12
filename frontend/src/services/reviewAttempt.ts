@@ -19,6 +19,11 @@ export async function submitReviewAttempt<T>(path: string, body: Record<string, 
   const scope = captureApiSession()
   const key = keyFor(path)
   let attempt = pendingReviewAttempt(path)
+  // Refreshing the queue may return the next interval after a lost response.
+  // Retry the original opportunity, including requests made before due markers.
+  if (attempt && 'expected_due_at' in body) {
+    body = { ...body, expected_due_at: attempt.body.expected_due_at }
+  }
   // Reopening the review outside its original Coach URL must still retry the
   // original attempt. Answers/quality remain immutable; only restore context.
   if (attempt?.body.coach_action_attempt_id && body.coach_action_attempt_id == null) {

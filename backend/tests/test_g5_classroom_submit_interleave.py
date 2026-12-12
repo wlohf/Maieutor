@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -40,6 +41,7 @@ from app.models.progress import OutputEvaluation
 from app.models.question import Question, ReviewSchedule, WrongQuestion
 from app.models.user import User
 from app.routers import coach as coach_router
+from app.routers import anki, review
 from app.services.chat_question_sets import (
     QuestionItemBinding,
     QuestionPrompt,
@@ -52,12 +54,14 @@ from app.services.chat_question_sets import (
     submit_question_set_answers,
 )
 from app.services.classroom_interleaving_service import (
+    attach_natural_interleave_question_set,
     compute_unit_teaching_budget,
     evaluate_concept_review_triage,
     record_review_triage_signal,
     select_natural_interleave_candidate,
 )
-from app.services.outcome_question_service import outcome_questions
+from app.services.coach_learning_service import build_teaching_feedback_loop_report
+from app.services.outcome_question_service import encode_question_transfer_metadata, outcome_questions
 from app.services.review_equivalence import (
     claim_review_opportunity_once,
     credit_due_reviews,
@@ -92,10 +96,222 @@ def _make_coach_app(sessions, user_box: dict[str, int]) -> FastAPI:
     async def _override_db():
         async with sessions() as db:
             yield db
+            await db.commit()
 
     app.dependency_overrides[get_db] = _override_db
     app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id=user_box["uid"])
     return app
+
+
+@pytest.mark.asyncio
+async def test_formal_source_rewrite_and_unknown_help_cannot_be_laundered(db_sessions):
+    async with db_sessions.begin() as db:
+        mat = Material(user_id=1, title="题库", file_type="md")
+        conv = ChatConversation(user_id=1, title="练习")
+        db.add_all([mat, conv])
+        await db.flush()
+        ch = Chapter(material_id=mat.id, title="例题", order_index=0)
+        goal = Goal(user_id=1, title="目标", material_id=mat.id)
+        db.add_all([ch, goal])
+        await db.flush()
+        task = Task(goal_id=goal.id, title="测试", chapter_id=ch.id)
+        q = Question(user_id=1, chapter_id=ch.id, question_type="choice", content="题库原题", options=["甲", "乙"], answer="B")
+        db.add_all([task, q, GoalOutcomePolicy(user_id=1, goal_id=goal.id, mode="source_based",
+                                               source_material_id=mat.id, auto_schedule=False)])
+        await db.flush()
+        binding = dict(kind="formal_outcome", goal_id=goal.id, task_id=task.id, question_id=q.id)
+        for text, options in [("改写题干", q.options), (q.content, ["乙", "甲"])]:
+            with pytest.raises(HTTPException) as bad:
+                await create_submittable_question_set(db, 1, conv.id, title="题卡", questions=[
+                    dict(id=1, text=text, format="single_choice", options=options, binding=binding)])
+            assert bad.value.status_code == 409
+        created = await create_submittable_question_set(db, 1, conv.id, title="题卡", questions=[
+            dict(id=1, text=q.content, binding=binding), dict(id=2, text=q.content, binding=binding),
+            dict(id=3, text="非正式随堂题")])
+        assert created["block"]["questions"][0]["options"] == q.options
+        row = await db.get(ChatUIBlock, (conv.id, created["block_id"]))
+        prompts = row.payload["questions"]
+        row.payload = {**row.payload, "questions": [prompts[0], {**prompts[1], "text": "旧卡被改写"}, prompts[2]]}
+    transport = httpx.ASGITransport(app=_make_coach_app(db_sessions, {"uid": 1}))
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        body = {k: created[k] for k in ("conversation_id", "message_id", "version", "block_id")}
+        body["items"] = [dict(question_id=i, attempt_id=str(uuid4()), answer_text="B", used_hint=False,
+                              hint_exposure="none") for i in (1, 2, 3)]
+        result = await client.post("/api/coach/question-sets/submit", json=body)
+        assert result.status_code == 200, result.text
+        first, stale, last = result.json()["results"]
+        assert first["hint_exposure"] == "unknown" and not first["l2_credited"] and first["passed"] is None
+        assert not stale["committed"] and stale["status"] == "failed"
+        assert last["committed"] and result.json()["committed_count"] == 2
+        body["items"][0]["used_hint"] = True
+        assert (await client.post("/api/coach/question-sets/submit", json=body)).status_code == 409
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["anki_card", "wrong_question"])
+@pytest.mark.parametrize("order", ["page_first", "inline_first", "concurrent"])
+async def test_real_page_and_inline_share_due_opportunity(db_sessions, kind, order):
+    due = utc_now_db() - timedelta(hours=2)
+    async with db_sessions.begin() as db:
+        conv = ChatConversation(user_id=1, title="回忆")
+        mat = Material(user_id=1, title="题库", file_type="md")
+        db.add_all([mat, conv])
+        await db.flush()
+        ch = Chapter(material_id=mat.id, title="第 1 章", order_index=0)
+        db.add(ch)
+        await db.flush()
+        if kind == "anki_card":
+            target = AnkiCard(user_id=1, chapter_id=ch.id, front="问题", back="参考", due_at=due, repetitions=0)
+            db.add(target)
+            await db.flush()
+            binding = dict(kind=kind, card_id=target.id)
+            path = f"/api/anki/cards/{target.id}/review"
+        else:
+            q = Question(user_id=1, chapter_id=ch.id, question_type="short_answer", content="问题", answer="参考")
+            db.add(q)
+            await db.flush()
+            wrong = WrongQuestion(user_id=1, question_id=q.id, next_review_at=due)
+            db.add(wrong)
+            await db.flush()
+            target = ReviewSchedule(user_id=1, item_type="question", item_id=wrong.id, scheduled_date=due,
+                                    status="pending", repetitions=0)
+            db.add(target)
+            await db.flush()
+            binding = dict(kind=kind, wrong_question_id=wrong.id)
+            path = f"/api/review/tasks/{target.id}/complete"
+        created = await create_submittable_question_set(db, 1, conv.id, title="复习",
+                                                        questions=[dict(id=1, text="问题", binding=binding)])
+    app = _make_coach_app(db_sessions, {"uid": 1})
+    app.include_router(anki.router, prefix="/api/anki")
+    app.include_router(review.router, prefix="/api/review")
+    page_body = dict(quality=4, attempt_id=str(uuid4()), expected_due_at=to_utc_iso(due))
+    inline = {k: created[k] for k in ("block_id", "version", "conversation_id", "message_id")}
+    inline["items"] = [dict(question_id=1, attempt_id=str(uuid4()), self_rating=5, answer_text="原答")]
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        page = client.post(path, json=page_body)
+        classroom = client.post("/api/coach/question-sets/submit", json=inline)
+        if order == "concurrent":
+            page_res, class_res = await asyncio.gather(page, classroom)
+        elif order == "inline_first":
+            class_res, page_res = await classroom, await page
+            legacy = await client.post(path, json=dict(quality=4, attempt_id=str(uuid4())))
+            assert legacy.json()["already_scheduled"]
+        else:
+            page_res, class_res = await page, await classroom
+        assert page_res.status_code == class_res.status_code == 200, (page_res.text, class_res.text)
+        assert page_res.json() == (await client.post(path, json=page_body)).json()
+        receipt = class_res.json()["results"][0]
+        assert receipt["schedule_updated"] == bool(page_res.json().get("already_scheduled"))
+    async with db_sessions() as db:
+        assert (await db.get(type(target), target.id)).repetitions == 1
+        if kind == "wrong_question":
+            assert (await db.get(WrongQuestion, wrong.id)).review_count == 1
+        for event_type in ("review.completed", "review.opportunity_claimed", "review.scheduled"):
+            row = (await db.scalars(select(LearningEvent).where(LearningEvent.event_type == event_type))).one()
+            if event_type == "review.completed":
+                assert row.id == receipt["review_event_id"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["anki_card", "wrong_question"])
+async def test_interleave_real_display_submission_and_due_guards(db_sessions, kind):
+    now = utc_now_db()
+    due = now - timedelta(hours=1)
+    async with db_sessions.begin() as db:
+        material = Material(user_id=1, title="向量", file_type="md")
+        concept = Concept(user_id=1, name="点积", name_normalized="点积", review_status="confirmed")
+        db.add_all([material, concept])
+        await db.flush()
+        chapter = Chapter(material_id=material.id, title="向量", order_index=1)
+        goal = Goal(user_id=1, title="向量", material_id=material.id, status="active")
+        db.add_all([chapter, goal])
+        await db.flush()
+        conv = ChatConversation(user_id=1, material_id=material.id, chapter_id=chapter.id)
+        text = "请计算点积。" + "已知条件 " * 80
+        q = Question(user_id=1, chapter_id=chapter.id, content=text, question_type="choice",
+                     options=["A. 1", "B. 2"], answer="B")
+        db.add_all([conv, q])
+        await db.flush()
+        reply = ChatMessage(conversation_id=conv.id, role="assistant", turn_id=str(uuid4()), content="把向量作投影。")
+        db.add(reply)
+        if kind == "anki_card":
+            target = AnkiCard(user_id=1, front=text, back="未提交前不可见", chapter_id=chapter.id,
+                              concept_id=concept.id, due_at=due)
+            due_attr = "due_at"
+        else:
+            wrong = WrongQuestion(user_id=1, question_id=q.id, concept_id=concept.id)
+            db.add(wrong)
+            await db.flush()
+            target = ReviewSchedule(user_id=1, item_type="question", item_id=wrong.id,
+                                    scheduled_date=due, repetitions=0, status="pending")
+            due_attr = "scheduled_date"
+        db.add(target)
+        await db.flush()
+        args = dict(scope_goal_id=goal.id, current_concept_ids=[concept.id], now=now)
+        assert await select_natural_interleave_candidate(db, 1, **args, timing="deriving") is None
+        if kind == "wrong_question":
+            assert await select_natural_interleave_candidate(db, 1, **args, remaining_minutes=3) is None
+        assert await select_natural_interleave_candidate(db, 1, **args, reserved_retest_question_ids=[q.id]) is None
+        reserved = Question(user_id=1, chapter_id=chapter.id, content="另一个场景", question_type="fill_blank",
+                            answer="42", explanation=encode_question_transfer_metadata({"question_family": "dot"}))
+        db.add(reserved)
+        if kind == "anki_card":
+            target.back = "42"
+        else:
+            q.explanation = encode_question_transfer_metadata({"question_family": "dot"})
+        await db.flush()
+        assert await select_natural_interleave_candidate(db, 1, **args, reserved_retest_question_ids=[reserved.id]) is None
+        selected = await select_natural_interleave_candidate(db, 1, **args, remaining_minutes=5)
+        assert selected["candidate_kind"] == kind
+        selected["prompt_preview"] = "不能信任预览或截断题干"
+        kwargs = dict(source_message_id=reply.id, unit_id="attention-1", now=now, timing="natural_pause")
+        setattr(target, due_attr, now + timedelta(days=1))
+        await db.flush()
+        assert await attach_natural_interleave_question_set(db, 1, conv.id, selected, **kwargs) is None
+        setattr(target, due_attr, due)
+        await db.flush()
+        block = await attach_natural_interleave_question_set(db, 1, conv.id, selected, **kwargs)
+        assert block["block"]["natural_interleave"] is True
+        assert block["block"]["questions"][0]["text"] == text.strip()
+        assert "未提交前不可见" not in str(block) and "binding" not in block["block"]["questions"][0]
+        assert await attach_natural_interleave_question_set(db, 1, conv.id, selected, **kwargs) is None
+        assert await db.scalar(select(func.count()).select_from(LearningEvent).where(
+            LearningEvent.event_type == "teaching.execution.receipt")) == 0
+
+    user = {"uid": 1}
+    transport = httpx.ASGITransport(app=_make_coach_app(db_sessions, user))
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        ident = {k: block[k] for k in ("block_id", "version", "message_id", "conversation_id")}
+        display = {**ident, "question_id": 1}
+        user["uid"] = 2
+        assert (await client.post("/api/coach/question-sets/display", json=display)).status_code == 404
+        user["uid"] = 1
+        for _ in range(2):
+            assert (await client.post("/api/coach/question-sets/display", json=display)).status_code == 200
+        async with db_sessions.begin() as db:
+            stages = (await build_teaching_feedback_loop_report(db, 1))["pairing"]["stages"]
+            assert stages["displayed_no_attempt"]["count"] == 1
+            live = await db.get(type(target), target.id)
+            assert getattr(live, due_attr) == due
+            setattr(live, due_attr, now + timedelta(days=1))
+        req = {**ident, "items": [dict(question_id=1, attempt_id="actual-answer", answer_text="2", self_rating=4)]}
+        assert (await client.post("/api/coach/question-sets/submit", json=req)).status_code == 409
+        async with db_sessions.begin() as db:
+            assert not await db.scalar(select(LearningEvent.id).where(LearningEvent.event_type == "review.opportunity_claimed"))
+            setattr(await db.get(type(target), target.id), due_attr, due)
+        for replay in (False, True):
+            response = await client.post("/api/coach/question-sets/submit", json=req)
+            assert response.status_code == 200, response.text
+            receipt = response.json()["results"][0]
+            assert receipt["idempotent_replay"] is replay and receipt["schedule_updated"]
+            assert receipt["l2_credited"] is False and receipt["hint_exposure"] == "unknown"
+        async with db_sessions() as db:
+            stages = (await build_teaching_feedback_loop_report(db, 1))["pairing"]["stages"]
+            assert stages["attempted_no_posttest"]["count"] == 1
+            assert stages["displayed_no_attempt"]["count"] == 0
+            assert (await db.get(type(target), target.id)).repetitions == 1
+            completion = (await db.scalars(select(LearningEvent).where(LearningEvent.event_type == "review.completed"))).one()
+            assert completion.event_data["used_hint"] is None
 
 
 # ---------------------------------------------------------------------------
@@ -933,7 +1149,7 @@ async def test_d19_c25_three_way_dispatch_and_anti_double_schedule_at_most_once(
                                  binding=QuestionItemBinding(kind="free_ai", concept_id=c_type_err.id)),
                 QuestionPromptV2(id=2, text="Ordinary card prompt",
                                  binding=QuestionItemBinding(kind="anki_card", card_id=card_ordinary.id)),
-                QuestionPromptV2(id=3, text="Wrong question prompt",
+                QuestionPromptV2(id=3, text=q_multi.content,
                                  binding=QuestionItemBinding(kind="wrong_question", wrong_question_id=wq_ordinary.id)),
             ],
         )
@@ -947,7 +1163,7 @@ async def test_d19_c25_three_way_dispatch_and_anti_double_schedule_at_most_once(
                     id=1, text=q_formal.content,
                     binding=QuestionItemBinding(
                         kind="formal_outcome", goal_id=goal.id, task_id=task.id,
-                        question_id=q_formal.id, question_revision=rev1,
+                        question_id=q_formal.id, question_revision=rev1, hint_exposure="none",
                     ),
                 ),
                 QuestionPromptV2(
@@ -960,17 +1176,19 @@ async def test_d19_c25_three_way_dispatch_and_anti_double_schedule_at_most_once(
         )
 
         # Card C: Early locked retest + hinted formal question
+        with pytest.raises(HTTPException) as early:
+            await create_submittable_question_set(
+                db, 1, conv.id, title="尚未开放的复测",
+                questions=[QuestionPromptV2(id=1, text=q_formal.content, binding=QuestionItemBinding(
+                    kind="formal_outcome", goal_id=goal.id, task_id=task.id,
+                    retest_id=early_retest.id, question_id=q_formal.id, question_revision=rev1,
+                ))],
+            )
+        assert early.value.status_code == 409
         qset_c = await create_submittable_question_set(
             db, 1, conv.id,
             title="限制条件测试 C",
             questions=[
-                QuestionPromptV2(
-                    id=1, text="Early retest",
-                    binding=QuestionItemBinding(
-                        kind="formal_outcome", goal_id=goal.id, task_id=task.id,
-                        retest_id=early_retest.id, question_id=q_formal.id, question_revision=rev1,
-                    ),
-                ),
                 QuestionPromptV2(
                     id=2, text=q_hinted.content,
                     binding=QuestionItemBinding(
@@ -997,7 +1215,7 @@ async def test_d19_c25_three_way_dispatch_and_anti_double_schedule_at_most_once(
                     id=2, text=q_formal2.content,
                     binding=QuestionItemBinding(
                         kind="formal_outcome", goal_id=goal.id, task_id=task.id,
-                        question_id=q_formal2.id, question_revision=rev2,
+                        question_id=q_formal2.id, question_revision=rev2, hint_exposure="none",
                     ),
                 ),
             ],
@@ -1060,18 +1278,6 @@ async def test_d19_c25_three_way_dispatch_and_anti_double_schedule_at_most_once(
 
     # --- Test Route 3 guards: early retest unlock -> 409; hinted formal -> awaiting_review, NO equivalence credit! ---
     async with db_sessions() as db:
-        with pytest.raises(HTTPException) as exc_early:
-            await submit_question_set_answers(
-                db, 1,
-                SubmitQuestionSetRequest(
-                    conversation_id=conv.id, message_id=qset_c["message_id"],
-                    block_id=qset_c["block_id"], version=2,
-                    items=[QuestionSetItemSubmission(question_id=1, attempt_id="att-early", answer_text="TypeError")],
-                ),
-                now=now,
-            )
-        assert exc_early.value.status_code == 409
-
         # Hinted formal submission (server binding has hint_exposure="light") -> CANNOT be downgraded by client!
         res_hinted = await submit_question_set_answers(
             db, 1,
@@ -1189,13 +1395,12 @@ async def test_d19_c25_three_way_dispatch_and_anti_double_schedule_at_most_once(
     # --- Test stale question revision change -> 409 Conflict! ---
     async with db_sessions.begin() as db:
         q_row = await db.get(Question, q_formal2.id)
-        q_row.content = q_row.content + " (revised v2)"
         stale_qset = await create_submittable_question_set(
             db, 1, conv.id,
             title="版本过期测试",
             questions=[
                 QuestionPromptV2(
-                    id=1, text="old prompt",
+                    id=1, text=q_row.content,
                     binding=QuestionItemBinding(
                         kind="formal_outcome", goal_id=goal.id, task_id=task.id,
                         question_id=q_formal2.id, question_revision=rev2,
@@ -1203,6 +1408,8 @@ async def test_d19_c25_three_way_dispatch_and_anti_double_schedule_at_most_once(
                 ),
             ],
         )
+
+        q_row.content = q_row.content + " (revised v2)"
 
     async with db_sessions() as db:
         with pytest.raises(HTTPException) as exc_rev:
@@ -1342,7 +1549,7 @@ async def test_c25_unlocked_formal_retest_and_assisted_ordinary_review_cap(db_se
                     id=1, text=q.content,
                     binding=QuestionItemBinding(
                         kind="formal_outcome", goal_id=goal.id, task_id=task.id,
-                        retest_id=ready_retest.id, question_id=q.id, question_revision=rev,
+                        retest_id=ready_retest.id, question_id=q.id, question_revision=rev, hint_exposure="none",
                     ),
                 ),
                 QuestionPromptV2(
@@ -1420,7 +1627,11 @@ async def test_review_triage_explicit_non_understanding_override_and_practice_an
                 "observed_at": to_utc_iso(base_time + timedelta(minutes=5)),
                 "hint_exposure": "light",
                 "verdict": "correct",
-                "facets": [{"facet": "conditions", "verdict": "covered", "attributed_to": "learner"}],
+                "durable_diagnostic_allowed": True,
+                "outcome": "covered",
+                "user_answer": "只有各层可微才能依次用链式法则计算梯度。",
+                "facets": [{"facet": "conditions", "verdict": "covered", "attributed_to": "learner",
+                            "evidence_quote": "只有各层可微才能依次用链式法则计算梯度"}],
                 "turn_seq": 2,
             },
         ))

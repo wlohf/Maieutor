@@ -13,7 +13,10 @@ from app.auth import get_current_user
 from app.database import get_db
 from app.models.user import User
 from app.models.coach import CoachNudge
-from app.services.chat_question_sets import SubmitQuestionSetRequest, submit_question_set_answers
+from app.services.chat_question_sets import (
+    DisplayQuestionRequest, SubmitQuestionSetRequest, coach_feedback_generator,
+    record_question_display, submit_question_set_answers,
+)
 from app.services.coach_action_service import coach_nudge_to_dict, list_coach_nudges, mark_coach_nudge_shown
 from app.services.coach_action_attempt_service import (
     ACTIVE_ATTEMPT_STATUSES,
@@ -838,6 +841,15 @@ async def batch_delete_journal_entries(
     return {"ok": True, "deleted_ids": deleted_ids, "deleted_count": len(deleted_ids)}
 
 
+@router.post("/question-sets/display")
+async def display_coach_question(
+    body: DisplayQuestionRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return await record_question_display(db, int(current_user.id), body)
+
+
 @router.post("/question-sets/submit")
 async def submit_coach_question_set(
     body: SubmitQuestionSetRequest,
@@ -845,5 +857,6 @@ async def submit_coach_question_set(
     current_user: User = Depends(get_current_user),
 ):
     """Versioned one-click inline QuestionSet submission (G5 D17/D19/C25)."""
-    return await submit_question_set_answers(db, int(current_user.id), body)
+    uid = int(current_user.id)
+    return await submit_question_set_answers(db, uid, body, feedback_generator=coach_feedback_generator(db, uid))
 

@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { useLocation } from 'react-router-dom'
 import { GripVertical, NotebookPen } from 'lucide-react'
 import { Button, Textarea } from '../../ui'
@@ -25,6 +25,7 @@ type Source = { question_id: number; material_id: number; chapter_id: number; re
 export type QuestionSet = {
   version?: 1 | 2
   action?: QuestionSetAction
+  natural_interleave?: boolean
   block_id: string
   title: string
   questions: Prompt[]
@@ -35,10 +36,10 @@ export type QuestionSetItemResult = {
   question_id: number
   question_index: number
   attempt_id: string
-  status: 'submitted' | 'needs_self_rating'
+  status: 'submitted' | 'needs_self_rating' | 'failed'
   committed: boolean
   idempotent_replay?: boolean
-  route: string
+  route?: string
   binding_kind?: BindingKind
   requires_self_rating?: boolean
   passed?: boolean | null
@@ -64,7 +65,7 @@ export type QuestionSetSubmitResponse = {
   results: QuestionSetItemResult[]
 }
 
-type AttemptEntry = { signature: string; attemptId: string }
+type AttemptEntry = { signature: string; attemptId: string; result?: QuestionSetItemResult }
 
 const OPTION_LETTERS = ['A', 'B', 'C', 'D', 'E', 'F']
 const SELF_RATING_OPTIONS: ReadonlyArray<{ value: number; label: string }> = [
@@ -143,6 +144,21 @@ function readAnswers(key: string): Record<number, string> {
   } catch { return {} }
 }
 
+function readRatings(key: string): Record<number, number> {
+  try {
+    const saved: unknown = JSON.parse(sessionStorage.getItem(key) ?? '{}')
+    const ratings: Record<number, number> = {}
+    if (isRecord(saved)) {
+      for (const [id, rating] of Object.entries(saved)) {
+        if (positiveInt(Number(id)) && typeof rating === 'number' && SELF_RATING_OPTIONS.some(opt => opt.value === rating)) {
+          ratings[Number(id)] = rating
+        }
+      }
+    }
+    return ratings
+  } catch { return {} }
+}
+
 function readAttempts(key: string): Record<number, AttemptEntry> {
   try {
     const value: unknown = JSON.parse(sessionStorage.getItem(key) ?? '{}')
@@ -150,7 +166,12 @@ function readAttempts(key: string): Record<number, AttemptEntry> {
     if (isRecord(value)) {
       for (const [id, entry] of Object.entries(value)) {
         if (/^\d+$/.test(id) && isRecord(entry) && typeof entry.signature === 'string' && typeof entry.attemptId === 'string') {
+          const result = entry.result
           out[Number(id)] = { signature: entry.signature, attemptId: entry.attemptId }
+          if (isRecord(result) && result.question_id === Number(id) && result.attempt_id === entry.attemptId
+            && result.committed === true && result.status === 'submitted' && typeof result.feedback_text === 'string') {
+            out[Number(id)].result = result as QuestionSetItemResult
+          }
         }
       }
     }
@@ -176,7 +197,7 @@ function resultBadge(result: QuestionSetItemResult): string {
     if (result.passed === false) return '❌ 未通过'
     return '🟡 待核验'
   }
-  if (result.feedback_status === 'degraded') return '已保存（反馈待补）'
+  if (result.feedback_status === 'degraded') return '已保存（简要反馈）'
   return '已提交'
 }
 
@@ -197,21 +218,53 @@ export function QuestionSetCard({ block, userId, conversationId, messageId, onAp
   const sourceId = `${conversationId}:${messageId}:${block.block_id}`
   const storageKey = `mnemox.question-answers:${userId}:${sourceId}`
   const attemptsStorageKey = `${storageKey}:attempts`
+  const ratingsStorageKey = `${storageKey}:ratings`
   const blockVersion = block.version === 2 ? 2 : 1
-  const supportsDirectSubmit = (blockVersion === 2 || block.action === 'submit_inline')
-    && positiveInt(messageId)
+  const supportsDirectSubmit = blockVersion === 2 && block.action === 'submit_inline'
+    && positiveInt(userId) && positiveInt(conversationId) && positiveInt(messageId)
     && Boolean(block.block_id)
 
+  const section = useRef<HTMLElement>(null)
+  const [skipped, setSkipped] = useState(false)
+  const [initialAttempts] = useState(() => readAttempts(attemptsStorageKey))
+  const attemptsRef = useRef(initialAttempts)
   const [answers, setAnswers] = useState(() => readAnswers(storageKey))
-  const [selfRatings, setSelfRatings] = useState<Record<number, number>>({})
-  const [itemResults, setItemResults] = useState<Record<number, QuestionSetItemResult>>({})
-  const [committedSignatures, setCommittedSignatures] = useState<Record<number, string>>({})
+  const [selfRatings, setSelfRatings] = useState(() => readRatings(ratingsStorageKey))
+  const [itemResults, setItemResults] = useState<Record<number, QuestionSetItemResult>>(() =>
+    Object.fromEntries(Object.entries(initialAttempts).flatMap(([id, a]) => a.result ? [[id, a.result]] : [])))
+  const [committedSignatures, setCommittedSignatures] = useState<Record<number, string>>(() =>
+    Object.fromEntries(Object.entries(initialAttempts).flatMap(([id, a]) => a.result ? [[id, a.signature]] : [])))
   const [itemErrors, setItemErrors] = useState<Record<number, string>>({})
   const [submitting, setSubmitting] = useState(false)
   const [feedback, setFeedback] = useState('')
 
   const submittingRef = useRef(false)
-  const attemptsRef = useRef<Record<number, AttemptEntry>>(readAttempts(attemptsStorageKey))
+
+  useEffect(() => {
+    if (!supportsDirectSubmit || skipped || !section.current || typeof IntersectionObserver === 'undefined') return
+    const observed = new Set<Element>()
+    const observer = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting || document.visibilityState === 'hidden' || observed.has(entry.target)) continue
+        observed.add(entry.target)
+        observer.unobserve(entry.target)
+        void apiFetch('/api/coach/question-sets/display', {
+          method: 'POST', quiet: true,
+          body: JSON.stringify({ conversation_id: conversationId, message_id: messageId, block_id: block.block_id,
+            version: blockVersion, question_id: Number(entry.target.getAttribute('data-prompt-id')) }),
+        }).catch(() => { /* A committed attempt also confirms display. */ })
+      }
+    })
+    const observe = () => {
+      if (document.visibilityState === 'hidden') return
+      section.current?.querySelectorAll('[data-prompt-id]').forEach(el => {
+        if (!observed.has(el)) { observer.unobserve(el); observer.observe(el) }
+      })
+    }
+    observe()
+    document.addEventListener('visibilitychange', observe)
+    return () => { observer.disconnect(); document.removeEventListener('visibilitychange', observe) }
+  }, [supportsDirectSubmit, skipped, conversationId, messageId, block.block_id, blockVersion])
 
   const persistAttempts = (next: Record<number, AttemptEntry>) => {
     attemptsRef.current = next
@@ -234,6 +287,13 @@ export function QuestionSetCard({ block, userId, conversationId, messageId, onAp
     setFeedback('')
     try { sessionStorage.setItem(storageKey, JSON.stringify(next)) }
     catch { setFeedback('本次填写只能在当前页面保留。') }
+  }
+
+  const persistRatings = (next: Record<number, number>) => {
+    setSelfRatings(next)
+    setFeedback('')
+    try { sessionStorage.setItem(ratingsStorageKey, JSON.stringify(next)) }
+    catch { setFeedback('自评只能在当前页面保留。') }
   }
 
   const draft = block.questions.map((question, index) => {
@@ -264,7 +324,8 @@ export function QuestionSetCard({ block, userId, conversationId, messageId, onAp
       return [{
         question_id: q.id,
         attempt_id: getStableAttemptId(q.id, answerText, rating),
-        answer_text: answerText,
+        answer_text: q.binding_kind === 'formal_outcome' && q.format === 'single_choice'
+          ? answerText.split('.')[0] : answerText,
         ...(rating !== undefined ? { self_rating: rating } : {}),
       }]
     })
@@ -293,18 +354,32 @@ export function QuestionSetCard({ block, userId, conversationId, messageId, onAp
       })
       const nextResults: Record<number, QuestionSetItemResult> = { ...itemResults }
       const nextCommitted: Record<number, string> = { ...committedSignatures }
+      const attempts = { ...attemptsRef.current }
+      const failures: Record<number, string> = {}
       for (const res of response.results ?? []) {
+        if (res.status === 'failed') {
+          failures[res.question_id] = res.feedback_error || '请重试本题'
+          delete nextResults[res.question_id]
+          continue
+        }
         nextResults[res.question_id] = res
         if (res.committed && res.status === 'submitted') {
           const text = answers[res.question_id]?.trim() ?? ''
           nextCommitted[res.question_id] = itemSignature(text, selfRatings[res.question_id])
+          attempts[res.question_id] = { ...attempts[res.question_id], result: res }
         }
       }
+      persistAttempts(attempts)
+      setItemErrors(failures)
       setItemResults(nextResults)
       setCommittedSignatures(nextCommitted)
-      if (response.pending_rating_count > 0) {
+      if (Object.keys(failures).length) {
+        setFeedback(`已保存 ${response.committed_count} 题，重试只会提交未保存的回答。`)
+      } else if (response.pending_rating_count > 0) {
         setFeedback('部分绑定复习项需先选择自评熟悉度后再提交。')
-      } else if (response.unanswered_question_ids.length > 0) {
+      } else if (block.natural_interleave) {
+        setFeedback('已完成这次回想，继续原来的问题。')
+      } else if (block.questions.some(q => !nextCommitted[q.id])) {
         setFeedback(`已提交 ${response.committed_count} 题，未答题目仍保留可继续作答。`)
       } else {
         setFeedback('已提交并生成对应反馈。')
@@ -328,8 +403,10 @@ export function QuestionSetCard({ block, userId, conversationId, messageId, onAp
     questions: block.questions.map(q => ({ prompt: q.text, options: q.options })),
   })
 
+  if (skipped) return <Button size="sm" variant="ghost" onClick={() => setSkipped(false)}>已跳过，重新展开这道复习题</Button>
+
   return (
-    <section className={s.questionSet} aria-labelledby={titleId}>
+    <section ref={section} className={s.questionSet} aria-labelledby={titleId}>
       <div className={s.questionSetHead}>
         <h3 id={titleId}>{block.title}</h3>
         <div className={s.questionSetTools} data-no-recall-hotkeys="">
@@ -371,7 +448,8 @@ export function QuestionSetCard({ block, userId, conversationId, messageId, onAp
         const choiceOptions = question.format === 'boolean'
           ? (question.options?.length ? question.options : ['正确', '错误'])
           : (question.options ?? [])
-        const itemResult = itemResults[question.id]
+        const itemResult = committedSignatures[question.id] && committedSignatures[question.id] !== itemSignature(selected, selfRatings[question.id])
+          ? undefined : itemResults[question.id]
         const itemError = itemErrors[question.id]
         const showSelfRating = supportsDirectSubmit && (
           question.requires_self_rating === true
@@ -382,7 +460,7 @@ export function QuestionSetCard({ block, userId, conversationId, messageId, onAp
         const currentRating = selfRatings[question.id]
         return (
           <div key={question.id} className={s.questionPrompt}>
-            <span id={`${titleId}-q${index}`} className={s.questionText}>{index + 1}. {question.text}</span>
+            <span id={`${titleId}-q${index}`} data-prompt-id={question.id} className={s.questionText}>{index + 1}. {question.text}</span>
             {ref && <span className={s.questionSource}>{sourceLabel(ref)}</span>}
             {question.format === 'single_choice' || question.format === 'boolean' ? (
               <div
@@ -391,8 +469,10 @@ export function QuestionSetCard({ block, userId, conversationId, messageId, onAp
                 aria-labelledby={`${titleId}-q${index}`}
               >
                 {choiceOptions.map((option, optIdx) => {
+                  const letter = OPTION_LETTERS[optIdx]
+                  const label = question.format === 'single_choice' ? option.replace(new RegExp(`^${letter}[.、:：)）．]\\s*`, 'i'), '') : option
                   const formatted = question.format === 'single_choice'
-                    ? `${OPTION_LETTERS[optIdx] ?? optIdx + 1}. ${option}`
+                    ? `${letter}. ${label}`
                     : option
                   const active = selected === formatted
                   return (
@@ -400,6 +480,7 @@ export function QuestionSetCard({ block, userId, conversationId, messageId, onAp
                       key={`${question.id}-${optIdx}`}
                       type="button"
                       role="radio"
+                      disabled={submitting}
                       aria-checked={active}
                       data-selected={active || undefined}
                       className={s.questionOptionBtn}
@@ -415,7 +496,7 @@ export function QuestionSetCard({ block, userId, conversationId, messageId, onAp
                           {OPTION_LETTERS[optIdx] ?? optIdx + 1}
                         </span>
                       )}
-                      <span>{option}</span>
+                      <span>{label}</span>
                     </button>
                   )
                 })}
@@ -425,6 +506,7 @@ export function QuestionSetCard({ block, userId, conversationId, messageId, onAp
                 aria-label={`第 ${index + 1} 题答案`}
                 aria-describedby={`${titleId}-q${index}`}
                 maxLength={MAX_ANSWER}
+                disabled={submitting}
                 value={selected}
                 rows={2}
                 placeholder={tr('输入你的思路或答案…')}
@@ -453,6 +535,7 @@ export function QuestionSetCard({ block, userId, conversationId, messageId, onAp
                       key={opt.value}
                       type="button"
                       aria-pressed={active}
+                      disabled={submitting}
                       data-rating-selected={active || undefined}
                       className={s.questionOptionBtn}
                       style={{
@@ -462,13 +545,10 @@ export function QuestionSetCard({ block, userId, conversationId, messageId, onAp
                         opacity: active ? 1 : 0.82,
                       }}
                       onClick={() => {
-                        setSelfRatings(prev => {
-                          const next = { ...prev }
-                          if (active) delete next[question.id]
-                          else next[question.id] = opt.value
-                          return next
-                        })
-                        setFeedback('')
+                        const next = { ...selfRatings }
+                        if (active) delete next[question.id]
+                        else next[question.id] = opt.value
+                        persistRatings(next)
                       }}
                     >
                       {opt.label}
@@ -532,6 +612,9 @@ export function QuestionSetCard({ block, userId, conversationId, messageId, onAp
             >
               提交回答
             </Button>
+            {block.natural_interleave && !Object.keys(committedSignatures).length && (
+              <Button size="sm" variant="ghost" disabled={submitting} onClick={() => setSkipped(true)}>跳过，回到主线</Button>
+            )}
             <Button
               size="sm"
               variant="soft"
@@ -551,7 +634,7 @@ export function QuestionSetCard({ block, userId, conversationId, messageId, onAp
         {draft && (
           <Button size="sm" variant="ghost" disabled={submitting} onClick={() => {
             persistAnswers({})
-            setSelfRatings({})
+            persistRatings({})
             setItemResults({})
             setCommittedSignatures({})
             setItemErrors({})

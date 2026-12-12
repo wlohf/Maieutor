@@ -32,7 +32,7 @@ describe('F4 review feedback', () => {
     vi.mocked(reviewAnkiCard).mockImplementationOnce(() => new Promise(resolve => { save = resolve }))
     vi.mocked(reviewAnkiCard).mockResolvedValue({id: 2, due_at: due} as any)
     await act(async () => { root.render(<StudySession queue={[
-      {id: 1, front: 'Question', back: 'Answer', source: 'manual'} as any,
+      {id: 1, front: 'Question', back: 'Answer', source: 'manual', due_at: '2026-12-01T12:00:00Z'} as any,
       {id: 2, front: 'Next question', back: 'Next answer', source: 'manual'} as any,
     ]} onExit={() => {}} />) })
     const status = host.querySelector('[role="status"]')
@@ -59,6 +59,6 @@ describe('F4 review feedback', () => {
     expect(host.querySelector('[data-feedback="result"]')?.textContent).toContain('自评：2 项中想起了 2 项')
     expect(host.textContent).not.toMatch(/答对了|明天再来/)
     await act(async () => { key('3'); key('1') })
-    expect(vi.mocked(reviewAnkiCard).mock.calls).toEqual([[1, 3], [2, 4]])
+    expect(vi.mocked(reviewAnkiCard).mock.calls).toEqual([[1, 3, '2026-12-01T12:00:00Z'], [2, 4, undefined]])
   })
 })

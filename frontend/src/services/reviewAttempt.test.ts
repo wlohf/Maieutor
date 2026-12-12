@@ -32,6 +32,16 @@ it('never restores another account attempt', async () => {
   expect(pendingReviewAttempt('/review')).toBeNull()
 })
 
+it('retries the displayed opportunity after the queue has moved forward', async () => {
+  const fetch = vi.fn().mockRejectedValueOnce(new TypeError('response lost')).mockResolvedValue(Response.json({}))
+  vi.stubGlobal('fetch', fetch)
+  await expect(completeReviewTask(1, 4, null, 'A', { expected_due_at: '2026-12-01T12:00:00Z' })).rejects.toThrow()
+  await completeReviewTask(1, 4, null, 'A', { expected_due_at: '2026-12-08T12:00:00Z' })
+  const original = JSON.parse(fetch.mock.calls[0][1].body)
+  expect(original.expected_due_at).toBe('2026-12-01T12:00:00Z')
+  expect(JSON.parse(fetch.mock.calls[1][1].body)).toEqual(original)
+})
+
 it('keeps explicit false, null and unknown help distinct across both review APIs', async () => {
   const fetch = vi.fn(async (_path: string, _init: RequestInit) => Response.json({}))
   vi.stubGlobal('fetch', fetch)

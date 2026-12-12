@@ -86,8 +86,8 @@ export function beginAnkiReview(cardId: number) {
   beginReviewAttempt(`/api/anki/cards/${cardId}/review`)
 }
 
-export async function reviewAnkiCard(cardId: number, quality: number): Promise<AnkiCardItem | null> {
-  return submitReviewAttempt<AnkiCardItem>(`/api/anki/cards/${cardId}/review`, { quality })
+export async function reviewAnkiCard(cardId: number, quality: number, dueAt?: string | null): Promise<AnkiCardItem | null> {
+  return submitReviewAttempt<AnkiCardItem>(`/api/anki/cards/${cardId}/review`, { quality, expected_due_at: dueAt ?? undefined })
 }
 
 export async function aiGenerateAnkiCards(data: {

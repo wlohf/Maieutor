@@ -6,7 +6,9 @@ from typing import Any, List, Optional
 from typing import Annotated
 
 from uuid import UUID
-from app.services.review_attempts import reserve_review_attempt, finish_review_attempt, replay_review_attempt
+from app.services.review_attempts import (
+    claim_page_review, complete_page_claim, reserve_review_attempt, finish_review_attempt, replay_review_attempt,
+)
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -42,6 +44,7 @@ logger = logging.getLogger(__name__)
 
 class ReviewCompleteRequest(BaseModel):
     attempt_id: UUID
+    expected_due_at: datetime | None = None
     quality: int  # 0-5
     user_answer: str | None = Field(None, max_length=500)
     used_hint: bool | None = None
@@ -261,6 +264,7 @@ async def complete_review_task(
     scheduled_for = task.scheduled_date or now
     wrong = None
     chapter = None
+    claim = None
     if task_type == "chapter":
         chapter_result = await db.execute(
             select(Chapter)
@@ -283,6 +287,13 @@ async def complete_review_task(
         )
         if not wrong:
             raise HTTPException(status_code=404, detail="关联错题不存在")
+        claim = await claim_page_review(db, int(current_user.id), "review_schedule", task.id, scheduled_for, body, now)
+        if claim and not claim["claimed"]:
+            locale = await user_locale(db, int(current_user.id))
+            return await finish_review_attempt(db, operation, {
+                **_to_task_item(task, wrong, locale=locale), "already_scheduled": True, "schedule_updated": False,
+                "review_event_id": claim["receipt"].get("review_event_id"), "next_review_at": to_utc_iso(scheduled_for),
+            })
 
     recall = apply_recall_rating(
         task, now, quality=body.quality, user_answer=body.user_answer, used_hint=body.used_hint,
@@ -314,6 +325,7 @@ async def complete_review_task(
         concept_id=wrong.concept_id if wrong is not None else None,
         occurred_at=now,
     )
+    await complete_page_claim(db, int(current_user.id), claim, completed_event, schedule)
     await _link_coach_review_attempt(
         db,
         int(current_user.id),

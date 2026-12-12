@@ -14,21 +14,29 @@ Implements C21-C24 and D18 rules:
 """
 from __future__ import annotations
 
-from datetime import datetime
-from typing import Any, Sequence
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any, Literal, Sequence
+from uuid import NAMESPACE_URL, uuid5
 
+from fastapi import HTTPException
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.models.anki import AnkiCard
+from app.models.chat import ChatConversation, ChatMessage
+from app.models.chat_ui_block import ChatUIBlock
 from app.models.concept import ConceptEdge, ConceptLink
 from app.models.goal import Goal, Task
 from app.models.learning_event import LearningEvent
 from app.models.material import Chapter, Material
 from app.models.outcome import GoalOutcomePolicy, OutcomeRetest
 from app.models.question import Question, ReviewSchedule, WrongQuestion
-from app.services.coach_answer_feedback import build_open_scope_key
+from app.services.coach_answer_feedback import COACH_PRACTICE_SOURCES, build_open_scope_key, learner_facet_quote
 from app.services.learning_candidates import goal_material_ids
+from app.services.learning_closure import is_spoiler_leak
+from app.services.outcome_question_service import extract_question_transfer_metadata
 from app.services.learning_event_service import record_learning_event
 from app.services.open_learning_evidence import (
     HintExposure,
@@ -37,6 +45,7 @@ from app.services.open_learning_evidence import (
     classify_review_triage,
 )
 from app.services.review_due_count import due_reviews_where
+from app.utils.mutation_lock import lock_user_mutation
 from app.utils.utc import to_db_utc, to_utc, to_utc_iso
 
 MIN_INTERLEAVE_MINUTES = 2
@@ -68,7 +77,6 @@ SHARED_BUDGET_CATEGORIES: tuple[str, ...] = (
 REVIEW_TRIAGE_SIGNAL_EVENT = "review.triage.signal"
 _TRIAGE_SOURCE_EVENT_TYPES: tuple[str, ...] = (
     "practice.answered",
-    "review.completed",
     REVIEW_TRIAGE_SIGNAL_EVENT,
 )
 _VALID_HINT_EXPOSURES: frozenset[str] = frozenset(
@@ -142,44 +150,51 @@ def _learning_event_to_triage_event(
         return None
 
     hint_exposure = _normalize_hint_exposure(str(event.event_type or ""), data)
-    facets = data.get("facets") if isinstance(data.get("facets"), list) else []
-    rubric_points = data.get("rubric_points") if isinstance(data.get("rubric_points"), list) else []
-
-    learner_explained_conditions = any(
-        isinstance(f, dict)
-        and str(f.get("attributed_to") or "learner") == "learner"
-        and str(f.get("facet") or "") in ("conditions", "mechanism")
-        and str(f.get("verdict") or "") == "covered"
-        for f in facets
-    )
-    explained_conditions = bool(data.get("explained_conditions")) or learner_explained_conditions
-
-    verdict = str(data.get("verdict") or "").strip().lower()
-    outcome = str(data.get("outcome") or "").strip().lower()
-    eff_quality = data.get("effective_quality") if data.get("effective_quality") is not None else data.get("quality")
-    recalled_after_light_hint = bool(data.get("recalled_after_light_hint")) or (
-        hint_exposure == "light"
-        and (
-            verdict == "correct"
-            or outcome == "covered"
-            or (
-                str(event.event_type or "") == "review.completed"
-                and isinstance(eff_quality, (int, float))
-                and eff_quality >= 3
-            )
+    # Only dedicated server observations can directly assert a triage decision.
+    # For coach answers derive both the trigger and the reset from grounded L1.5.
+    signal = event.event_type == REVIEW_TRIAGE_SIGNAL_EVENT and event.source == "classroom_interleaving"
+    if signal:
+        explained_conditions = data.get("explained_conditions") is True
+        recalled_after_light_hint = data.get("recalled_after_light_hint") is True
+        misconception_key = str(data.get("mechanism_misconception_key") or "").strip() or None
+        has_corroboration = data.get("has_corroborating_explanation_evidence") is True
+        repaired = data.get("repaired_explained_difference") is True
+    elif event.event_type == "practice.answered" and event.source in COACH_PRACTICE_SOURCES:
+        if data.get("durable_diagnostic_allowed") is not True or data.get("mode") == "exploratory_open":
+            return None
+        facets = data.get("facets")
+        if not isinstance(facets, list):
+            return None
+        supported = set()
+        for facet in facets:
+            if not isinstance(facet, dict) or facet.get("facet") not in ("conditions", "mechanism"):
+                continue
+            if facet.get("verdict") not in ("covered", "contradicted"):
+                continue
+            if learner_facet_quote(
+                data.get("user_answer"), facet, chapter_text=data.get("reference_quote") or "",
+                prompt=data.get("question") or "",
+            ):
+                supported.add((facet["facet"], facet["verdict"]))
+        if not supported:
+            return None
+        outcome = data.get("outcome")
+        wrong_mechanism = (
+            ("mechanism", "contradicted") in supported and ("mechanism", "covered") not in supported
+            and outcome == "contradicted"
         )
-    )
-
-    misconception_key = str(
-        data.get("mechanism_misconception_key") or data.get("misconception_key") or ""
-    ).strip() or None
-
-    has_corroboration = (
-        bool(data.get("has_corroborating_explanation_evidence"))
-        or bool(facets)
-        or bool(rubric_points)
-        or bool(data.get("explanation_evidence"))
-    )
+        misconception_key = (str(data.get("misconception_key") or "").strip() or None) if wrong_mechanism else None
+        has_corroboration = wrong_mechanism
+        explained_conditions = ("conditions", "covered") in supported and outcome == "covered"
+        recalled_after_light_hint = hint_exposure == "light" and explained_conditions
+        repaired = (
+            ("mechanism", "covered") in supported and ("mechanism", "contradicted") not in supported
+            and outcome in ("covered", "partial") and hint_exposure in ("none", "light")
+            and not recalled_after_light_hint
+        )
+    else:
+        # A recall rating without a learner explanation cannot diagnose or clear a mechanism.
+        return None
 
     attempt_id = str(data.get("attempt_id") or f"event:{event.id}").strip()
     observed_at = _parse_utc_dt(data.get("observed_at"), event.timestamp)
@@ -198,14 +213,14 @@ def _learning_event_to_triage_event(
         recalled_after_light_hint=recalled_after_light_hint,
         explained_conditions=explained_conditions,
         mechanism_misconception_key=misconception_key,
-        explicit_non_understanding=bool(data.get("explicit_non_understanding")),
+        explicit_non_understanding=signal and data.get("explicit_non_understanding") is True,
         has_corroborating_explanation_evidence=has_corroboration,
         is_silence=bool(data.get("is_silence")),
         is_phrasing_difficulty=bool(data.get("is_phrasing_difficulty")),
         is_missing_explanation=bool(data.get("is_missing_explanation")),
-        repaired_explained_difference=bool(data.get("repaired_explained_difference")),
-        user_corrected_override=bool(data.get("user_corrected_override")),
-        revoked=bool(data.get("revoked")),
+        repaired_explained_difference=repaired,
+        user_corrected_override=signal and data.get("user_corrected_override") is True,
+        revoked=bool(data.get("revoked") or data.get("retracted")),
         turn_seq=turn_seq,
     )
 
@@ -317,20 +332,27 @@ async def evaluate_concept_review_triage(
     cid = int(concept_id)
     now_db = to_db_utc(now)
 
+    # Include yesterday for the local-day expiry decision. Both writers persist
+    # canonical scope and concept keys. Filter before applying the row budget.
     rows = (
         await db.scalars(
             select(LearningEvent)
             .where(
                 LearningEvent.user_id == uid,
                 LearningEvent.event_type.in_(_TRIAGE_SOURCE_EVENT_TYPES),
+                LearningEvent.source.in_((*COACH_PRACTICE_SOURCES, "classroom_interleaving")),
+                LearningEvent.timestamp >= now_db - timedelta(hours=50),
                 LearningEvent.timestamp <= now_db,
+                LearningEvent.event_data["concept_id"].as_integer() == cid,
+                LearningEvent.event_data["scope_key"].as_string() == scope_key,
             )
-            .order_by(LearningEvent.timestamp.asc(), LearningEvent.id.asc())
+            .order_by(LearningEvent.timestamp.desc(), LearningEvent.id.desc())
+            .limit(128)
         )
     ).all()
 
     triage_events: list[ReviewTriageEvent] = []
-    for row in rows:
+    for row in reversed(rows):
         converted = _learning_event_to_triage_event(row, concept_id=cid, scope_key=scope_key)
         if converted is not None:
             triage_events.append(converted)
@@ -523,7 +545,7 @@ async def _goal_scope_sets(
 ) -> tuple[set[int], set[int], set[int]] | None:
     """Resolve `(material_ids, chapter_ids, concept_ids)` strictly belonging to ``scope_goal_id``."""
     goal = await db.scalar(
-        select(Goal).where(Goal.id == int(scope_goal_id), Goal.user_id == uid)
+        select(Goal).where(Goal.id == int(scope_goal_id), Goal.user_id == uid, Goal.status == "active")
     )
     if goal is None:
         return None
@@ -585,6 +607,57 @@ async def _goal_scope_sets(
     return material_ids, chapter_ids, concept_ids
 
 
+@dataclass(frozen=True)
+class ReservedQuestions:
+    ids: set[int]
+    concepts: set[int]
+    families: set[str]
+    protected: list[str]
+
+    def overlaps(self, item: Question | AnkiCard) -> bool:
+        if isinstance(item, Question):
+            if item.id in self.ids or extract_question_transfer_metadata(item)["question_family"] in self.families:
+                return True
+            text, answer = f"{item.content}\n{item.options or ''}", item.answer
+        else:
+            text, answer = item.front, item.back
+        if not self.protected:
+            return False
+        # The generic prose guard ignores very short strings. An exact short
+        # solution (e.g. a number or formula) on a card still spoils the test.
+        if answer and any(answer.strip().casefold() == s.strip().casefold() for s in self.protected):
+            return True
+        return is_spoiler_leak(f"{text}\n{answer or ''}", self.protected)
+
+
+async def reserved_question_content(db: AsyncSession, uid: int, extra_ids: Sequence[int] = ()) -> ReservedQuestions:
+    rows = (await db.execute(select(OutcomeRetest.question_id, OutcomeRetest.question_text, OutcomeRetest.source_ref).where(
+        OutcomeRetest.user_id == uid, OutcomeRetest.status.in_(("scheduled", "needs_question")),
+    ))).all()
+    ids = {int(qid) for qid in extra_ids if qid is not None}
+    ids.update(qid for qid, _, _ in rows if qid is not None)
+    protected = [text for _, text, _ in rows if text]
+    concepts = {cid for _, _, ref in rows if isinstance(ref, dict) for cid in (ref.get("concept_ids") or [])
+                if isinstance(cid, int)}
+    families = set()
+    if ids:
+        for q in await db.scalars(select(Question).where(Question.user_id == uid, Question.id.in_(ids))):
+            protected.append(q.content)
+            family = extract_question_transfer_metadata(q)["question_family"]
+            if family:
+                families.add(family)
+            answer = (q.answer or "").strip()
+            if q.question_type == "choice" and isinstance(q.options, list) and len(answer) == 1:
+                index = "ABCDEF".find(answer.upper())
+                if 0 <= index < len(q.options) and isinstance(q.options[index], str):
+                    answer = q.options[index].strip()
+                    if answer[:1].upper() == q.answer.strip().upper() and answer[1:2] in (".", "、", ")", "："):
+                        answer = answer[2:].strip()
+            if answer:
+                protected.append(answer)
+    return ReservedQuestions(ids, concepts, families, protected)
+
+
 async def select_natural_interleave_candidate(
     db: AsyncSession,
     user_id: int,
@@ -601,6 +674,8 @@ async def select_natural_interleave_candidate(
     reserved_retest_question_ids: Sequence[int] = (),
     current_unit_answered_concept_ids: Sequence[int] = (),
     repair_concept_ids: Sequence[int] = (),
+    timing: str = "opening",
+    tz_name: str = "UTC",
 ) -> dict[str, Any] | None:
     """Select at most ONE due, scope-safe natural interleave item for the current unit.
 
@@ -616,7 +691,8 @@ async def select_natural_interleave_candidate(
     Read-only: selecting, presenting, or skipping NEVER modifies due dates or schedules.
     Occupies the unit's single follow-up slot (``replaces_note_probe = True``).
     """
-    if already_interleaved_in_unit or is_protected_or_deriving or is_lookup_or_declined:
+    if (already_interleaved_in_unit or is_protected_or_deriving or is_lookup_or_declined
+            or timing not in ("opening", "natural_pause")):
         return None
     if remaining_minutes is not None and remaining_minutes < MIN_INTERLEAVE_MINUTES:
         return None
@@ -631,7 +707,7 @@ async def select_natural_interleave_candidate(
     answered_set = {int(c) for c in current_unit_answered_concept_ids if c is not None}
     explicit_repair_set = {int(c) for c in repair_concept_ids if c is not None}
 
-    if not current_set and not prereq_set and not related_chap_set:
+    if not current_set and not prereq_set:
         return None
 
     # Scope resolution (strict tenant & goal isolation).
@@ -673,17 +749,7 @@ async def select_natural_interleave_candidate(
                 related_concept_set.add(src_id)
 
     # Spoiler protection: collect both caller-specified and live DB scheduled retest questions.
-    reserved_qids: set[int] = {int(q) for q in reserved_retest_question_ids if q is not None}
-    db_reserved = (
-        await db.scalars(
-            select(OutcomeRetest.question_id).where(
-                OutcomeRetest.user_id == uid,
-                OutcomeRetest.status == "scheduled",
-                OutcomeRetest.question_id.is_not(None),
-            )
-        )
-    ).all()
-    reserved_qids.update(int(qid) for qid in db_reserved if qid is not None)
+    reserved = await reserved_question_content(db, uid, reserved_retest_question_ids)
 
     # Load due AnkiCards (user-owned, non-retracted, due <= now).
     due_cards = (
@@ -706,8 +772,10 @@ async def select_natural_interleave_candidate(
             .join(WrongQuestion, WrongQuestion.id == ReviewSchedule.item_id)
             .join(Question, Question.id == WrongQuestion.question_id)
             .join(Chapter, Chapter.id == Question.chapter_id)
+            .join(Material, Material.id == Chapter.material_id)
             .where(
                 *due_reviews_where(uid, now_db),
+                Material.user_id == uid,
                 ReviewSchedule.item_type == "question",
                 WrongQuestion.user_id == uid,
                 WrongQuestion.retracted_at.is_(None),
@@ -795,7 +863,7 @@ async def select_natural_interleave_candidate(
                 key = (cid, sk)
                 if key not in triage_cache:
                     res = await evaluate_concept_review_triage(
-                        db, uid, concept_id=cid, scope_key=sk, now=now_utc
+                        db, uid, concept_id=cid, scope_key=sk, now=now_utc, tz_name=tz_name
                     )
                     triage_cache[key] = str(res["triage"])
                 if triage_cache[key] == "repair":
@@ -817,12 +885,17 @@ async def select_natural_interleave_candidate(
         return None
 
     scored_candidates: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+    from app.services.chat_question_sets import _content_revision
 
     # Evaluate due AnkiCards.
     for card in due_cards:
         cid = int(card.id)
         chap_id = int(card.chapter_id) if card.chapter_id is not None else None
         mat_id = chapter_material_map.get(chap_id) if chap_id is not None else None
+        if chap_id is not None and mat_id is None:
+            continue
+        if not 1 <= len(card.front.strip()) <= 1200 or reserved.overlaps(card):
+            continue
 
         # Strict scope check when scope_goal_id is specified.
         if allowed_chapter_ids is not None:
@@ -838,14 +911,14 @@ async def select_natural_interleave_candidate(
         binding = card_bindings.get(cid) or {}
         qref = binding.get("question_ref") if isinstance(binding.get("question_ref"), dict) else None
         pinned_qid = int(qref["question_id"]) if qref and qref.get("question_id") else None
-        if pinned_qid is not None and pinned_qid in reserved_qids:
+        if pinned_qid is not None and pinned_qid in reserved.ids:
             continue
 
         cids: set[int] = set(linked_concepts.get(("anki_card", cid), set()))
         if card.concept_id is not None:
             cids.add(int(card.concept_id))
 
-        if cids & answered_set:
+        if cids & (answered_set | reserved.concepts):
             continue
 
         tier = _classify_tier(cids, chap_id)
@@ -863,6 +936,7 @@ async def select_natural_interleave_candidate(
 
         candidate = {
             "candidate_kind": "anki_card",
+            "content_revision": _content_revision(card),
             "item_id": cid,
             "review_schedule_id": None,
             "question_id": pinned_qid,
@@ -900,7 +974,7 @@ async def select_natural_interleave_candidate(
 
         if allowed_chapter_ids is not None and chap_id not in allowed_chapter_ids:
             continue
-        if q_id in reserved_qids:
+        if not 1 <= len(question.content.strip()) <= 1200 or reserved.overlaps(question):
             continue
 
         cids = set(linked_concepts.get(("wrong_question", wq_id), set()))
@@ -908,7 +982,7 @@ async def select_natural_interleave_candidate(
         if wrong.concept_id is not None:
             cids.add(int(wrong.concept_id))
 
-        if cids & answered_set:
+        if cids & (answered_set | reserved.concepts):
             continue
 
         tier = _classify_tier(cids, chap_id)
@@ -922,10 +996,13 @@ async def select_natural_interleave_candidate(
         due_dt = to_utc(review.scheduled_date)
         est_minutes = WRONG_QUESTION_ESTIMATED_MINUTES
         fits_window = remaining_minutes is None or est_minutes <= remaining_minutes
+        if not fits_window:
+            continue
         due_iso = to_utc_iso(due_dt)
 
         candidate = {
             "candidate_kind": "wrong_question",
+            "content_revision": _content_revision(question),
             "item_id": wq_id,
             "review_schedule_id": int(review.id),
             "question_id": q_id,
@@ -961,6 +1038,101 @@ async def select_natural_interleave_candidate(
     return scored_candidates[0][1]
 
 
+async def attach_natural_interleave_question_set(
+    db: AsyncSession, user_id: int, conversation_id: int, candidate: dict[str, Any] | None, *,
+    source_message_id: int, unit_id: str | int, now: datetime,
+    timing: Literal["opening", "natural_pause"],
+) -> dict[str, Any] | None:
+    """Bind a server-selected review at a pause. Caller commits with the assistant reply."""
+    from app.services.chat_question_sets import (
+        QuestionItemBinding, QuestionPromptV2, _content_revision, _owned_question,
+        create_submittable_question_set,
+    )
+
+    unit = str(unit_id or "").strip()
+    if (not settings.CHAT_QUESTION_SETS_ENABLED or not candidate or not unit or len(unit) > 80
+            or timing not in ("opening", "natural_pause") or not candidate.get("fits_remaining_window")
+            or not candidate.get("occupies_followup_slot") or not candidate.get("concept_id")):
+        return None
+    uid = int(user_id)
+    await lock_user_mutation(db, uid)
+    message = await db.scalar(select(ChatMessage).join(ChatConversation).where(
+        ChatMessage.id == source_message_id, ChatMessage.conversation_id == conversation_id,
+        ChatMessage.role == "assistant", ChatMessage.status == "completed",
+        ChatConversation.user_id == uid, ChatConversation.is_archived.is_(False),
+    ))
+    bid = uuid5(NAMESPACE_URL, f"natural-interleave:{uid}:{conversation_id}:{unit}")
+    if message is None or await db.scalar(select(ChatUIBlock.block_id).where(
+        ChatUIBlock.user_id == uid, ChatUIBlock.conversation_id == conversation_id,
+        or_(ChatUIBlock.block_id == str(bid), ChatUIBlock.source_message_id == source_message_id),
+    ).limit(1)):
+        return None
+
+    # Recheck the due opportunity under the mutation lock; a preview is never the question source.
+    kind, item_id = candidate["candidate_kind"], candidate["item_id"]
+    now_db = to_db_utc(now)
+    goal_id = candidate.get("scope_goal_id")
+    if goal_id:
+        scope = await _goal_scope_sets(db, uid, goal_id)
+        if not scope or (candidate["chapter_id"] not in scope[1] if candidate["chapter_id"] is not None
+                         else candidate["concept_id"] not in scope[2]):
+            return None
+    reserved = await reserved_question_content(db, uid)
+    if candidate.get("question_id") in reserved.ids or candidate["concept_id"] in reserved.concepts:
+        return None
+    if kind == "anki_card":
+        source = await db.scalar(select(AnkiCard).where(
+            AnkiCard.id == item_id, AnkiCard.user_id == uid, AnkiCard.retracted_at.is_(None),
+            AnkiCard.due_at <= now_db,
+        ).execution_options(populate_existing=True))
+        if source is None or to_utc_iso(source.due_at) != candidate["due_at"]:
+            return None
+        text = source.front
+    elif kind == "wrong_question":
+        review = await db.scalar(select(ReviewSchedule).join(WrongQuestion, WrongQuestion.id == ReviewSchedule.item_id)
+                                 .where(*due_reviews_where(uid, now_db), ReviewSchedule.item_type == "question",
+                                        ReviewSchedule.id == candidate["review_schedule_id"], WrongQuestion.id == item_id,
+                                        WrongQuestion.user_id == uid, WrongQuestion.retracted_at.is_(None),
+                                        WrongQuestion.question_id == candidate["question_id"])
+                                 .execution_options(populate_existing=True))
+        if review is None or to_utc_iso(review.scheduled_date) != candidate["due_at"]:
+            return None
+        source = await _owned_question(db, uid, candidate["question_id"])
+        text = source.content
+    else:
+        return None
+    if (candidate.get("content_revision") != _content_revision(source) or source.chapter_id != candidate["chapter_id"]
+            or reserved.overlaps(source)):
+        return None
+    binding = QuestionItemBinding(
+        kind=kind, card_id=item_id if kind == "anki_card" else None,
+        wrong_question_id=item_id if kind == "wrong_question" else None,
+        goal_id=goal_id, chapter_id=source.chapter_id, material_id=candidate["material_id"],
+        concept_id=candidate["concept_id"], interleave_unit_id=unit,
+        question_id=candidate.get("question_id"), question_revision=candidate.get("question_revision"),
+    )
+    try:
+        result = await create_submittable_question_set(
+            db, uid, conversation_id, title="回想一下，再回到原问题", block_id=bid,
+            questions=[QuestionPromptV2(id=1, text=text, binding=binding)], source_message_id=source_message_id,
+        )
+    except HTTPException as exc:
+        if exc.status_code in (404, 409):
+            return None
+        raise
+    await record_learning_event(
+        db, uid, "classroom.interleave.attached", source="classroom_interleaving", goal_id=goal_id,
+        material_id=binding.material_id, chapter_id=binding.chapter_id, occurred_at=now_db,
+        dedupe_key=f"interleave:{bid}", payload={
+            "unit_id": unit, "block_id": str(bid), "conversation_id": conversation_id,
+            "message_id": source_message_id, "turn_id": message.turn_id, "timing": timing,
+            "concept_id": binding.concept_id, "match_tier": candidate["match_tier"],
+            "opportunity": candidate["opportunity"], "return_to_main_thread": True,
+        },
+    )
+    return result
+
+
 __all__ = [
     "MIN_INTERLEAVE_MINUTES",
     "ANKI_ESTIMATED_MINUTES",
@@ -972,6 +1144,7 @@ __all__ = [
     "SHARED_BUDGET_CATEGORIES",
     "REVIEW_TRIAGE_SIGNAL_EVENT",
     "select_natural_interleave_candidate",
+    "attach_natural_interleave_question_set",
     "compute_unit_teaching_budget",
     "evaluate_concept_review_triage",
     "record_review_triage_signal",

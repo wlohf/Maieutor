@@ -89,7 +89,7 @@ export async function completeReviewTask(
   quality: number,
   coachActionAttemptId?: string | null,
   userAnswer?: string,
-  options?: ReviewHelp & { lineage_explanation?: string },
+  options?: ReviewHelp & { lineage_explanation?: string; expected_due_at?: string | null },
 ): Promise<ReviewTaskItem | null> {
   return submitReviewAttempt<ReviewTaskItem>(`/api/review/tasks/${taskId}/complete`, {
     quality,
@@ -97,6 +97,7 @@ export async function completeReviewTask(
     user_answer: userAnswer?.slice(0, 500) ?? null,
     used_hint: options?.used_hint,
     answer_revealed_before_attempt: options?.answer_revealed_before_attempt,
+    expected_due_at: options?.expected_due_at ?? undefined,
     ...(options?.lineage_explanation ? { lineage_explanation: options.lineage_explanation.slice(0, 600) } : {}),
   })
 }

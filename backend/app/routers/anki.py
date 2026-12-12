@@ -9,7 +9,9 @@ import io
 from typing import Optional
 
 from uuid import UUID
-from app.services.review_attempts import reserve_review_attempt, finish_review_attempt, replay_review_attempt
+from app.services.review_attempts import (
+    claim_page_review, complete_page_claim, reserve_review_attempt, finish_review_attempt, replay_review_attempt,
+)
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -58,6 +60,7 @@ class AnkiCardReview(BaseModel):
     attempt_id: UUID
     quality: int = Field(..., ge=0, le=5)
     expected_version: Optional[int] = Field(None, ge=1)
+    expected_due_at: datetime | None = None
     reviewed_at: Optional[datetime] = None
 
 
@@ -354,7 +357,7 @@ async def review_card(
         return operation.replay
     result = await db.execute(select(AnkiCard).execution_options(populate_existing=True).where(AnkiCard.id == card_id, AnkiCard.user_id == current_user.id))
     card = result.scalar_one_or_none()
-    if not card:
+    if not card or card.retracted_at is not None:
         raise HTTPException(status_code=404, detail="卡片不存在")
 
     if body.expected_version is not None:
@@ -365,6 +368,12 @@ async def review_card(
     if card.last_review_at and now < to_db_utc(card.last_review_at):
         raise HTTPException(status_code=409, detail={"code": "SYNC_CONFLICT", "message": "其他设备已提交较新的复习，请核对后处理"})
     scheduled_for = card.due_at or now
+    claim = await claim_page_review(db, int(current_user.id), "anki_card", card.id, scheduled_for, body, now)
+    if claim and not claim["claimed"]:
+        return await finish_review_attempt(db, operation, {
+            **_to_item(card), "already_scheduled": True, "schedule_updated": False,
+            "review_event_id": claim["receipt"].get("review_event_id"),
+        })
     schedule = apply_review(card, body.quality, now, due_attr="due_at")
 
     await flush_sync_mutation(db)
@@ -384,6 +393,7 @@ async def review_card(
         scheduler=schedule.algorithm,
         occurred_at=now,
     )
+    await complete_page_claim(db, int(current_user.id), claim, completed_event, schedule)
     await process_event_projection(
         db,
         user_id=int(current_user.id),

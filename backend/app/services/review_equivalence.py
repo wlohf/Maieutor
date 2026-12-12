@@ -319,19 +319,23 @@ async def due_group(db, uid, now, mid, concept_id, *, card_id=None, review_id=No
             "evidence_label": f"同一知识点 · {size} 项到期，按题目分别核验"}
 
 
-async def retest_group(db: AsyncSession, uid: int, row: OutcomeRetest, now: datetime) -> dict:
+async def retest_group(db: AsyncSession, uid: int, row: OutcomeRetest, now: datetime, *,
+                       live_and_ready: bool = False) -> dict:
     """For the selected take_retest action only; no write or preparation."""
     ref = row.source_ref or {}
     ids = ref.get("concept_ids")
     if (row.user_id != uid or row.status != "scheduled" or not row.question_id or row.completed_at is not None
             or row.linked_evaluation_id is not None or row.response_score is not None
-            or ref.get("flow") != FIRST_PARTY_OUTCOME or not isinstance(ids, list) or len(ids) != 1
-            or not (await retest_readiness(db, row, today=now.date()))["ready"]):
+            or ref.get("flow") != FIRST_PARTY_OUTCOME or not isinstance(ids, list) or len(ids) != 1):
         return {}
-    live = await live_retest_question(db, row)
-    if not live or live["material_id"] != ref.get("material_id"):
-        return {}
-    return await due_group(db, uid, now, live["material_id"], ids[0], retest=row)
+    # Reuse the same read-only snapshot on the focus path; never used for credit.
+    if not live_and_ready:
+        if not (await retest_readiness(db, row, today=now.date()))["ready"]:
+            return {}
+        live = await live_retest_question(db, row)
+        if not live or live["material_id"] != ref.get("material_id"):
+            return {}
+    return await due_group(db, uid, now, ref.get("material_id"), ids[0], retest=row)
 
 
 async def _reschedule(db, uid, now, target, wrong, *, attempt_marker: str = "equiv"):

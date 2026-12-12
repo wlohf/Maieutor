@@ -132,7 +132,7 @@ export function StudySession({
       if (onReview) await onReview(current, quality)
       else {
         if (typeof current.id !== 'number') throw new Error('这次复习没有保存成功')
-        const saved = await reviewAnkiCard(current.id, quality)
+        const saved = await reviewAnkiCard(current.id, quality, current.due_at)
         if (!saved) throw new Error('这次复习没有保存成功')
         due = saved.due_at
       }
