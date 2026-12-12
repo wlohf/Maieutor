@@ -384,6 +384,27 @@ async def run_idle_settlement_iteration(
     return summary
 
 
+_ACTIVE_WORKER: CoachIdleDigestWorker | None = None
+
+
+def register_idle_digest_worker(worker: CoachIdleDigestWorker | None) -> None:
+    """Register or clear the process's single CoachIdleDigestWorker instance."""
+    global _ACTIVE_WORKER
+    _ACTIVE_WORKER = worker
+
+
+def get_active_idle_digest_worker() -> CoachIdleDigestWorker | None:
+    return _ACTIVE_WORKER
+
+
+def trigger_idle_digest_wakeup(reason: str = "wakeup") -> bool:
+    """Send a coalesceable wakeup signal to the active worker without spawning any new worker/timer."""
+    worker = _ACTIVE_WORKER
+    if worker is None:
+        return False
+    return worker.trigger_wakeup(reason)
+
+
 class CoachIdleDigestWorker:
     def __init__(self, session_factory, *, interval: float = 60.0, batch_size: int = 6,
                  retry_only: bool = False):
@@ -393,38 +414,136 @@ class CoachIdleDigestWorker:
         self.retry_only = retry_only
         self._task: asyncio.Task | None = None
         self._stopping = asyncio.Event()
+        self._wakeup = asyncio.Event()
+        self._draining = False
+        self._followup_requested = False
+        self.started_at_monotonic: float | None = None
+        self.first_check_started_at_monotonic: float | None = None
+        self.first_check_latency_ms: float | None = None
+        self.check_count: int = 0
+        self.wakeup_count: int = 0
+        self.last_wakeup_reason: str | None = None
+        self.last_handoff_summary: dict | None = None
+
+    def trigger_wakeup(self, reason: str = "wakeup") -> bool:
+        """Coalesceable wakeup signal bypassing poll sleep.
+
+        - Stop always takes precedence.
+        - Signals arriving while draining collapse into at most one follow-up batch.
+        - Single writer only; never starts a new worker or timer.
+        """
+        if self._stopping.is_set():
+            return False
+        self.wakeup_count += 1
+        self.last_wakeup_reason = reason
+        if self._draining:
+            self._followup_requested = True
+        else:
+            self._wakeup.set()
+        return True
+
+    def wakeup_metrics(self) -> dict[str, object]:
+        """Cold-start recovery observability snapshot (Runbook 9.2 / D15)."""
+        return {
+            "retry_only": self.retry_only,
+            "interval": self.interval,
+            "check_count": self.check_count,
+            "wakeup_count": self.wakeup_count,
+            "first_check_latency_ms": self.first_check_latency_ms,
+            "last_wakeup_reason": self.last_wakeup_reason,
+            "last_handoff_summary": self.last_handoff_summary,
+        }
 
     def start(self):
         if self._task is None or self._task.done():
             self._stopping.clear()
+            self.started_at_monotonic = time.monotonic()
             self._task = asyncio.create_task(self._run(), name='coach-idle-digest')
+
+    async def _wait_for_signal_or_timeout(self) -> bool:
+        """Wait for stop, coalesceable wakeup, or poll interval; stop takes precedence."""
+        if self._stopping.is_set():
+            self._wakeup.clear()
+            return False
+        if self._wakeup.is_set():
+            self._wakeup.clear()
+            return not self._stopping.is_set()
+
+        stop_task = asyncio.create_task(self._stopping.wait())
+        wake_task = asyncio.create_task(self._wakeup.wait())
+        try:
+            await asyncio.wait(
+                {stop_task, wake_task},
+                timeout=self.interval,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+        finally:
+            for pending_task in (stop_task, wake_task):
+                if not pending_task.done():
+                    pending_task.cancel()
+            await asyncio.gather(stop_task, wake_task, return_exceptions=True)
+
+        if self._stopping.is_set():
+            self._wakeup.clear()
+            return False
+        if self._wakeup.is_set():
+            self._wakeup.clear()
+        return True
+
+    async def _execute_cycle(self) -> None:
+        if self.first_check_started_at_monotonic is None:
+            now_mono = time.monotonic()
+            self.first_check_started_at_monotonic = now_mono
+            if self.started_at_monotonic is not None:
+                self.first_check_latency_ms = round((now_mono - self.started_at_monotonic) * 1000.0, 2)
+        self.check_count += 1
+        try:
+            await run_idle_digest_iteration(
+                self.session_factory, limit=self.batch_size, retry_only=self.retry_only,
+            )
+            if not self.retry_only:
+                await run_idle_settlement_iteration(
+                    self.session_factory, limit=self.batch_size,
+                )
+            # SQLite drains only explicitly queued checkpoints, including
+            # those left pending across a desktop restart. No raw chat scan.
+            from app.services.handoff_refinement import run_due_handoffs
+            self.last_handoff_summary = await run_due_handoffs(
+                self.session_factory, limit=min(2, self.batch_size),
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning('Idle digest scheduler failed code=%s', classify_ai_failure(exc).code)
 
     async def _run(self):
         while not self._stopping.is_set():
-            try:
-                await asyncio.wait_for(self._stopping.wait(), timeout=self.interval)
+            should_run = await self._wait_for_signal_or_timeout()
+            if not should_run or self._stopping.is_set():
                 break
-            except asyncio.TimeoutError:
-                pass
+            self._followup_requested = False
+            self._draining = True
             try:
-                await run_idle_digest_iteration(
-                    self.session_factory, limit=self.batch_size, retry_only=self.retry_only,
-                )
-                if not self.retry_only:
-                    await run_idle_settlement_iteration(
-                        self.session_factory, limit=self.batch_size,
-                    )
-                # SQLite drains only explicitly queued checkpoints, including
-                # those left pending across a desktop restart. No raw chat scan.
-                from app.services.handoff_refinement import run_due_handoffs
-                await run_due_handoffs(self.session_factory, limit=min(2, self.batch_size))
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                logger.warning('Idle digest scheduler failed code=%s', classify_ai_failure(exc).code)
+                await self._execute_cycle()
+            finally:
+                self._draining = False
+
+            # If a wakeup arrived while draining, run AT MOST ONE coalesced follow-up batch.
+            if self._followup_requested and not self._stopping.is_set():
+                self._followup_requested = False
+                self._wakeup.clear()
+                self._draining = True
+                try:
+                    await self._execute_cycle()
+                finally:
+                    self._draining = False
+            self._followup_requested = False
+            self._wakeup.clear()
 
     async def stop(self):
         self._stopping.set()
+        self._followup_requested = False
+        self._wakeup.clear()
         task = self._task
         if task:
             try:

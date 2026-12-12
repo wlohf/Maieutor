@@ -17,6 +17,7 @@ from app.models.coach import CoachPreference
 from app.models.learning_handoff import LearningHandoff
 from app.schemas.learning_handoff import HandoffContent, HandoffNextStep, HandoffSave
 from app.services.agent_budget_service import get_agent_kernel_daily_budget
+from app.services.learning_closure import build_natural_closure, revalidate_closure_hook
 from app.services.learning_directives import (
     NON_SUBSTANTIVE_EVENT_TYPES,
     apply_directive_consumption,
@@ -42,12 +43,61 @@ from app.services.learning_handoff_service import (
     save_handoff,
 )
 from app.utils.mutation_lock import lock_user_mutation
-from app.utils.utc import to_utc_iso, utc_now_db
+from app.utils.utc import to_db_utc, to_utc_iso, utc_now_db
 
 logger = logging.getLogger(__name__)
 _CACHE = "daily_handoff"
 _RUN = "daily_handoff_gen"
 _MAX_ATTEMPTS = 3
+
+REFINEMENT_OUTCOME_PENDING = "pending"
+REFINEMENT_OUTCOME_REFINED = "refined"
+REFINEMENT_OUTCOME_RULE_FALLBACK = "rule_fallback"
+REFINEMENT_OUTCOME_SKIPPED_EXPIRED = "skipped_expired"
+REFINEMENT_OUTCOME_SKIPPED_BUDGET = "skipped_budget"
+REFINEMENT_OUTCOME_SKIPPED_OFFLINE = "skipped_offline"
+
+VALID_REFINEMENT_OUTCOMES = frozenset({
+    REFINEMENT_OUTCOME_REFINED,
+    REFINEMENT_OUTCOME_RULE_FALLBACK,
+    REFINEMENT_OUTCOME_SKIPPED_EXPIRED,
+    REFINEMENT_OUTCOME_SKIPPED_BUDGET,
+    REFINEMENT_OUTCOME_SKIPPED_OFFLINE,
+})
+
+
+def notify_handoff_wakeup(reason: str = "settlement") -> bool:
+    """Signal the single registered CoachIdleDigestWorker after a committed settlement."""
+    from app.services.coach_idle_digest_worker import trigger_idle_digest_wakeup
+
+    return trigger_idle_digest_wakeup(reason)
+
+
+def _set_row_meta(row: AgentJob, **updates: Any) -> dict[str, Any]:
+    """Assign a fresh dict to AgentJob.result so SQLAlchemy persists JSON metadata updates."""
+    merged = {**(row.result or {}), **updates}
+    row.result = merged
+    return merged
+
+
+def _resolve_refinement_outcome(row: AgentJob | None, data: dict[str, Any], today: date) -> str | None:
+    explicit = data.get("refinement_outcome")
+    if explicit in VALID_REFINEMENT_OUTCOMES or explicit == REFINEMENT_OUTCOME_PENDING:
+        return str(explicit)
+    if data.get("generated_by") == "ai":
+        return REFINEMENT_OUTCOME_REFINED
+    if row is not None and row.status == "expired":
+        return REFINEMENT_OUTCOME_SKIPPED_EXPIRED
+    if (
+        row is not None
+        and row.status == "pending"
+        and data.get("generated_by") != "saved"
+        and data.get("study_date") == today.isoformat()
+    ):
+        return REFINEMENT_OUTCOME_PENDING
+    if data.get("handoff"):
+        return REFINEMENT_OUTCOME_RULE_FALLBACK
+    return None
 
 
 def _scope(goal, cid):
@@ -146,6 +196,33 @@ def _view(row, saved, today: date, scope, goal, route, *, moment: datetime | Non
         projected_directives = []
         active_directives = []
 
+    natural_closure = None
+    if isinstance(card, dict):
+        completed_items = card.get("completed") or []
+        real_outputs = [
+            {"kind": "answer", "summary": str(item).strip(), "substantive": True}
+            for item in completed_items
+            if isinstance(item, str) and item.strip()
+        ]
+        if real_outputs:
+            raw_closure = build_natural_closure(
+                real_outputs=real_outputs,
+                checkpoint_topic=card.get("next_lesson") or card.get("stage"),
+                next_question_candidate=card.get("next_step"),
+            )
+            try:
+                card_day = date.fromisoformat(str(data.get("study_date") or today.isoformat()))
+            except ValueError:
+                card_day = today
+            natural_closure = revalidate_closure_hook(
+                raw_closure,
+                current_scope_key=scope,
+                closure_scope_key=scope,
+                study_date=card_day,
+                current_date=today,
+            )
+
+    refinement_outcome = _resolve_refinement_outcome(row, data, today)
     return {
         "status": "ready" if card else "empty",
         "scope_key": scope,
@@ -154,9 +231,14 @@ def _view(row, saved, today: date, scope, goal, route, *, moment: datetime | Non
         "study_date": data.get("study_date", today.isoformat()),
         "is_today": data.get("study_date") == today.isoformat(),
         "generated_by": data.get("generated_by"),
+        "refinement_outcome": refinement_outcome,
+        "refinement_reason": data.get("refinement_reason"),
+        "refinement_ai_calls": int(data.get("refinement_ai_calls") or 0),
+        "job_status": row.status if row else None,
         "updated_at": data.get("updated_at"),
         "continue_route": route,
         "handoff": card,
+        "natural_closure": natural_closure,
         "version": data.get("version", 0),
         "next_step_overridden": overridden,
         "user_edited": overridden,
@@ -169,6 +251,7 @@ def _view(row, saved, today: date, scope, goal, route, *, moment: datetime | Non
             and row.status == "pending"
             and data.get("generated_by") != "saved"
             and data.get("study_date") == today.isoformat()
+            and refinement_outcome != REFINEMENT_OUTCOME_SKIPPED_BUDGET
         ),
     }
 
@@ -372,8 +455,17 @@ async def prepare_handoff(
                 await db.flush()
             return view
         row.status, row.attempt_count, row.scheduled_for = "pending", 0, moment
+        _set_row_meta(
+            row,
+            refinement_outcome=REFINEMENT_OUTCOME_PENDING,
+            refinement_reason=None,
+            refining=True,
+        )
         await db.flush()
         view["refining"] = True
+        view["refinement_outcome"] = REFINEMENT_OUTCOME_PENDING
+        view["refinement_reason"] = None
+        view["job_status"] = "pending"
         return view
 
     existing_result = dict(row.result or {}) if row else {}
@@ -411,7 +503,15 @@ async def prepare_handoff(
     row.scheduled_for = (
         moment if immediate else moment + timedelta(minutes=settings.COACH_IDLE_DIGEST_MINUTES)
     )
-    view.update(study_date=today.isoformat(), is_today=True, generated_by="heuristic")
+    view.update(
+        study_date=today.isoformat(),
+        is_today=True,
+        generated_by="heuristic",
+        refinement_outcome=REFINEMENT_OUTCOME_PENDING,
+        refinement_reason=None,
+        refinement_ai_calls=0,
+        job_status="pending",
+    )
     return await _store(
         db,
         uid,
@@ -975,9 +1075,24 @@ async def _permitted(db, uid):
     )
 
 
-async def refine_handoff(db, uid, scope, *, now=None, create_provider_fn=None):
-    """Own the lease transaction, release it before network I/O, then fence publication."""
-    moment = now or utc_now_db()
+async def refine_handoff(
+    db,
+    uid,
+    scope,
+    *,
+    now=None,
+    create_provider_fn=None,
+    offline: bool = False,
+):
+    """Own the lease transaction, release it before network I/O, then fence publication.
+
+    F9 / D15-D16 contract:
+    - Never masquerade a skipped/expired/offline/rule-fallback job as AI-refined (`completed`).
+    - Yesterday's job keeps its original `study_date` and transitions to `expired` with 0 AI calls.
+    - Late AI refinement NEVER overwrites newer user directives, edits, or revocations.
+    - Repeated wakeup/recovery is strictly idempotent (same valid input -> at most 1 prep result).
+    """
+    moment = to_db_utc(now) if now is not None else utc_now_db()
     await lock_user_mutation(db, uid)
     scheduled = await _row(db, uid, scope)
     if not scheduled:
@@ -986,17 +1101,128 @@ async def refine_handoff(db, uid, scope, *, now=None, create_provider_fn=None):
     view, row, _, evidence = await _snapshot(db, uid, **params, now=moment)
     if view["scope_key"] != scope:
         scheduled.status = "cancelled"
+        scheduled.lease_owner = scheduled.lease_expires_at = None
+        _set_row_meta(
+            scheduled,
+            refinement_outcome=REFINEMENT_OUTCOME_SKIPPED_EXPIRED,
+            refinement_reason="scope_archived_or_changed",
+            refinement_checked_at=to_utc_iso(moment),
+            refining=False,
+        )
         await db.commit()
         raise HandoffError(409, "Handoff scope changed")
-    if (
-        not view["refining"]
-        or not evidence["has_today_activity"]
-        or not await _permitted(db, uid)
-        or row.attempt_count >= _MAX_ATTEMPTS
-    ):
-        row.status = "completed"
+
+    # F9 fix: Cross-day / expired job must NOT transition pending -> completed as if AI-refined,
+    # must keep its original study_date, must NEVER fabricate today's study fact, and makes 0 AI calls.
+    if not view["is_today"]:
+        row.status = "expired"
+        row.lease_owner = row.lease_expires_at = None
+        _set_row_meta(
+            row,
+            refinement_outcome=REFINEMENT_OUTCOME_SKIPPED_EXPIRED,
+            refinement_reason="expired_study_day",
+            refinement_checked_at=to_utc_iso(moment),
+            refining=False,
+        )
         await db.commit()
-        return {**view, "refining": False}
+        return {
+            **view,
+            "refining": False,
+            "refinement_outcome": REFINEMENT_OUTCOME_SKIPPED_EXPIRED,
+            "refinement_reason": "expired_study_day",
+            "job_status": "expired",
+        }
+
+    # Already AI-refined for this valid checkpoint -> idempotent no-op (0 extra model charges).
+    if view["generated_by"] == "ai" and row.status == "completed":
+        await db.commit()
+        return {
+            **view,
+            "refining": False,
+            "refinement_outcome": REFINEMENT_OUTCOME_REFINED,
+            "job_status": "completed",
+        }
+
+    if view["generated_by"] == "saved":
+        row.status = "completed"
+        row.lease_owner = row.lease_expires_at = None
+        _set_row_meta(
+            row,
+            refinement_outcome=REFINEMENT_OUTCOME_RULE_FALLBACK,
+            refinement_reason="user_saved_handoff",
+            refinement_checked_at=to_utc_iso(moment),
+            refining=False,
+        )
+        await db.commit()
+        return {
+            **view,
+            "refining": False,
+            "refinement_outcome": REFINEMENT_OUTCOME_RULE_FALLBACK,
+            "refinement_reason": "user_saved_handoff",
+            "job_status": "completed",
+        }
+
+    if not evidence["has_today_activity"]:
+        row.status = "expired"
+        row.lease_owner = row.lease_expires_at = None
+        _set_row_meta(
+            row,
+            refinement_outcome=REFINEMENT_OUTCOME_SKIPPED_EXPIRED,
+            refinement_reason="no_today_activity",
+            refinement_checked_at=to_utc_iso(moment),
+            refining=False,
+        )
+        await db.commit()
+        return {
+            **view,
+            "refining": False,
+            "refinement_outcome": REFINEMENT_OUTCOME_SKIPPED_EXPIRED,
+            "refinement_reason": "no_today_activity",
+            "job_status": "expired",
+        }
+
+    if not await _permitted(db, uid):
+        row.status = "skipped"
+        row.lease_owner = row.lease_expires_at = None
+        _set_row_meta(
+            row,
+            refinement_outcome=REFINEMENT_OUTCOME_RULE_FALLBACK,
+            refinement_reason="ai_refinement_not_permitted",
+            refinement_checked_at=to_utc_iso(moment),
+            refining=False,
+        )
+        await db.commit()
+        return {
+            **view,
+            "refining": False,
+            "refinement_outcome": REFINEMENT_OUTCOME_RULE_FALLBACK,
+            "refinement_reason": "ai_refinement_not_permitted",
+            "job_status": "skipped",
+        }
+
+    if row.attempt_count >= _MAX_ATTEMPTS:
+        row.status = "fallback"
+        row.lease_owner = row.lease_expires_at = None
+        _set_row_meta(
+            row,
+            refinement_outcome=REFINEMENT_OUTCOME_RULE_FALLBACK,
+            refinement_reason="max_attempts_rule_fallback",
+            refinement_checked_at=to_utc_iso(moment),
+            refining=False,
+        )
+        await db.commit()
+        return {
+            **view,
+            "refining": False,
+            "refinement_outcome": REFINEMENT_OUTCOME_RULE_FALLBACK,
+            "refinement_reason": "max_attempts_rule_fallback",
+            "job_status": "fallback",
+        }
+
+    if row.status != "pending":
+        await db.commit()
+        return {**view, "refining": False, "job_status": row.status}
+
     if row.payload.get("fingerprint") != evidence["evidence_hash"]:
         view = await prepare_handoff(db, uid, **params, now=moment, immediate=True)
         await db.commit()
@@ -1004,6 +1230,25 @@ async def refine_handoff(db, uid, scope, *, now=None, create_provider_fn=None):
     if row.scheduled_for > moment or (row.lease_owner and row.lease_expires_at > moment):
         await db.commit()
         return view
+
+    if offline:
+        row.scheduled_for = moment + timedelta(minutes=2)
+        _set_row_meta(
+            row,
+            refinement_outcome=REFINEMENT_OUTCOME_SKIPPED_OFFLINE,
+            refinement_reason="device_offline",
+            refinement_checked_at=to_utc_iso(moment),
+            refining=True,
+        )
+        await db.commit()
+        return {
+            **view,
+            "refining": True,
+            "refinement_outcome": REFINEMENT_OUTCOME_SKIPPED_OFFLINE,
+            "refinement_reason": "device_offline",
+            "job_status": row.status,
+        }
+
     from app.services.context_builder import estimate_tokens
 
     estimate = estimate_tokens(json.dumps(evidence, ensure_ascii=False)) + 1800
@@ -1018,8 +1263,22 @@ async def refine_handoff(db, uid, scope, *, now=None, create_provider_fn=None):
         row.scheduled_for = moment.replace(
             hour=0, minute=0, second=0, microsecond=0
         ) + timedelta(days=1)
+        _set_row_meta(
+            row,
+            refinement_outcome=REFINEMENT_OUTCOME_SKIPPED_BUDGET,
+            refinement_reason="daily_budget_exhausted",
+            refinement_checked_at=to_utc_iso(moment),
+            refining=False,
+        )
         await db.commit()
-        return view
+        return {
+            **view,
+            "refining": False,
+            "refinement_outcome": REFINEMENT_OUTCOME_SKIPPED_BUDGET,
+            "refinement_reason": "daily_budget_exhausted",
+            "job_status": row.status,
+        }
+
     token = uuid4().hex
     row.lease_owner, row.lease_expires_at = token, moment + timedelta(minutes=2)
     row.attempt_count += 1
@@ -1039,7 +1298,7 @@ async def refine_handoff(db, uid, scope, *, now=None, create_provider_fn=None):
         db, uid, evidence, view["handoff"], create_provider_fn=create_provider_fn
     )
     await db.rollback()
-    finished = now or utc_now_db()
+    finished = to_db_utc(now) if now is not None else utc_now_db()
     await lock_user_mutation(db, uid)
     run = await db.get(AgentJob, token)
     if run is None:
@@ -1047,17 +1306,21 @@ async def refine_handoff(db, uid, scope, *, now=None, create_provider_fn=None):
     run.status, run.finished_at = ("completed" if card else "failed"), finished
     current, row, saved, latest = await _snapshot(db, uid, **params, now=finished)
     if row and row.lease_owner == token:
+        prev_ai_calls = int((row.result or {}).get("refinement_ai_calls") or 0)
+        ai_calls_now = prev_ai_calls + 1
         valid = (
             current["scope_key"] == scope
+            and current["status"] == "ready"
             and current["version"] == view["version"]
             and current["is_today"]
+            and current["generated_by"] != "saved"
             and row.lease_expires_at > finished
             and latest["evidence_hash"] == evidence["evidence_hash"]
             and await _permitted(db, uid)
         )
         row.lease_owner = row.lease_expires_at = None
-        row.status = "completed"
         if valid and card:
+            row.status = "completed"
             _, today, _, _ = await resolve_handoff_day(
                 db, uid, params.get("timezone"), finished
             )
@@ -1072,7 +1335,13 @@ async def refine_handoff(db, uid, scope, *, now=None, create_provider_fn=None):
                     if current["next_step_overridden"]
                     else None
                 )
-            current["generated_by"] = "ai"
+            current.update(
+                generated_by="ai",
+                refinement_outcome=REFINEMENT_OUTCOME_REFINED,
+                refinement_reason="ai_refined",
+                refinement_ai_calls=ai_calls_now,
+                job_status="completed",
+            )
             await _store(
                 db,
                 uid,
@@ -1085,6 +1354,44 @@ async def refine_handoff(db, uid, scope, *, now=None, create_provider_fn=None):
                 moment=finished,
                 local_day=today,
             )
+            _set_row_meta(
+                row,
+                refinement_outcome=REFINEMENT_OUTCOME_REFINED,
+                refinement_reason="ai_refined",
+                refinement_ai_calls=ai_calls_now,
+                refinement_checked_at=to_utc_iso(finished),
+                refining=False,
+            )
+        elif card is not None and not valid:
+            # Late AI refinement MUST NOT overwrite newer user directives, edits, or revocations.
+            if current["scope_key"] != scope or current["status"] == "empty":
+                row.status = "cancelled"
+                outcome, reason_code = REFINEMENT_OUTCOME_SKIPPED_EXPIRED, "scope_archived_or_changed"
+            elif not current["is_today"]:
+                row.status = "expired"
+                outcome, reason_code = REFINEMENT_OUTCOME_SKIPPED_EXPIRED, "expired_during_refinement"
+            else:
+                row.status = "skipped"
+                outcome = REFINEMENT_OUTCOME_RULE_FALLBACK
+                reason_code = (
+                    "superseded_by_newer_user_edit"
+                    if current["version"] != view["version"] or current["generated_by"] == "saved"
+                    else "stale_evidence_or_lease"
+                )
+            _set_row_meta(
+                row,
+                refinement_outcome=outcome,
+                refinement_reason=reason_code,
+                refinement_ai_calls=ai_calls_now,
+                refinement_checked_at=to_utc_iso(finished),
+                refining=False,
+            )
+            current.update(
+                refinement_outcome=outcome,
+                refinement_reason=reason_code,
+                refinement_ai_calls=ai_calls_now,
+                job_status=row.status,
+            )
         elif (
             row.attempt_count < _MAX_ATTEMPTS
             and current["is_today"]
@@ -1094,6 +1401,52 @@ async def refine_handoff(db, uid, scope, *, now=None, create_provider_fn=None):
         ):
             row.status = "pending"
             row.scheduled_for = finished + timedelta(minutes=2 ** row.attempt_count)
+            _set_row_meta(
+                row,
+                refinement_outcome=REFINEMENT_OUTCOME_SKIPPED_OFFLINE,
+                refinement_reason="provider_unavailable_or_offline",
+                refinement_ai_calls=ai_calls_now,
+                refinement_checked_at=to_utc_iso(finished),
+                refining=True,
+            )
+            current.update(
+                refinement_outcome=REFINEMENT_OUTCOME_SKIPPED_OFFLINE,
+                refinement_reason="provider_unavailable_or_offline",
+                refinement_ai_calls=ai_calls_now,
+                job_status="pending",
+            )
+        elif not current["is_today"]:
+            row.status = "expired"
+            _set_row_meta(
+                row,
+                refinement_outcome=REFINEMENT_OUTCOME_SKIPPED_EXPIRED,
+                refinement_reason="expired_during_refinement",
+                refinement_ai_calls=ai_calls_now,
+                refinement_checked_at=to_utc_iso(finished),
+                refining=False,
+            )
+            current.update(
+                refinement_outcome=REFINEMENT_OUTCOME_SKIPPED_EXPIRED,
+                refinement_reason="expired_during_refinement",
+                refinement_ai_calls=ai_calls_now,
+                job_status="expired",
+            )
+        else:
+            row.status = "fallback"
+            _set_row_meta(
+                row,
+                refinement_outcome=REFINEMENT_OUTCOME_RULE_FALLBACK,
+                refinement_reason="max_attempts_rule_fallback",
+                refinement_ai_calls=ai_calls_now,
+                refinement_checked_at=to_utc_iso(finished),
+                refining=False,
+            )
+            current.update(
+                refinement_outcome=REFINEMENT_OUTCOME_RULE_FALLBACK,
+                refinement_reason="max_attempts_rule_fallback",
+                refinement_ai_calls=ai_calls_now,
+                job_status="fallback",
+            )
         current["refining"] = row.status == "pending"
     await db.commit()
     if current["scope_key"] != scope:
@@ -1101,8 +1454,15 @@ async def refine_handoff(db, uid, scope, *, now=None, create_provider_fn=None):
     return current
 
 
-async def run_due_handoffs(factory, *, now=None, limit=4, create_provider_fn=None):
-    moment = now or utc_now_db()
+async def run_due_handoffs(
+    factory,
+    *,
+    now=None,
+    limit=4,
+    create_provider_fn=None,
+    offline: bool = False,
+) -> dict[str, Any]:
+    moment = to_db_utc(now) if now is not None else utc_now_db()
     async with factory() as db:
         jobs = (
             await db.execute(
@@ -1117,24 +1477,79 @@ async def run_due_handoffs(factory, *, now=None, limit=4, create_provider_fn=Non
                 .limit(limit)
             )
         ).all()
+
+    summary: dict[str, Any] = {
+        "checked": 0,
+        "ai_calls": 0,
+        "outcomes": {
+            REFINEMENT_OUTCOME_REFINED: 0,
+            REFINEMENT_OUTCOME_RULE_FALLBACK: 0,
+            REFINEMENT_OUTCOME_SKIPPED_EXPIRED: 0,
+            REFINEMENT_OUTCOME_SKIPPED_BUDGET: 0,
+            REFINEMENT_OUTCOME_SKIPPED_OFFLINE: 0,
+            "failed": 0,
+        },
+        "items": [],
+    }
     for uid, key in jobs:
+        scope = key.removeprefix("handoff:")
+        summary["checked"] += 1
         async with factory() as db:
+            prev_row = await _row(db, uid, scope)
+            prev_calls = int(((prev_row.result or {}).get("refinement_ai_calls")) or 0) if prev_row else 0
             try:
-                await refine_handoff(
+                res = await refine_handoff(
                     db,
                     uid,
-                    key.removeprefix("handoff:"),
+                    scope,
                     now=now,
                     create_provider_fn=create_provider_fn,
+                    offline=offline,
                 )
+                outcome = res.get("refinement_outcome") or REFINEMENT_OUTCOME_RULE_FALLBACK
+                delta_calls = max(0, int(res.get("refinement_ai_calls") or 0) - prev_calls)
+                summary["ai_calls"] += delta_calls
+                if outcome in summary["outcomes"]:
+                    summary["outcomes"][outcome] += 1
+                summary["items"].append({
+                    "user_id": uid,
+                    "scope_key": scope,
+                    "study_date": res.get("study_date"),
+                    "job_status": res.get("job_status"),
+                    "generated_by": res.get("generated_by"),
+                    "refinement_outcome": outcome,
+                    "refinement_reason": res.get("refinement_reason"),
+                    "ai_calls": delta_calls,
+                })
             except HandoffError:
                 await db.rollback()
                 await lock_user_mutation(db, uid)
-                row = await _row(db, uid, key.removeprefix("handoff:"))
+                row = await _row(db, uid, scope)
                 if row:
                     row.status = "cancelled"
+                    row.lease_owner = row.lease_expires_at = None
+                    _set_row_meta(
+                        row,
+                        refinement_outcome=REFINEMENT_OUTCOME_SKIPPED_EXPIRED,
+                        refinement_reason="scope_archived_or_changed",
+                        refinement_checked_at=to_utc_iso(moment),
+                        refining=False,
+                    )
                 await db.commit()
+                summary["outcomes"][REFINEMENT_OUTCOME_SKIPPED_EXPIRED] += 1
+                summary["items"].append({
+                    "user_id": uid,
+                    "scope_key": scope,
+                    "study_date": (row.result or {}).get("study_date") if row else None,
+                    "job_status": "cancelled",
+                    "generated_by": (row.result or {}).get("generated_by") if row else None,
+                    "refinement_outcome": REFINEMENT_OUTCOME_SKIPPED_EXPIRED,
+                    "refinement_reason": "scope_archived_or_changed",
+                    "ai_calls": 0,
+                })
             except Exception as exc:
+                summary["outcomes"]["failed"] += 1
                 logger.warning(
                     "handoff refinement failed uid=%s error=%s", uid, type(exc).__name__
                 )
+    return summary

@@ -78,6 +78,21 @@ def _outbox_worker_allowed() -> bool:
     return bool(settings.OUTBOX_WORKER_ENABLED and not _is_sqlite())
 
 
+def trigger_recovery_wakeup(app_obj: FastAPI | None = None, *, reason: str = "wakeup") -> bool:
+    """Coalesceable hook for startup, desktop wake, or post-settlement recovery.
+
+    Reuses the single CoachIdleDigestWorker when enabled; returns False without
+    spawning any new timer or worker when COACH_IDLE_DIGEST_ENABLED is off.
+    """
+    if app_obj is not None:
+        worker = getattr(getattr(app_obj, "state", None), "coach_idle_digest_worker", None)
+        if worker is not None:
+            return bool(worker.trigger_wakeup(reason))
+    from app.services.coach_idle_digest_worker import trigger_idle_digest_wakeup
+
+    return trigger_idle_digest_wakeup(reason)
+
+
 def _coach_idle_digest_worker_allowed() -> bool:
     """Use the server PostgreSQL scheduler, not the desktop SQLite process.
 
@@ -414,14 +429,22 @@ async def lifespan(app: FastAPI):
             memory_index_worker.start()
         scan_idle_digests = _coach_idle_digest_worker_allowed()
         if settings.COACH_IDLE_DIGEST_ENABLED:
-            from app.services.coach_idle_digest_worker import CoachIdleDigestWorker
+            from app.services.coach_idle_digest_worker import (
+                CoachIdleDigestWorker,
+                register_idle_digest_worker,
+            )
             coach_idle_digest_worker = CoachIdleDigestWorker(
                 async_session_maker, interval=settings.COACH_IDLE_DIGEST_POLL_SECONDS,
                 retry_only=not scan_idle_digests,
             )
             app.state.coach_idle_digest_worker = coach_idle_digest_worker
+            app.state.trigger_recovery_wakeup = lambda reason="wakeup": coach_idle_digest_worker.trigger_wakeup(reason)
+            register_idle_digest_worker(coach_idle_digest_worker)
             coach_idle_digest_worker.start()
+            coach_idle_digest_worker.trigger_wakeup("startup")
             logger.info('Conversation digest scheduler started retry_only=%s', not scan_idle_digests)
+        else:
+            app.state.trigger_recovery_wakeup = lambda reason="wakeup": False
         if _outbox_worker_allowed():
             outbox_worker = create_projection_outbox_worker(async_session_maker)
             app.state.projection_outbox_worker = outbox_worker
@@ -503,6 +526,8 @@ async def lifespan(app: FastAPI):
                 logger.warning("chapter prep worker shutdown failed: %s", safe_exception_summary(exc))
         if coach_idle_digest_worker is not None:
             try:
+                from app.services.coach_idle_digest_worker import register_idle_digest_worker
+                register_idle_digest_worker(None)
                 await coach_idle_digest_worker.stop()
             except Exception as exc:
                 logger.warning('idle digest worker shutdown failed: %s', safe_exception_summary(exc))

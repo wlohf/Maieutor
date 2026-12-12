@@ -5,7 +5,7 @@ import asyncio
 import json
 import logging
 import re
-from datetime import timedelta
+from datetime import datetime, timedelta
 import inspect
 from typing import Any, AsyncIterator
 
@@ -19,7 +19,7 @@ from app.models.side_thread import ChatSideThread
 from app.utils.async_cleanup import close_stream
 from app.utils.mutation_lock import lock_user_mutation
 from app.utils.prompt_safety import wrap_untrusted_context
-from app.utils.utc import to_utc_iso, utc_now_db
+from app.utils.utc import to_db_utc, to_utc_iso, utc_now_db
 
 log = logging.getLogger(__name__)
 
@@ -29,6 +29,171 @@ DISTILL_TIMEOUT = 45.0
 MAX_SIDE_MESSAGES = 24
 MAX_MAIN_CONTEXT_NOTES = 5
 MAX_CROSS_CONV_NOTES = 3
+
+SIDE_KIND_BLOCKING_PREREQ = "blocking_prereq"
+SIDE_KIND_QUICK_LOOKUP = "quick_lookup"
+SIDE_KIND_PARKED_TANGENT = "parked_tangent"
+_CHECKPOINT_META_ROLE = "checkpoint_meta"
+
+_PARKED_TANGENT_MARKERS = (
+    "顺便", "延伸", "拓展", "以后再", "回头再", "先记", "暂存", "放一边",
+    "另开", "扯远", "题外话", "另外想", "好奇一下", "下次再聊", "先存着",
+    "待会再看", "以后看看", "先放停车场", "之后再研究",
+    "by the way", "btw", "tangent", "off-topic", "off topic",
+    "save for later", "park this", "for later", "side note",
+    "unrelated", "later when", "curious later",
+)
+
+_BLOCKING_PREREQ_MARKERS = (
+    "前置", "先修", "前提", "基础概念", "怎么推导", "怎么推出来", "怎么来的",
+    "为什么这里", "为什么能", "为什么必须", "为什么需要", "卡住", "卡在这",
+    "看不懂这一步", "这一步怎么", "前提条件", "原理是什么", "先补", "没学过",
+    "推导过程", "条件是什么", "依赖什么", "看不懂公式",
+    "prerequisite", "prereq", "blocking", "stuck on", "why does", "why can",
+    "how do you derive", "how does this follow", "before i can",
+    "need to understand", "missing background", "don't understand step",
+)
+
+_QUICK_LOOKUP_MARKERS = (
+    "什么意思", "是什么", "缩写", "全称", "符号", "记号", "怎么念", "怎么读",
+    "翻译", "查一下", "查词", "简答", "定义", "叫什么", "英文是什么", "中文是什么",
+    "what is", "what does", "meaning of", "define", "definition", "acronym",
+    "stand for", "notation", "symbol", "lookup", "quick check", "translate",
+)
+
+_STOP_TOKENS = frozenset({
+    "what", "does", "this", "that", "with", "from", "about", "into", "have",
+    "how", "why", "when", "where", "which", "their", "there", "these", "those",
+    "什么", "怎么", "为什么", "这个", "那个", "可以", "一下", "关于", "区别",
+    "关系", "问题", "概念", "学习", "理解", "意思", "这里", "那里",
+})
+
+
+def _topic_tokens(text: str) -> set[str]:
+    lowered = str(text or "").lower()
+    tokens: set[str] = set()
+    for word in re.findall(r"[a-z0-9_]{2,}", lowered):
+        if word not in _STOP_TOKENS:
+            tokens.add(word)
+    for chunk in re.findall(r"[\u4e00-\u9fff]{2,}", lowered):
+        if len(chunk) <= 4 and chunk not in _STOP_TOKENS:
+            tokens.add(chunk)
+        for i in range(len(chunk) - 1):
+            bg = chunk[i : i + 2]
+            if bg not in _STOP_TOKENS:
+                tokens.add(bg)
+    return tokens
+
+
+def classify_side_question(question: str, *, main_context: str = "") -> str:
+    """Classify a side question for the Cognitive Parking Lot (C19).
+
+    Returns:
+    - "blocking_prereq": prerequisite blocking current comprehension -> explain immediately.
+    - "quick_lookup": term/symbol/definition lookup -> brief answer & return.
+    - "parked_tangent": non-essential tangent -> park linked to main problem & checkpoint,
+      surfacing only when relevant, NEVER creating a new to-do list.
+    """
+    cleaned = " ".join(str(question or "").strip().split())
+    if not cleaned:
+        return SIDE_KIND_QUICK_LOOKUP
+    lowered = cleaned.lower()
+
+    if any(marker in lowered for marker in _PARKED_TANGENT_MARKERS):
+        return SIDE_KIND_PARKED_TANGENT
+    if any(marker in lowered for marker in _BLOCKING_PREREQ_MARKERS):
+        return SIDE_KIND_BLOCKING_PREREQ
+    if any(marker in lowered for marker in _QUICK_LOOKUP_MARKERS):
+        return SIDE_KIND_QUICK_LOOKUP
+
+    ctx = " ".join(str(main_context or "").strip().split())
+    if len(ctx) >= 10:
+        q_tokens = _topic_tokens(cleaned)
+        c_tokens = _topic_tokens(ctx)
+        overlap = bool(q_tokens and c_tokens and not q_tokens.isdisjoint(c_tokens))
+        if overlap:
+            if any(w in lowered for w in ("为什么", "怎么", "如何", "why", "how", "derive", "prove")):
+                return SIDE_KIND_BLOCKING_PREREQ
+            return SIDE_KIND_QUICK_LOOKUP
+        if len(cleaned) >= 14:
+            return SIDE_KIND_PARKED_TANGENT
+
+    return SIDE_KIND_QUICK_LOOKUP
+
+
+def _chat_messages(raw_messages: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw_messages, list):
+        return []
+    return [
+        m for m in raw_messages
+        if isinstance(m, dict) and m.get("role") in ("user", "assistant")
+    ]
+
+
+def _checkpoint_meta(raw_messages: Any) -> dict[str, Any]:
+    if not isinstance(raw_messages, list):
+        return {}
+    for item in reversed(raw_messages):
+        if isinstance(item, dict) and item.get("role") == _CHECKPOINT_META_ROLE:
+            return dict(item)
+    return {}
+
+
+def attach_return_checkpoint(
+    thread: ChatSideThread,
+    *,
+    main_question_id: str | int | None = None,
+    return_checkpoint: str | None = None,
+    side_kind: str | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Persist main-problem return checkpoint metadata on a side thread without polluting messages."""
+    raw = list(thread.messages_json) if isinstance(thread.messages_json, list) else []
+    existing_meta = _checkpoint_meta(raw)
+    cleaned_msgs = [
+        item for item in raw
+        if not (isinstance(item, dict) and item.get("role") == _CHECKPOINT_META_ROLE)
+    ]
+    kind = side_kind or existing_meta.get("side_kind") or classify_side_question(
+        thread.term, main_context=thread.source_excerpt or ""
+    )
+    checkpoint_text = (
+        return_checkpoint.strip()[:1200]
+        if isinstance(return_checkpoint, str) and return_checkpoint.strip()
+        else existing_meta.get("return_checkpoint") or thread.source_excerpt
+    )
+    meta = {
+        **existing_meta,
+        "role": _CHECKPOINT_META_ROLE,
+        "side_kind": kind,
+        "main_question_id": (
+            str(main_question_id)
+            if main_question_id is not None
+            else existing_meta.get("main_question_id")
+        ),
+        "return_checkpoint": checkpoint_text,
+        "updated_at": to_utc_iso(to_db_utc(now) if now is not None else utc_now_db()),
+    }
+    thread.messages_json = [meta, *cleaned_msgs]
+    return extract_return_checkpoint(thread)
+
+
+def extract_return_checkpoint(thread: ChatSideThread) -> dict[str, Any]:
+    """Return the preserved main-problem anchor & return checkpoint for a side thread."""
+    meta = _checkpoint_meta(thread.messages_json)
+    side_kind = meta.get("side_kind") or classify_side_question(
+        thread.term, main_context=thread.source_excerpt or ""
+    )
+    return {
+        "thread_id": thread.id,
+        "conversation_id": thread.conversation_id,
+        "material_id": thread.material_id,
+        "main_question_id": meta.get("main_question_id"),
+        "return_checkpoint": meta.get("return_checkpoint") or thread.source_excerpt,
+        "return_route": f"/conversations/{thread.conversation_id}" if thread.conversation_id else None,
+        "side_kind": side_kind,
+        "status": thread.status,
+    }
 
 SIDE_SYSTEM_PROMPT = """你现在处于学习者的「临时概念追问小窗」。
 学习者在阅读主线回答或学习资料时，对某个术语、名词或机制产生了疑问，想在这里快速搞懂，不打断主线节奏。
@@ -56,14 +221,19 @@ DISTILL_SYSTEM_PROMPT = """你是精通 Anki 最小信息原则的学习记忆�
 
 
 def serialize_side_thread(row: ChatSideThread) -> dict[str, Any]:
-    raw_messages = row.messages_json if isinstance(row.messages_json, list) else []
+    messages = _chat_messages(row.messages_json)
+    checkpoint = extract_return_checkpoint(row)
     return {
         "id": row.id,
         "conversation_id": row.conversation_id,
         "material_id": row.material_id,
         "term": row.term,
         "source_excerpt": row.source_excerpt,
-        "messages": raw_messages,
+        "messages": messages,
+        "side_kind": checkpoint["side_kind"],
+        "main_question_id": checkpoint["main_question_id"],
+        "return_checkpoint": checkpoint["return_checkpoint"],
+        "return_route": checkpoint["return_route"],
         "confusion_point": row.confusion_point,
         "resolution_summary": row.resolution_summary,
         "review_prompt": row.review_prompt,
@@ -144,9 +314,16 @@ async def _prepare_side_reply_context(
         context_lines.append(
             wrap_untrusted_context("原段摘录", thread.source_excerpt[:1200], source="side_thread_excerpt")
         )
+    side_kind = classify_side_question(question, main_context=thread.source_excerpt or thread.term or "")
+    if side_kind == SIDE_KIND_BLOCKING_PREREQ:
+        context_lines.append("处理策略：这是阻塞当前理解的前置知识，请立即讲清核心原理与因果，帮用户回到主问题。")
+    elif side_kind == SIDE_KIND_QUICK_LOOKUP:
+        context_lines.append("处理策略：这是快速查词/符号确认，请用最简短的一两句答完，方便立即回到主线。")
+    else:
+        context_lines.append("处理策略：这是非必要延伸旁支，请简短记录要点，不偏离原主问题，也不要新建待办。")
     system_prompt = SIDE_SYSTEM_PROMPT + "\n\n" + "\n".join(context_lines)
 
-    history = thread.messages_json if isinstance(thread.messages_json, list) else []
+    history = _chat_messages(thread.messages_json)
     wire_messages: list[dict[str, str]] = []
     for item in history[-10:]:
         role = item.get("role")
@@ -266,7 +443,7 @@ def _short_term(term: str, limit: int = 24) -> str:
 
 
 def _rules_fallback_distill(thread: ChatSideThread) -> dict[str, Any]:
-    msgs = thread.messages_json if isinstance(thread.messages_json, list) else []
+    msgs = _chat_messages(thread.messages_json)
     first_user = next((str(m.get("content") or "").strip() for m in msgs if m.get("role") == "user"), "")
     last_assistant = next(
         (str(m.get("content") or "").strip() for m in reversed(msgs) if m.get("role") == "assistant"),
@@ -299,7 +476,7 @@ async def distill_side_thread(
     requested_status: str = "resolved",
 ) -> ChatSideThread:
     """Summarize side-thread Q&A via fast model (falling back cleanly to deterministic rules)."""
-    msgs = thread.messages_json if isinstance(thread.messages_json, list) else []
+    msgs = _chat_messages(thread.messages_json)
     parsed: dict[str, Any] | None = None
     model_used = "rules_fallback"
 
@@ -342,13 +519,162 @@ async def distill_side_thread(
     thread.distill_model = model_used[:120]
 
     still_unclear = bool(data.get("still_unclear")) if parsed else False
-    if requested_status in ("resolved", "needs_review"):
+    if requested_status == "parked":
+        thread.status = "parked"
+    elif requested_status in ("resolved", "needs_review"):
         thread.status = "needs_review" if (requested_status == "needs_review" or still_unclear) else "resolved"
     else:
         thread.status = "resolved"
     thread.updated_at = utc_now_db()
     await db.flush()
     return thread
+
+
+async def park_side_question(
+    db: AsyncSession,
+    user_id: int,
+    *,
+    question: str,
+    conversation_id: int | None = None,
+    material_id: int | None = None,
+    main_question_id: str | int | None = None,
+    main_context: str = "",
+    return_checkpoint: str | None = None,
+    now: datetime | None = None,
+    force_park: bool = False,
+) -> dict[str, Any]:
+    """Cognitive Parking Lot entry point (C19).
+
+    Classifies the side question; parked tangents are stored linked to the main
+    conversation/question & return checkpoint without EVER creating a to-do task.
+    """
+    cleaned = " ".join(str(question or "").strip().split())
+    if not cleaned:
+        raise ValueError("追问内容不能为空")
+    moment = to_db_utc(now) if now is not None else utc_now_db()
+    side_kind = classify_side_question(cleaned, main_context=main_context)
+    checkpoint_text = (return_checkpoint or main_context or "").strip()[:1200] or None
+
+    if side_kind != SIDE_KIND_PARKED_TANGENT and not force_park:
+        action = (
+            "explain_immediately"
+            if side_kind == SIDE_KIND_BLOCKING_PREREQ
+            else "brief_answer_and_return"
+        )
+        return {
+            "side_kind": side_kind,
+            "action": action,
+            "parked": False,
+            "creates_todo": False,
+            "thread": None,
+            "return_checkpoint": {
+                "conversation_id": conversation_id,
+                "material_id": material_id,
+                "main_question_id": str(main_question_id) if main_question_id is not None else None,
+                "return_checkpoint": checkpoint_text,
+                "return_route": f"/conversations/{conversation_id}" if conversation_id else None,
+                "side_kind": side_kind,
+            },
+        }
+
+    row = ChatSideThread(
+        user_id=user_id,
+        conversation_id=conversation_id,
+        material_id=material_id,
+        term=cleaned[:200],
+        source_excerpt=checkpoint_text,
+        messages_json=[],
+        status="parked",
+        inject_main_context=False,
+        created_at=moment,
+        updated_at=moment,
+    )
+    attach_return_checkpoint(
+        row,
+        main_question_id=main_question_id,
+        return_checkpoint=checkpoint_text,
+        side_kind=SIDE_KIND_PARKED_TANGENT if side_kind == SIDE_KIND_PARKED_TANGENT else side_kind,
+        now=moment,
+    )
+    db.add(row)
+    await db.flush()
+    return {
+        "side_kind": side_kind,
+        "action": "parked",
+        "parked": True,
+        "creates_todo": False,
+        "thread": serialize_side_thread(row),
+        "return_checkpoint": extract_return_checkpoint(row),
+    }
+
+
+async def list_relevant_parked_tangents(
+    db: AsyncSession,
+    user_id: int,
+    *,
+    conversation_id: int | None = None,
+    current_topic: str = "",
+    limit: int = 3,
+) -> list[dict[str, Any]]:
+    """Surface parked tangents ONLY when relevant to the current conversation or topic."""
+    rows = (
+        await db.scalars(
+            select(ChatSideThread)
+            .where(
+                ChatSideThread.user_id == user_id,
+                ChatSideThread.status == "parked",
+            )
+            .order_by(ChatSideThread.updated_at.desc(), ChatSideThread.id.desc())
+            .limit(20)
+        )
+    ).all()
+    topic_tokens = _topic_tokens(current_topic)
+    matched: list[dict[str, Any]] = []
+    for row in rows:
+        same_conv = conversation_id is not None and row.conversation_id == conversation_id
+        row_tokens = _topic_tokens(f"{row.term or ''} {row.source_excerpt or ''}")
+        topic_match = bool(topic_tokens and row_tokens and not topic_tokens.isdisjoint(row_tokens))
+        if same_conv or topic_match:
+            matched.append(serialize_side_thread(row))
+            if len(matched) >= max(1, int(limit)):
+                break
+    return matched
+
+
+async def close_and_return_to_main(
+    db: AsyncSession,
+    user_id: int,
+    thread: ChatSideThread,
+    *,
+    requested_status: str = "resolved",
+    main_question_id: str | int | None = None,
+    return_checkpoint: str | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Close/return from a side thread while preserving main problem & return checkpoint."""
+    if thread.user_id != user_id:
+        raise ValueError("追问不存在")
+    moment = to_db_utc(now) if now is not None else utc_now_db()
+    checkpoint = attach_return_checkpoint(
+        thread,
+        main_question_id=main_question_id,
+        return_checkpoint=return_checkpoint,
+        now=moment,
+    )
+    if requested_status in ("resolved", "needs_review", "parked", "dismissed"):
+        thread.status = requested_status
+    else:
+        thread.status = "resolved"
+    thread.updated_at = moment
+    await db.flush()
+    return {
+        "thread": serialize_side_thread(thread),
+        "return_to_main": {
+            **checkpoint,
+            "status": thread.status,
+            "draft_preserved": True,
+        },
+    }
 
 
 async def convert_side_thread_to_anki(
@@ -364,7 +690,7 @@ async def convert_side_thread_to_anki(
     if thread.user_id != user_id:
         raise ValueError("追问不存在")
 
-    has_messages = isinstance(thread.messages_json, list) and len(thread.messages_json) > 0
+    has_messages = len(_chat_messages(thread.messages_json)) > 0
     if thread.anki_card_id is None and front is None and back is None and has_messages and (
         thread.distill_model == "rules_fallback"
         or not (thread.review_prompt or "").strip()

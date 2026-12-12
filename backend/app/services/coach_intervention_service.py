@@ -7,14 +7,19 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.anki import AnkiCard
+from app.models.chat import ChatConversation
 from app.models.coach import CoachNudge, CoachPreference
 from app.models.concept import Concept, ConceptLink
+from app.models.goal import Goal, Task
 from app.models.note import Note, NoteLink
 from app.models.note_diagnosis import NoteDiagnosisRecord
 from app.models.notification import UserNotification
 from app.models.question import ReviewSchedule, WrongQuestion
 from app.services.coach_time_service import is_quiet_time, local_day_utc_bounds
+from app.services.study_session_service import evaluate_focus_protection
 from app.utils.utc import to_db_utc
+
+_PRIORITY_RANK = {"critical": 3, "high": 2, "medium": 1, "normal": 1, "low": 0}
 
 
 def intent_keys(payload: dict, skill_id: str | None = None) -> set[str]:
@@ -55,7 +60,9 @@ async def note_intents(db: AsyncSession, user_id: int, note_ids: set[int]) -> di
 
 
 async def intervention_blocks(db: AsyncSession, user_id: int, now: datetime, *, time_zone: str,
-                              primary: dict | None = None, presenting: tuple[str, ...] = ()) -> dict[str, str]:
+                              primary: dict | None = None, presenting: tuple[str, ...] = (),
+                              conversation_id: int | None = None,
+                              has_unsubmitted_input: bool = False) -> dict[str, str]:
     """Read under the delivery caller's user lock. Do not count silent prep as a push."""
     from app.services.learning_friction_service import friction_blocks
 
@@ -145,33 +152,163 @@ async def intervention_blocks(db: AsyncSession, user_id: int, now: datetime, *, 
             keys.add(f"concept:{concept}")
     for key in keys:
         blocked.setdefault(key, "primary_action_selected")
+    focus = await evaluate_focus_protection(
+        db,
+        user_id,
+        now=now,
+        conversation_id=conversation_id,
+        has_unsubmitted_input=has_unsubmitted_input,
+    )
+    if focus["protected"]:
+        blocked["focus_protection"] = focus["reason"]
+        blocked.setdefault("review", f"focus_protected:{focus['reason']}")
+        blocked.setdefault("note_diag", f"focus_protected:{focus['reason']}")
     return blocked
 
 
-async def visible_nudges(db: AsyncSession, user_id: int, rows: list[dict], now: datetime) -> list[dict]:
-    """Recheck old pending pushes on resume; keep history and explicit chat replies accessible."""
+async def _stale_nudge_references(
+    db: AsyncSession,
+    user_id: int,
+    candidates: list[dict],
+) -> tuple[set[int], set[int], set[int]]:
+    """Batch-check whether referenced tasks/conversations/note probes are no longer relevant."""
+    task_ids: set[int] = set()
+    conv_ids: set[int] = set()
+    probe_ids: set[int] = set()
+    for n in candidates:
+        meta = {**(n.get("suggested_action") or {}), **((n.get("explainability") or {}).get("proactive") or {})}
+        if str(meta.get("task_id") or "").isdecimal():
+            task_ids.add(int(meta["task_id"]))
+        if str(meta.get("conversation_id") or "").isdecimal():
+            conv_ids.add(int(meta["conversation_id"]))
+        if str(meta.get("diagnosis_probe_id") or "").isdecimal():
+            probe_ids.add(int(meta["diagnosis_probe_id"]))
+
+    completed_tasks: set[int] = set()
+    if task_ids:
+        completed_tasks = set(
+            int(tid)
+            for tid in (
+                await db.scalars(
+                    select(Task.id)
+                    .join(Goal, Goal.id == Task.goal_id)
+                    .where(Goal.user_id == user_id, Task.id.in_(task_ids), Task.status == "completed")
+                )
+            ).all()
+        )
+
+    archived_convs: set[int] = set()
+    if conv_ids:
+        archived_convs = set(
+            int(cid)
+            for cid in (
+                await db.scalars(
+                    select(ChatConversation.id).where(
+                        ChatConversation.user_id == user_id,
+                        ChatConversation.id.in_(conv_ids),
+                        ChatConversation.is_archived.is_(True),
+                    )
+                )
+            ).all()
+        )
+
+    inactive_probes: set[int] = set()
+    if probe_ids:
+        ready_probes = set(
+            int(pid)
+            for pid in (
+                await db.scalars(
+                    select(NoteDiagnosisRecord.id).where(
+                        NoteDiagnosisRecord.user_id == user_id,
+                        NoteDiagnosisRecord.id.in_(probe_ids),
+                        NoteDiagnosisRecord.status == "probe_ready",
+                    )
+                )
+            ).all()
+        )
+        inactive_probes = probe_ids - ready_probes
+
+    return completed_tasks, archived_convs, inactive_probes
+
+
+async def visible_nudges(
+    db: AsyncSession,
+    user_id: int,
+    rows: list[dict],
+    now: datetime,
+    *,
+    conversation_id: int | None = None,
+    has_unsubmitted_input: bool = False,
+    max_recovery_suggestions: int = 1,
+) -> list[dict]:
+    """Recheck old pending pushes on resume; enforce focus protection and at-most-one recovery display.
+
+    History and explicit chat replies remain accessible.
+    """
     active = tuple(n["id"] for n in rows if n["status"] in ("pending", "shown")
                    and n["channel"] != "silent_prep" and (n.get("explainability") or {}).get("proactive"))
     if not active:
         return rows
+    now = to_db_utc(now)
+    focus = await evaluate_focus_protection(
+        db,
+        user_id,
+        now=now,
+        conversation_id=conversation_id,
+        has_unsubmitted_input=has_unsubmitted_input,
+    )
+    if focus["protected"]:
+        return [n for n in rows if n["id"] not in active]
+
     pref = await db.get(CoachPreference, user_id)
     zone = (pref.time_zone if pref else None) or "UTC"
     if not pref or not pref.enabled or not pref.proactive_enabled or is_quiet_time(
             now, time_zone=zone, start=pref.quiet_hours_start, end=pref.quiet_hours_end):
         return [n for n in rows if n["id"] not in active]
     _, start, _ = local_day_utc_bounds(now, time_zone=zone)
-    seen = set(await intervention_blocks(db, user_id, now, time_zone=zone, presenting=active))
-    visible = []
-    for n in rows:
-        if n["id"] in active:
-            stamp = to_db_utc(datetime.fromisoformat(n["created_at"].replace("Z", "+00:00")))
-            keys = intent_keys({**n["suggested_action"], **n["explainability"]["proactive"]}, n["skill_id"])
-            if not start <= stamp <= now or not keys.isdisjoint(seen) or n["skill_id"] in (pref.disabled_skill_ids or []):
-                continue
-            if pref.allowed_channels and n["channel"] not in pref.allowed_channels:
-                continue
-            if n["channel"] == "desktop_notification" and not pref.desktop_notifications_enabled:
-                continue
-            seen.update(keys)
-        visible.append(n)
-    return visible
+    seen = set(await intervention_blocks(
+        db,
+        user_id,
+        now,
+        time_zone=zone,
+        presenting=active,
+        conversation_id=conversation_id,
+        has_unsubmitted_input=has_unsubmitted_input,
+    ))
+    active_rows = [n for n in rows if n["id"] in active]
+    completed_tasks, archived_convs, inactive_probes = await _stale_nudge_references(db, user_id, active_rows)
+
+    eligible: list[tuple[int, int, datetime, dict, set[str]]] = []
+    for idx, n in enumerate(rows):
+        if n["id"] not in active:
+            continue
+        stamp = to_db_utc(datetime.fromisoformat(n["created_at"].replace("Z", "+00:00")))
+        meta = {**(n.get("suggested_action") or {}), **((n.get("explainability") or {}).get("proactive") or {})}
+        keys = intent_keys(meta, n["skill_id"])
+        if not start <= stamp <= now or not keys.isdisjoint(seen) or n["skill_id"] in (pref.disabled_skill_ids or []):
+            continue
+        if pref.allowed_channels and n["channel"] not in pref.allowed_channels:
+            continue
+        if n["channel"] == "desktop_notification" and not pref.desktop_notifications_enabled:
+            continue
+        if str(meta.get("task_id") or "").isdecimal() and int(meta["task_id"]) in completed_tasks:
+            continue
+        if str(meta.get("conversation_id") or "").isdecimal() and int(meta["conversation_id"]) in archived_convs:
+            continue
+        if str(meta.get("diagnosis_probe_id") or "").isdecimal() and int(meta["diagnosis_probe_id"]) in inactive_probes:
+            continue
+        priority_score = _PRIORITY_RANK.get(str(n.get("priority") or "medium").lower(), 1)
+        eligible.append((priority_score, -idx, stamp, n, keys))
+
+    limit = max(0, int(max_recovery_suggestions))
+    eligible.sort(key=lambda item: (item[0], item[2], item[1]), reverse=True)
+    chosen_ids: set[str] = set()
+    for _, _, _, n, keys in eligible:
+        if len(chosen_ids) >= limit:
+            break
+        if not keys.isdisjoint(seen):
+            continue
+        seen.update(keys)
+        chosen_ids.add(n["id"])
+
+    return [n for n in rows if (n["id"] not in active) or (n["id"] in chosen_ids)]

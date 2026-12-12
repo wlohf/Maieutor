@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { MoreHorizontal, X } from 'lucide-react'
 import { Button, IconButton, Menu, toast } from '../../ui'
 import { useAuthStore } from '../../stores/authStore'
+import { usePomodoroStore } from '../../stores/pomodoroStore'
 import { useShell } from '../../app/shell/shellStore'
 import { coachInsightDiscussRoute, routeWithCoachAttempt, safeInternalRoute } from '../../app/coachRoutes'
 import { shouldInterrupt } from '../../app/shell/globalBehaviours'
@@ -32,6 +33,50 @@ const CoachSidePanel = lazy(() => import('./CoachSidePanel').then(m => ({ defaul
 const BUBBLE_MS = 15_000
 const DRAG_THRESHOLD = 5
 const EDGE_SNAP_PX = 36
+const TYPING_IDLE_MS = 30_000
+
+export interface ClientFocusGuardState {
+  pomodoroRunning: boolean
+  pomodoroPaused: boolean
+  pomodoroMode: 'focus' | 'break'
+  isActivelyTyping: boolean
+  hasUnsubmittedInput: boolean
+}
+
+/** Final client-side focus protection check (C16): local state only, never logs keystrokes or screen content. */
+export function isClientFocusProtected(state: ClientFocusGuardState): boolean {
+  if (state.pomodoroRunning && !state.pomodoroPaused && state.pomodoroMode === 'focus') {
+    return true
+  }
+  return state.isActivelyTyping || state.hasUnsubmittedInput
+}
+
+/** Suppress unrelated proactive bubble nudges during active focus/typing without blocking user-initiated chat or save errors. */
+export function shouldSuppressOrbUtterance(
+  utterance: Utterance | null,
+  focusState: ClientFocusGuardState,
+): boolean {
+  if (!utterance || !isClientFocusProtected(focusState)) return false
+  return utterance.kind === 'coach' || utterance.kind === 'insight' || utterance.kind === 'review'
+}
+
+export function isExternalEditableElement(target: EventTarget | null): target is HTMLElement {
+  if (!target || !(target instanceof HTMLElement)) return false
+  if (target.closest('[data-coach-orb-panel]')) return false
+  if (target instanceof HTMLTextAreaElement) return true
+  if (target instanceof HTMLInputElement) {
+    const t = (target.type || 'text').toLowerCase()
+    return !['button', 'submit', 'reset', 'checkbox', 'radio', 'hidden', 'file', 'range', 'color'].includes(t)
+  }
+  return target.isContentEditable
+}
+
+export function editableHasContent(el: HTMLElement): boolean {
+  if (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) {
+    return el.value.trim().length > 0
+  }
+  return (el.textContent ?? '').trim().length > 0
+}
 
 function useViewport() {
   const read = () => ({ w: window.innerWidth, h: window.innerHeight })
@@ -118,10 +163,80 @@ function AccountOrb({ userId, ready }: { userId: number; ready: boolean }) {
   const routeConversationId = parseRouteConversationId(pathname)
   const hidden = !ready || (!enabled && !(open && mode === 'side')) || immersive
   const [visible, setVisible] = useState(() => document.visibilityState !== 'hidden')
+  const pomodoroRunning = usePomodoroStore(st => st.isRunning)
+  const pomodoroPaused = usePomodoroStore(st => st.isPaused)
+  const pomodoroMode = usePomodoroStore(st => st.timerMode)
+  const [isActivelyTyping, setIsActivelyTyping] = useState(false)
+  const [hasUnsubmittedInput, setHasUnsubmittedInput] = useState(() => {
+    const active = typeof document !== 'undefined' ? document.activeElement : null
+    return isExternalEditableElement(active) && editableHasContent(active)
+  })
+  const typingTimerRef = useRef<number | null>(null)
+  const focusGuardState = useMemo<ClientFocusGuardState>(() => ({
+    pomodoroRunning,
+    pomodoroPaused,
+    pomodoroMode,
+    isActivelyTyping,
+    hasUnsubmittedInput,
+  }), [pomodoroRunning, pomodoroPaused, pomodoroMode, isActivelyTyping, hasUnsubmittedInput])
+  const focusProtected = isClientFocusProtected(focusGuardState)
   const canSpeak = visible && !hidden && !open && !covered && !inCoach
   const expired = speech !== null && 'expiresAt' in speech && speech.expiresAt <= Date.now()
-  const prompt = canSpeak && !expired ? speech : null
+  const suppressedByFocus = shouldSuppressOrbUtterance(speech, focusGuardState)
+  const prompt = canSpeak && !expired && !suppressedByFocus ? speech : null
   const shown = useRef(new Set<string>())
+
+  useEffect(() => {
+    const clearTypingTimer = () => {
+      if (typingTimerRef.current !== null) {
+        window.clearTimeout(typingTimerRef.current)
+        typingTimerRef.current = null
+      }
+    }
+    const onInput = (event: Event) => {
+      if (!isExternalEditableElement(event.target)) return
+      const hasDraft = editableHasContent(event.target)
+      setHasUnsubmittedInput(hasDraft)
+      if (hasDraft) {
+        setIsActivelyTyping(true)
+        clearTypingTimer()
+        typingTimerRef.current = window.setTimeout(() => {
+          setIsActivelyTyping(false)
+          typingTimerRef.current = null
+        }, TYPING_IDLE_MS)
+      } else {
+        setIsActivelyTyping(false)
+        clearTypingTimer()
+      }
+    }
+    const onFocusIn = (event: FocusEvent) => {
+      if (!isExternalEditableElement(event.target)) return
+      setHasUnsubmittedInput(editableHasContent(event.target))
+    }
+    const onFocusOut = (event: FocusEvent) => {
+      if (!isExternalEditableElement(event.target)) return
+      clearTypingTimer()
+      setIsActivelyTyping(false)
+      const next = event.relatedTarget
+      setHasUnsubmittedInput(isExternalEditableElement(next) && editableHasContent(next))
+    }
+    const onSubmit = () => {
+      clearTypingTimer()
+      setIsActivelyTyping(false)
+      setHasUnsubmittedInput(false)
+    }
+    document.addEventListener('input', onInput, true)
+    document.addEventListener('focusin', onFocusIn, true)
+    document.addEventListener('focusout', onFocusOut, true)
+    document.addEventListener('submit', onSubmit, true)
+    return () => {
+      clearTypingTimer()
+      document.removeEventListener('input', onInput, true)
+      document.removeEventListener('focusin', onFocusIn, true)
+      document.removeEventListener('focusout', onFocusOut, true)
+      document.removeEventListener('submit', onSubmit, true)
+    }
+  }, [])
 
   useEffect(() => {
     setUser(userId)
@@ -201,7 +316,7 @@ function AccountOrb({ userId, ready }: { userId: number; ready: boolean }) {
     staleTime: 30_000, retry: false,
   })
   useEffect(() => {
-    if (!shouldInterrupt('high', createdAt)) return
+    if (focusProtected || !shouldInterrupt('high', createdAt)) return
     const item = (speakable.data?.items ?? []).find(n =>
       n.kind === 'coach' && n.priority === 'high' && n.source_type === 'coach_nudge' && n.source_id
       && !useCompanion.getState().said.includes(n.source_id))
@@ -210,7 +325,7 @@ function AccountOrb({ userId, ready }: { userId: number; ready: boolean }) {
       kind: 'coach', nudgeId: item.source_id, title: item.title, body: item.body,
       route: item.route, actionLabel: item.action_label,
     }, userId)
-  }, [createdAt, speakable.data, userId])
+  }, [createdAt, focusProtected, speakable.data, userId])
 
   // Low-disturbance metacognitive whisper: only surface unseen orb_whisper or high-severity insights.
   const insightsQuery = useQuery({
@@ -221,7 +336,7 @@ function AccountOrb({ userId, ready }: { userId: number; ready: boolean }) {
     retry: false,
   })
   useEffect(() => {
-    if (!shouldInterrupt('high', createdAt)) return
+    if (focusProtected || !shouldInterrupt('high', createdAt)) return
     const now = Date.now()
     const item = (insightsQuery.data?.items ?? []).find(i => {
       if (i.status !== 'pending') return false
@@ -244,7 +359,7 @@ function AccountOrb({ userId, ready }: { userId: number; ready: boolean }) {
       actionLabel: '聊聊这个',
       expiresAt: Date.now() + BUBBLE_MS,
     }, userId)
-  }, [createdAt, insightsQuery.data, userId])
+  }, [createdAt, focusProtected, insightsQuery.data, userId])
 
   // Count a suggestion or whisper as shown only after the bubble can actually appear.
   useEffect(() => {
@@ -394,6 +509,7 @@ function AccountOrb({ userId, ready }: { userId: number; ready: boolean }) {
           data-peeking={peekingSide}
           style={{ left, top }}
           data-state={state}
+          data-focus-protected={focusProtected || undefined}
           data-dragging={drag.current?.moved || undefined}
           aria-label={count ? `${label}（${count} 条未读通知）` : label}
           aria-expanded={open}

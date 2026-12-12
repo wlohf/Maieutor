@@ -37,7 +37,15 @@ def _quiet(now: datetime, preference: CoachPreference | None, zone: str) -> bool
                          end=preference.quiet_hours_end if preference else None)
 
 
-async def maybe_send_review_reminder(db, user: User, preference: CoachPreference | None, *, now: datetime) -> bool:
+async def maybe_send_review_reminder(
+    db,
+    user: User,
+    preference: CoachPreference | None,
+    *,
+    now: datetime,
+    conversation_id: int | None = None,
+    has_unsubmitted_input: bool = False,
+) -> bool:
     if not user.is_active or (preference is not None and not preference.review_reminder_enabled):
         return False
     now = to_db_utc(now)
@@ -51,6 +59,18 @@ async def maybe_send_review_reminder(db, user: User, preference: CoachPreference
         target = to_db_utc(preference.review_snoozed_until_utc)
     if not target <= now < min(target + timedelta(hours=1), end) or _quiet(now, preference, zone):
         return False
+    # Checkpoint 2 (delivery): suppress review reminders during active focus protection
+    # without cancelling or modifying any due review obligations.
+    from app.services.study_session_service import evaluate_focus_protection
+    focus = await evaluate_focus_protection(
+        db,
+        user.id,
+        now=now,
+        conversation_id=conversation_id,
+        has_unsubmitted_input=has_unsubmitted_input,
+    )
+    if focus["protected"]:
+        return False
     due = await count_due_reviews(db, user.id, now)
     if not due:
         return False
@@ -60,7 +80,14 @@ async def maybe_send_review_reminder(db, user: User, preference: CoachPreference
     from app.services.coach_intervention_service import intervention_blocks
     from app.utils.mutation_lock import lock_user_mutation
     await lock_user_mutation(db, user.id)
-    if "review" in await intervention_blocks(db, user.id, now, time_zone=zone):
+    if "review" in await intervention_blocks(
+        db,
+        user.id,
+        now,
+        time_zone=zone,
+        conversation_id=conversation_id,
+        has_unsubmitted_input=has_unsubmitted_input,
+    ):
         return False
     minutes = max(2, int(due * 1.5 + 0.5))
     english = str(user.locale or "").lower().startswith("en")
