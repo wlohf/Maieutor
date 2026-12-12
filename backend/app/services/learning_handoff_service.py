@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import defaultdict
-from datetime import date
+from datetime import date, datetime
 import hashlib
 import json
 import logging
@@ -49,7 +49,7 @@ async def _goal(db, uid, goal_id):
     return goal
 
 
-async def day_bounds(db, uid, timezone, now):
+async def resolve_handoff_day(db, uid, timezone, now):
     if timezone:
         try:
             zone = normalize_coach_time_zone(timezone)
@@ -57,7 +57,13 @@ async def day_bounds(db, uid, timezone, now):
             raise HandoffError(422, "Unknown time zone") from exc
     else:
         zone, _ = await resolve_analysis_time_zone(db, uid)
-    return local_day_utc_bounds(now, time_zone=zone)
+    today, start, end = local_day_utc_bounds(now, time_zone=zone)
+    return zone, today, start, end
+
+
+async def day_bounds(db, uid, timezone, now):
+    _, today, start, end = await resolve_handoff_day(db, uid, timezone, now)
+    return today, start, end
 
 
 def _view(row):
@@ -65,7 +71,56 @@ def _view(row):
             "version": row.version, "updated_at": to_utc_iso(row.updated_at), **row.content}
 
 
-async def read_handoff(db: AsyncSession, uid: int, goal_id: int | None = None, study_date: date | None = None):
+async def _project_saved_handoff(
+    db: AsyncSession,
+    uid: int,
+    row: LearningHandoff,
+    *,
+    timezone: str | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Read-only projection: expire or apply directives without mutating DB in GET."""
+    from app.models.agent import AgentJob
+    from app.services.learning_directives import select_display_directive
+
+    card = _view(row)
+    scope = f"goal:{row.goal_id}"
+    job = await db.scalar(
+        select(AgentJob).where(
+            AgentJob.user_id == uid,
+            AgentJob.agent == "daily_handoff",
+            AgentJob.run_key == f"handoff:{scope}",
+        )
+    )
+    data = (job.result or {}) if job else {}
+    raw_directives = data.get("user_directives")
+    if (
+        isinstance(raw_directives, list)
+        and data.get("saved_version") == row.version
+        and data.get("study_date") == row.study_date.isoformat()
+    ):
+        moment = now or utc_now_db()
+        effective_tz = timezone or (job.payload or {}).get("timezone")
+        _, local_day, _, _ = await resolve_handoff_day(db, uid, effective_tz, moment)
+        display = select_display_directive(raw_directives, local_day, now=moment, scope=scope)
+        auto_step = data.get("auto_next_step") or data.get("automatic_step") or card["next_step"]
+        card["next_step"] = (
+            (display.get("clause_text") or display.get("raw_text"))
+            if display is not None
+            else auto_step
+        )
+    return card
+
+
+async def read_handoff(
+    db: AsyncSession,
+    uid: int,
+    goal_id: int | None = None,
+    study_date: date | None = None,
+    *,
+    timezone: str | None = None,
+    now: datetime | None = None,
+):
     stmt = select(LearningHandoff).join(Goal).where(Goal.user_id == uid)
     if study_date is not None:
         stmt = stmt.where(LearningHandoff.study_date == study_date)
@@ -85,7 +140,8 @@ async def read_handoff(db: AsyncSession, uid: int, goal_id: int | None = None, s
         await _goal(db, uid, goal_id)
     row = await db.scalar(stmt.where(LearningHandoff.goal_id == goal_id)
                           .order_by(LearningHandoff.study_date.desc()).limit(1))
-    return {"status": "found" if row else "empty", "handoff": _view(row) if row else None}
+    projected = await _project_saved_handoff(db, uid, row, timezone=timezone, now=now) if row else None
+    return {"status": "found" if row else "empty", "handoff": projected}
 
 
 async def _check_refs(db, uid, goal_id, refs):
@@ -138,9 +194,10 @@ async def save_handoff(db: AsyncSession, uid: int, data: HandoffSave, *, now=Non
 
 
 async def draft_handoff(db: AsyncSession, uid: int, goal_id: int, timezone: str | None, *, now=None):
-    today, start, end = await day_bounds(db, uid, timezone, now or utc_now_db())
-    recent = (await read_handoff(db, uid, goal_id))["handoff"]
-    today_card = (await read_handoff(db, uid, goal_id, today))["handoff"]
+    moment = now or utc_now_db()
+    today, start, end = await day_bounds(db, uid, timezone, moment)
+    recent = (await read_handoff(db, uid, goal_id, timezone=timezone, now=moment))["handoff"]
+    today_card = (await read_handoff(db, uid, goal_id, today, timezone=timezone, now=moment))["handoff"]
     if today_card:
         return {"study_date": str(today), "expected_version": today_card["version"], "draft": today_card}
     # Carry the teaching position; each day's completed list comes from that day alone.

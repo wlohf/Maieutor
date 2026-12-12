@@ -48,3 +48,4 @@ class HandoffNextStep(BaseModel):
     study_date: date
     expected_version: Version
     next_step: Line | None
+    cancel_directive_id: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)] | None = None

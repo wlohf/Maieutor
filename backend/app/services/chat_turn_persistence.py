@@ -534,6 +534,7 @@ async def enrich_streamed_chat_turn(
                 logger.warning("学习事件追踪失败: %s", safe_exception_summary(e))
 
             try:
+                from app.services.learning_directives import parse_user_directives
                 from app.services.learning_handoff_service import auto_sync_daily_handoff
                 from app.services.handoff_refinement import apply_chat_instruction
 
@@ -543,7 +544,17 @@ async def enrich_streamed_chat_turn(
                     conversation_id=conversation_id,
                     allow_llm=False,
                 )
-                await apply_chat_instruction(enrich_db, user_id, checkpoint, message)
+                parsed_directives = parse_user_directives(message)
+                if checkpoint and any(
+                    item.action == "cancel"
+                    or (
+                        item.action == "directive"
+                        and item.kind != "long_term_candidate"
+                        and not item.needs_clarification
+                    )
+                    for item in parsed_directives
+                ):
+                    await apply_chat_instruction(enrich_db, user_id, checkpoint, message)
                 await enrich_db.commit()
             except Exception as e:
                 await enrich_db.rollback()

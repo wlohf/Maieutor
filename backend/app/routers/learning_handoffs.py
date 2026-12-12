@@ -70,10 +70,11 @@ async def edit_next_step(data: HandoffNextStep, response: Response,
 
 @router.get("/handoffs")
 async def latest(response: Response, goal_id: int | None = Query(None, ge=1), study_date: date | None = None,
+                 zone: str | None = Header(None, alias="X-Mnemox-Time-Zone"),
                  user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     response.headers["Cache-Control"] = "no-store"
     try:
-        return await read_handoff(db, user.id, goal_id, study_date)
+        return await read_handoff(db, user.id, goal_id, study_date, timezone=zone)
     except HandoffError as exc:
         raise HTTPException(exc.status, str(exc)) from exc
 
