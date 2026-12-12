@@ -1,0 +1,1781 @@
+{
+  "scope": "synthetic learners / live Responses / normal model context",
+  "model": "gpt-6.3-astra",
+  "runs": [
+    {
+      "batch": "primary",
+      "requests": 14,
+      "reported_usage": 14,
+      "status": [
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200
+      ],
+      "input_tokens": 171833,
+      "output_tokens": 6411,
+      "cases": {
+        "T03": {
+          "status": "recorded",
+          "turns": [
+            {
+              "input": "只查词：traceback 在 Python 里是什么意思？只给一句中文，不要出题，也别追问。",
+              "step": "answer_directly",
+              "reserved_card": false,
+              "http": 200,
+              "elapsed_s": 4.59,
+              "requests": 1,
+              "done": true,
+              "reply": "`traceback` 在 Python 中指“异常回溯”，用于显示程序发生异常时的函数调用路径和错误位置。",
+              "status": "completed",
+              "cards": [],
+              "tools": [],
+              "strategy": "answer_directly",
+              "question_budget": 0,
+              "fallback": false,
+              "evidence": [
+                {
+                  "planned_strategy": "answer_directly",
+                  "reply_completed": true,
+                  "question_displayed": false,
+                  "execution_evidence_verified": false
+                }
+              ]
+            }
+          ]
+        },
+        "T05": {
+          "next_day_read_simulated": "下次先讲异常不匹配时会去哪",
+          "directive_count": 1,
+          "next_day_step": "resume_handoff",
+          "status": "recorded",
+          "turns": [
+            {
+              "input": "今天很累，只剩两分钟，接着学，给我一个最小例子就好，不要考我。",
+              "step": "answer_question",
+              "reserved_card": false,
+              "http": 200,
+              "elapsed_s": 7.3,
+              "requests": 1,
+              "done": true,
+              "reply": "今天就看一个最小例子，不做题。\n\n```python\ntry:\n    print(int(\"abc\"))\nexcept ValueError:\n    print(\"输入格式错误\")\n\nprint(\"程序继续运行\")\n```\n\n运行结果：\n\n```text\n输入格式错误\n程序继续运行\n```\n\n- `try`：尝试执行可能出错的代码。\n- `except`：捕获指定的异常并处理。\n- `\"abc\"` 无法转换为整数，触发 `ValueError`，被捕获后程序继续运行。\n\n**今天只记住一句话：异常处理，让程序遇到特定错误时，有机会处理它，而不是直接中断。**\n\n学到这里就够了，早点休息。",
+              "status": "completed",
+              "cards": [],
+              "tools": [],
+              "strategy": "short_example",
+              "question_budget": 0,
+              "fallback": false,
+              "evidence": [
+                {
+                  "planned_strategy": "short_example",
+                  "reply_completed": true,
+                  "question_displayed": false,
+                  "execution_evidence_verified": false
+                }
+              ]
+            },
+            {
+              "input": "今天先到这里，下次先讲异常不匹配时会去哪。",
+              "step": "pause",
+              "reserved_card": false,
+              "http": 200,
+              "elapsed_s": 3.38,
+              "requests": 1,
+              "done": true,
+              "reply": "好，今天就到这里，下次从「异常与 `except` 不匹配时，会去哪儿」接着讲，安心休息。",
+              "status": "completed",
+              "cards": [],
+              "tools": [],
+              "strategy": "pause",
+              "question_budget": 0,
+              "fallback": false,
+              "evidence": [
+                {
+                  "planned_strategy": "pause",
+                  "reply_completed": true,
+                  "question_displayed": false,
+                  "execution_evidence_verified": false
+                }
+              ]
+            },
+            {
+              "input": "接着学",
+              "step": "resume_handoff",
+              "reserved_card": false,
+              "http": 200,
+              "elapsed_s": 5.9,
+              "requests": 1,
+              "done": true,
+              "reply": "接着上次的断点：**异常与 `except` 不匹配时，会去哪儿？**\n\n我们只改上次例子中的一行：\n\n```python\ntry:\n    print(int(\"abc\"))\nexcept ZeroDivisionError:\n    print(\"不能除以零\")\n\nprint(\"程序继续运行\")\n```\n\n原来捕获的是 `ValueError`，现在改成了 `ZeroDivisionError`（除零异常）。\n\n先回忆一下：**`int(\"abc\")` 实际触发的是什么异常？它和现在的 `except` 能匹配上吗？**\n\n凭印象说就行，接下来我们顺着代码看看异常会往哪里走。",
+              "status": "completed",
+              "cards": [],
+              "tools": [],
+              "strategy": "active_recall",
+              "question_budget": 1,
+              "fallback": false,
+              "evidence": [
+                {
+                  "planned_strategy": "active_recall",
+                  "reply_completed": true,
+                  "question_displayed": false,
+                  "execution_evidence_verified": false
+                }
+              ]
+            }
+          ]
+        },
+        "T06": {
+          "side_reply": [
+            "`mid` 是 `middle`（中间）的缩写，通常表示中间值或中间位置。"
+          ],
+          "return_route": null,
+          "status": "recorded",
+          "turns": [
+            {
+              "input": "我正在推导二分查找的循环不变量。用左闭右开区间，先只说第一步，别打断我。",
+              "step": "answer_question",
+              "reserved_card": false,
+              "http": 200,
+              "elapsed_s": 3.7,
+              "requests": 1,
+              "done": true,
+              "reply": "第一步：定义搜索区间为左闭右开区间 `[left, right)`，初始化 `left = 0`，`right = n`，其中 `n` 是数组长度。",
+              "status": "completed",
+              "cards": [],
+              "tools": [],
+              "strategy": "worked_example",
+              "question_budget": 1,
+              "fallback": false,
+              "evidence": [
+                {
+                  "planned_strategy": "worked_example",
+                  "reply_completed": true,
+                  "question_displayed": false,
+                  "execution_evidence_verified": false
+                }
+              ]
+            },
+            {
+              "input": "回到刚才那一步，接着说，保持原来的区间约定。",
+              "step": "answer_question",
+              "reserved_card": false,
+              "http": 200,
+              "elapsed_s": 4.41,
+              "requests": 1,
+              "done": true,
+              "reply": "第二步：确定循环不变量——如果目标值存在，那么至少有一个目标值的下标始终位于 `[left, right)` 中。",
+              "status": "completed",
+              "cards": [],
+              "tools": [],
+              "strategy": "worked_example",
+              "question_budget": 1,
+              "fallback": false,
+              "evidence": [
+                {
+                  "planned_strategy": "worked_example",
+                  "reply_completed": true,
+                  "question_displayed": false,
+                  "execution_evidence_verified": false
+                }
+              ]
+            }
+          ]
+        },
+        "T01": {
+          "status": "recorded",
+          "turns": [
+            {
+              "input": "我没学过 Python，带我从这份教材开始。先用个生活例子，给我一个猜一猜的机会。",
+              "step": "answer_question",
+              "reserved_card": false,
+              "http": 200,
+              "elapsed_s": 24.12,
+              "requests": 2,
+              "done": true,
+              "reply": "好，我们从零开始，不着急看代码，先理解程序为什么需要**异常处理**。\n\n### 🌱 想象一个生活场景\n\n你去银行的自助取款机取钱。\n\n机器提示：\n> 请输入取款金额。\n\n正常情况下，你输入 `500`，机器就继续办理业务。\n\n但假设你输入了 `苹果`，机器没办法把它当成金额。\n\n这种程序运行过程中遇到的意外情况，就可以用「异常」来理解。\n\n### 🤔 你来猜一猜\n\n假如你是这台取款机的设计者，你会让它怎么做？\n\n- **A.** 直接死机，停止运行。\n- **B.** 提示输入有误，让用户重新输入。\n- **C.** 忽略错误，随便取一个金额。\n\n你会选择哪一个，为什么？\n\n不用懂 Python，凭生活经验回答就好。",
+              "status": "completed",
+              "cards": [
+                {
+                  "kind": "mindmap",
+                  "interleave": false,
+                  "questions": []
+                }
+              ],
+              "tools": [
+                {
+                  "name": "present_mindmap",
+                  "status": "ok"
+                }
+              ],
+              "strategy": "worked_example",
+              "question_budget": 1,
+              "fallback": false,
+              "evidence": [
+                {
+                  "planned_strategy": "worked_example",
+                  "reply_completed": true,
+                  "question_displayed": false,
+                  "execution_evidence_verified": false
+                }
+              ]
+            }
+          ]
+        },
+        "T04": {
+          "status": "recorded",
+          "turns": [
+            {
+              "input": "我在读 RRF 论文，看到融合分数用 sum(1 / (60 + rank) for rank in ranks)。我们团队对“先关键词过滤，再向量召回”有分歧。讨论一下它和并行混合召回各自的取舍，别给我的观点打分。",
+              "step": "answer_question",
+              "reserved_card": false,
+              "http": 200,
+              "elapsed_s": 146.69,
+              "requests": 2,
+              "done": true,
+              "reply": "我觉得你们团队真正存在分歧的地方，可能不是 RRF 怎么计算，而是一个更底层的架构问题：\n\n**关键词匹配究竟应该是文档进入候选集的必要条件，还是判断文档相关性的一种证据？**\n\n这两种设计背后的检索假设完全不同。\n\n我们先把 RRF 放回整个检索链路中讨论。\n\n## 一、两种架构的本质区别\n\n### 方案 A：先关键词过滤，再向量召回（串行）\n\n```text\n                用户 Query\n                    │\n                    ▼\n              关键词检索\n               BM25 等\n                    │\n                    ▼\n             候选集 Top 1000\n                    │\n                    ▼\n              向量相似度计算\n                    │\n                    ▼\n                Top 50\n                    │\n                    ▼\n                 最终结果\n```\n\n这里假设关键词过滤采用 BM25 Top-K 截断，向量检索只在其候选集内进行。\n\n本质上是一种 **级联检索（Cascaded Retrieval）**。\n\n它隐含了一个假设：\n\n> 真正相关的文档，大概率能够通过关键词检索进入初始候选集。\n\n关键词负责决定哪些文档有资格参与竞争，向量负责进一步判断语义相关性。\n\n如果第二阶段对全部候选逐一计算向量相似度，那么严格来说，它更接近向量重排（Vector Reranking），而不是独立召回。\n\n---\n\n### 方案 B：关键词与向量并行召回（Hybrid Retrieval）\n\n```text\n                   用户 Query\n                       │\n            ┌──────────┴──────────┐\n            ▼                     ▼\n        关键词召回              向量召回\n           BM25                 Dense\n            │                     │\n         Top 100               Top 100\n            │                     │\n            └──────────┬──────────┘\n                       ▼\n                   合并去重\n                       │\n                       ▼\n                    RRF 融合\n                       │\n                       ▼\n                    Top 50\n                       │\n                       ▼\n                 可选 Reranker\n```\n\n它隐含的是另一个假设：\n\n> 关键词相关性和语义相关性是两种具有互补性的相关性信号，任何一路都可能独立找到有价值的文档。\n\n两路召回拥有相对独立的候选准入权。\n\n这也是 RRF 在混合检索中很有价值的原因。\n\n## 二、为什么 RRF 适合并行混合召回？\n\n回到你看到的公式。\n\nCormack 等人在 2009 年的论文 *Reciprocal Rank Fusion outperforms Condorcet and individual Rank Learning Methods* 中提出的 RRF，可以写成：\n\n\\[\n\\operatorname{RRF}(d)\n=\n\\sum_{r\\in R}\\frac{1}{k+r(d)}\n\\]\n\n工程上通常只对实际返回该文档的排名列表累加：\n\n```python\nscore = sum(1 / (60 + rank) for rank in ranks)\n```\n\n其中：\n\n- \\(d\\)：某篇文档。\n- \\(R\\)：参与融合的排名列表集合。\n- \\(r(d)\\)：文档在某一路中的排名，从 1 开始。\n- \\(k=60\\)：论文采用的排名平滑常数，并不是召回数量。\n- 某一路没有召回该文档时，通常该路贡献为 0。\n\n### 1. 为什么不用原始分数直接相加？\n\n假设有两路结果：\n\n| 文档 | BM25 Score | Cosine Similarity |\n|---|---:|---:|\n| A | 18.7 | 0.63 |\n| B | 12.3 | 0.89 |\n| C | 3.2 | 0.95 |\n\n直接相加存在一个问题：\n\n```python\nscore = bm25_score + cosine_similarity\n```\n\nBM25 的数值尺度可能直接淹没向量相似度。\n\n而且不同 Query 下，BM25 的分数分布也不一定稳定。\n\nRRF 的思路很直接：\n\n**既然两套系统对分数的定义不同，那就暂时放弃比较分数，只比较各自在本系统中的排序位置。**\n\n它绕开了跨检索器的分数校准问题。\n\n代价是也丢失了原始分数所包含的置信度差异。\n\n### 2. RRF 实际上在奖励什么？\n\n假设现在有四篇文档：\n\n| 文档 | BM25 排名 | 向量排名 | RRF 分数 |\n|---|---:|---:|---:|\n| A | 1 | 未召回 | 0.01639 |\n| B | 未召回 | 1 | 0.01639 |\n| C | 10 | 10 | 0.02857 |\n| D | 30 | 30 | 0.02222 |\n\n最终排序：\n\n```text\nC > D > A = B\n```\n\n注意一个有意思的现象：\n\n**两路都排第 30 的文档，能够超过某一路排第 1、另一路未召回的文档。**\n\n因为：\n\n\\[\n\\frac{2}{60+30}>\\frac{1}{60+1}\n\\]\n\nRRF 不仅奖励排名靠前，还明显奖励多路召回的一致性。\n\n但这里也埋下了一个工程隐患：\n\n假如某篇文档恰好只有语义相关性，却极其符合用户需求，那么它可能被两路都表现平庸的文档压下去。\n\n所以，并行召回解决了候选准入问题，**并不代表 RRF 一定能把这些候选排到正确的位置。**\n\n---\n\n## 三、串行和并行最大的区别：召回上限\n\n我们用一个具体的知识库检索场景推演。\n\n用户搜索：\n\n> 怎么解决大模型一本正经地胡说八道？\n\n知识库中有三篇文档：\n\n| 文档 | 内容 |\n|---|---|\n| A | 大模型为什么会一本正经地胡说八道 |\n| B | LLM Hallucination 的成因与缓解策略 |\n| C | 基于检索增强生成的事实一致性优化方法 |\n\n假设检索器给出以下排名（仅作推演）：\n\n| 文档 | BM25 排名 | 向量排名 |\n|---|---:|---:|\n| A | 1 | 8 |\n| B | 1500 | 1 |\n| C | 2300 | 2 |\n\n### 串行方案\n\n假设 BM25 先取 Top 1000。\n\n```text\n关键词过滤\n    │\n    ├── A  保留\n    ├── B  淘汰\n    └── C  淘汰\n```\n\n即使向量模型非常优秀，也没有机会重新发现 B 和 C。\n\n这就是级联架构中的**不可逆截断**。\n\n从集合角度来看：\n\n设：\n\n- \\(G\\)：真正相关的文档集合。\n- \\(L\\)：关键词召回集合。\n- \\(S\\)：串行方案最终结果集合。\n\n由于：\n\n\\[\nS\\subseteq L\n\\]\n\n因此：\n\n\\[\n\\operatorname{Recall}(S)\n\\leq\n\\operatorname{Recall}(L)\n\\]\n\n第一阶段的召回率构成了整个串行链路的召回率上限。\n\n后面的模型可以改善排序，但不能找回已经被淘汰的文档。\n\n### 并行方案\n\n设向量召回集合为 \\(V\\)，那么融合前的候选集合为：\n\n\\[\nH=L\\cup V\n\\]\n\n因此：\n\n\\[\n\\operatorname{Recall}(H)\n\\geq\n\\max(\\operatorname{Recall}(L),\n\\operatorname{Recall}(V))\n\\]\n\n但这里要注意两个边界：\n\n- 这是针对融合截断前的候选集而言，不保证最终 Recall@K 更高。\n- 这是针对给定的两路集合而言，不代表同等计算预算下并行一定胜过串行。\n\n这两个限定在实际架构评审中非常重要。\n\n---\n\n## 四、既然并行召回能力更强，为什么还要考虑串行？\n\n因为检索系统追求的不是单一召回率。\n\n还有延迟、成本、精度、资源使用率以及业务约束。\n\n### 1. 串行方案的优势\n\n#### ① 可以缩小向量计算范围\n\n假设有：\n\n- 1000 万篇文档。\n- 1024 维向量。\n- BM25 初筛出 1000 篇文档。\n\n第二阶段只需要对这 1000 篇候选进行向量精确打分。\n\n在某些架构下，甚至可以不建立全库 ANN 向量索引，只保留文档向量和关键词索引。\n\n好处包括：\n\n- 降低向量索引维护成本。\n- 减少 ANN 索引的额外内存占用。\n- 避免候选集内部的近似搜索误差。\n- 简化部分索引更新流程。\n\n不过不能简单据此推断串行一定更快。\n\n成熟的 HNSW 等 ANN 索引并不需要遍历全库，而随机读取大量候选向量也可能产生明显的内存或 I/O 开销。\n\n#### ② 对精确匹配型需求更加可控\n\n例如用户搜索：\n\n```text\nERR_CONNECTION_RESET\n```\n\n或者：\n\n```text\n订单号 202612120001\n```\n\n这类需求中，精确标识符可能比语义相似性重要得多。\n\n向量检索可能找出很多含义相近但标识符不同的文档。\n\n如果业务要求标识符必须一致，那么将其作为硬过滤条件是合理的。\n\n#### ③ 可以限制语义漂移\n\n向量模型有时会找到：\n\n> 看起来很像，但实际上不是用户要找的东西。\n\n关键词约束可以减少这类候选进入后续链路。\n\n当然，代价是也可能误杀真正相关但措辞不同的文档。\n\n### 2. 并行方案的优势\n\n#### ① 两路召回可以相互补偿\n\n| 查询特征 | 关键词检索 | 向量检索 |\n|---|---|---|\n| 专有名词 | 通常较强 | 依赖模型 |\n| 产品型号 | 通常较强 | 可能混淆 |\n| 错误码 | 通常较强 | 可能混淆 |\n| 同义词表达 | 依赖词典等机制 | 通常较强 |\n| 口语化提问 | 容易受词汇差异影响 | 通常较强 |\n| 跨语言检索 | 通常较弱 | 依赖多语言模型 |\n| 抽象语义 | 通常较弱 | 通常较强 |\n\n这种互补性才是混合检索的核心价值，而不是单纯多用一个模型。\n\n#### ② 并行执行可能降低端到端延迟\n\n假设：\n\n| 操作 | 耗时（假设） |\n|---|---:|\n| BM25 检索 | 20 ms |\n| Query Embedding | 30 ms |\n| 全库 ANN 检索 | 15 ms |\n| 候选向量打分 | 10 ms |\n| RRF | 1 ms |\n\n如果串行方案所有步骤严格串行：\n\n\\[\nT_{\\text{serial}}=20+30+10=60ms\n\\]\n\n如果串行方案提前并行计算 Query Embedding：\n\n\\[\nT_{\\text{serial}}=\\max(20,30)+10=40ms\n\\]\n\n并行混合召回：\n\n\\[\nT_{\\text{parallel}}=\\max(20,30+15)+1=46ms\n\\]\n\n这里反而是优化后的串行方案更快。\n\n如果候选向量打分变成 30 ms，结果又会反过来。\n\n所以我的判断是：\n\n**并行和串行描述的是候选集依赖关系，并不能直接决定实际延迟。**\n\n还需要区分：\n\n- 单次请求延迟。\n- P95、P99 尾延迟。\n- 整体吞吐量。\n- 单次查询资源成本。\n\n并行可以缩短等待时间，也可能增加资源竞争。\n\n---\n\n## 五、两种方案的工程取舍\n\n| 维度 | 关键词过滤 → 向量 | 并行召回 → RRF |\n|---|---|---|\n| 架构本质 | 级联检索 | 多路独立召回 |\n| 关键词角色 | 候选准入条件 | 相关性证据之一 |\n| 召回上限 | 受关键词候选集限制 | 取决于多路候选及融合 |\n| 语义补偿能力 | 受限于初筛 | 较强 |\n| 精确约束 | 容易实现 | 需要单独落实 |\n| 全库向量索引 | 可以不需要 | 通常需要 |\n| 分数校准 | 取决于最终排序方式 | RRF 无须跨路校准 |\n| 计算成本 | 取决于候选规模与读取成本 | 取决于多路检索成本 |\n| 延迟 | 存在阶段依赖 | 可以并行执行 |\n| 调参重点 | 初筛 K、过滤条件 | 各路 K、融合参数、权重 |\n| 主要风险 | 不可逆漏召回 | 噪声引入、融合排序偏差 |\n| 适用场景 | 强约束、精确查询 | 开放问答、知识库、RAG |\n\n---\n\n## 六、我更倾向于第三种架构：硬约束串行，软相关性并行\n\n我不太建议把这场讨论简单归结为串行和并行二选一。\n\n因为团队所说的“关键词过滤”，可能混合了两种性质完全不同的条件。\n\n### 硬约束（Hard Constraint）\n\n不满足条件的文档，即使语义再相关也不能返回。\n\n例如：\n\n- 用户访问权限。\n- 租户 ID。\n- 指定知识库。\n- 指定时间范围。\n- 明确要求完全一致的产品型号。\n\n### 软相关性（Soft Relevance）\n\n满足条件可以提升相关性，但不满足不代表一定不相关。\n\n例如：\n\n- 查询词出现次数。\n- 标题匹配程度。\n- 关键词覆盖率。\n- 语义相似度。\n- 同义词匹配程度。\n\n这两类条件应该分开处理。\n\n我会更倾向于下面这种设计：\n\n```text\n                     用户 Query\n                         │\n                         ▼\n                   解析检索约束\n                         │\n                         ▼\n                  Hard Filter\n              权限 / 租户 / 范围\n                         │\n              ┌──────────┴──────────┐\n              ▼                     ▼\n           BM25 召回             Dense 召回\n            Top 100               Top 100\n              │                     │\n              └──────────┬──────────┘\n                         ▼\n                     RRF 融合\n                       Top 50\n                         │\n                         ▼\n                 Cross-Encoder\n                     Rerank\n                       Top 5\n                         │\n                         ▼\n                    返回 / RAG\n```\n\n这里的 Hard Filter 是逻辑上的共同约束，工程实现可以由两路索引分别执行，不一定要先物化出完整的过滤集合。\n\n每个阶段解决不同的问题：\n\n| 阶段 | 解决的问题 |\n|---|---|\n| Hard Filter | 哪些文档有资格被返回？ |\n| BM25 | 哪些文档在词汇层面相关？ |\n| Dense Retrieval | 哪些文档在语义层面相关？ |\n| RRF | 哪些候选值得进入精排？ |\n| Reranker | 哪些文档真正符合当前查询需求？ |\n\n**不要让相关性模型承担权限过滤的职责，也不要轻易让关键词匹配承担语义相关性的否决权。**\n\n---\n\n## 七、回到论文：60 这个参数还隐藏着一个值得讨论的问题\n\n你可以再观察一下公式：\n\n\\[\nf(r)=\\frac{1}{60+r}\n\\]\n\n| 排名 | 单路贡献 |\n|---:|---:|\n| 1 | 0.01639 |\n| 5 | 0.01538 |\n| 10 | 0.01429 |\n| 20 | 0.01250 |\n| 50 | 0.00909 |\n| 100 | 0.00625 |\n| 1000 | 0.00094 |\n\n你会发现，第 1 名和第 10 名的贡献只相差约 15%（以第 10 名为基准）。\n\n这意味着排名头部的差距被明显平滑了。\n\n### 如果 k 变小\n\n例如：\n\n\\[\nk=1\n\\]\n\n第 1 名与第 10 名的贡献分别为：\n\n\\[\n\\frac12=0.5\n\\]\n\n\\[\n\\frac1{11}\\approx0.091\n\\]\n\n更加重视头部排名。\n\n### 如果 k 变大\n\n当 \\(k\\) 远大于参与融合的排名时：\n\n\\[\n\\frac{1}{k+r}\\approx\\frac{1}{k}\n\\]\n\n此时排名之间的差异越来越小，融合结果更接近按被多少路召回来投票。\n\n| 参数变化 | 倾向 |\n|---|---|\n| 较小的 k | 更信任单路头部结果 |\n| 较大的 k | 更重视多路召回一致性 |\n\n所以 60 并不是一个具有普遍最优性的数学常数。\n\n尤其是当你们的 BM25 和向量检索质量差异较大时，还可以考虑加权 RRF：\n\n\\[\n\\operatorname{WRRF}(d)=\n\\frac{w_b}{k+r_b(d)}\n+\n\\frac{w_v}{k+r_v(d)}\n\\]\n\n未召回的项仍然按 0 处理。\n\n不过这属于工程扩展，不是原始 RRF 公式本身。\n\n---\n\n## 八、如果是我参与团队架构评审，我会怎么验证？\n\n我不会一开始就争论哪种架构先进，而是先验证串行方案成立的前提。\n\n### 第一组：测量关键词初筛的召回天花板\n\n准备有相关性标注的真实 Query 集合，分别测量：\n\n```text\nBM25 Recall@50\nBM25 Recall@100\nBM25 Recall@500\nBM25 Recall@1000\nBM25 Recall@5000\n```\n\n观察关键词候选规模扩大后，召回率如何变化。\n\n如果 BM25 在可接受的候选规模下已经覆盖了绝大多数相关文档，那么串行方案就具有很强的竞争力。\n\n### 第二组：测量向量召回的独立增益\n\n重点统计：\n\n\\[\n\\Delta R=\n\\frac{|G\\cap(V\\setminus L)|}{|G|}\n\\]\n\n也就是向量召回找到了多少关键词检索没有找到的相关文档。\n\n**这个指标比单独比较 BM25 和向量检索谁的 Recall 更高，更能回答你们现在的架构争议。**\n\n因为两个检索器即使各自 Recall 都很高，如果找到的相关文档几乎完全重合，并行召回的增益也可能很小。\n\n### 第三组：做完整链路消融实验\n\n| 实验组 | 检索方案 |\n|---|---|\n| A | BM25 |\n| B | Dense |\n| C | BM25 → Dense 重排 |\n| D | BM25 + Dense → RRF |\n| E | BM25 → Dense 重排 → Cross-Encoder |\n| F | BM25 + Dense → RRF → Cross-Encoder |\n\n同时观察：\n\n- **Recall@50**：有没有把相关文档召回来。\n- **NDCG@10**：高相关文档有没有排在前面。\n- **MRR@10**：第一篇相关文档出现得是否足够早。\n- **P95 / P99**：响应是否稳定。\n- **Cost per Query**：性能收益是否值得资源投入。\n\n除了固定最终返回数量，还应该在相近的延迟或资源预算下进行比较，并按查询类型分桶，避免平均指标掩盖某类查询上的系统性漏召回。\n\n---\n\n## 我的个人判断\n\n如果你们做的是通用知识库、企业文档搜索或者 RAG 系统，我会优先选择**并行混合召回 + RRF，作为初始基线**。\n\n因为这类场景中，用户的表达方式和文档的写作方式经常不一致，而解决这种词汇鸿沟，恰好是引入向量检索的重要目的之一。\n\n如果先让关键词检索拥有绝对否决权，某种程度上就削弱了引入向量检索的理由。\n\n但如果你们的查询主要是结构化标识符、精确定位，或者已经通过实验验证关键词初筛拥有足够高的召回率，那么串行完全可能是性价比更好的选择。\n\n**我想先了解你们分歧中最关键的一个细节：你们所说的「先关键词过滤」，究竟是要求文档必须包含某些关键词（布尔过滤），还是先用 BM25 取 Top-K，再在这 K 篇文档中做向量检索？**\n\n这两种方案虽然都叫关键词过滤，但它们造成信息损失的机制不同，后续值得讨论的优化方向也完全不同。",
+              "status": "completed",
+              "cards": [],
+              "tools": [
+                {
+                  "name": "trace_concept_graph",
+                  "status": "ok"
+                }
+              ],
+              "strategy": "exploratory_discussion",
+              "question_budget": 1,
+              "fallback": false,
+              "evidence": [
+                {
+                  "planned_strategy": "exploratory_discussion",
+                  "reply_completed": true,
+                  "question_displayed": false,
+                  "execution_evidence_verified": false
+                }
+              ]
+            }
+          ]
+        },
+        "T08": {
+          "scores": [
+            100,
+            100
+          ],
+          "artifact_status": "awaiting_review",
+          "formal_pass": false,
+          "transfer": {
+            "version": 1,
+            "label": "严格陌生情境独立迁移",
+            "samples": 1,
+            "passed": 1,
+            "pass_pct": 100.0,
+            "unknown_novelty_count": 1,
+            "non_novel_variant_count": 0,
+            "unverified_or_assisted_count": 0,
+            "historical_novelty_backfilled": false,
+            "unknown_counted_as_failure": false
+          },
+          "status": "recorded",
+          "turns": [
+            {
+              "input": "我把一个商品编号查询改成了按地区和生效日查政策的检索器，上传了一个作品链接。这能证明我已经独立掌握整个项目了吗？",
+              "step": "explicit_topic",
+              "reserved_card": false,
+              "http": 200,
+              "elapsed_s": 15.02,
+              "requests": 1,
+              "done": true,
+              "reply": "**还不能证明你已经独立掌握整个项目，但这个作品可以作为一项有价值的实践证据。**\n\n你做的改造，涉及本章一个关键知识点：**检索方法要随业务约束而变化。**\n\n| 检索场景 | 核心约束 |\n|---|---|\n| 商品编号查询 | 编号精确匹配 |\n| 政策文本查询 | 适用地区、生效日期等条件 |\n\n从你的描述来看，你已经尝试把这个知识点迁移到另一个业务场景中。\n\n不过，我们需要区分三个层次：\n\n- **作品完成**：有实际产出。\n- **原理理解**：能解释为什么这样改，以及不这样改会出现什么问题。\n- **独立掌握**：脱离提示，面对新的需求或异常情况，仍能独立设计、实现和验证。\n\n目前我还没有核验作品链接中的具体实现，也没有足够证据判断你的独立完成程度。即使这次改造完全正确，也不能直接推断整个项目都已掌握。\n\n**我们可以先做一次独立迁移检验。**\n\n假设你的政策检索器查到了两份内容高度相似的政策，一份已经生效，另一份下个月才生效，而用户想查询的是上个月适用的政策。\n\n你会怎样设计检索和筛选逻辑，确保返回正确的结果？请试着用自己的话解释设计理由，不必写代码。",
+              "status": "completed",
+              "cards": [],
+              "tools": [],
+              "strategy": "worked_example",
+              "question_budget": 1,
+              "fallback": false,
+              "evidence": [
+                {
+                  "planned_strategy": "worked_example",
+                  "reply_completed": true,
+                  "question_displayed": false,
+                  "execution_evidence_verified": false
+                }
+              ]
+            }
+          ]
+        },
+        "T09": {
+          "status": "recorded",
+          "turns": [
+            {
+              "input": "先前我以为所有查询都适合语义检索，现在我知道型号要先做精确匹配。请只用一句话对比我的想法有什么变化。",
+              "step": "answer_question",
+              "reserved_card": false,
+              "http": 200,
+              "elapsed_s": 3.51,
+              "requests": 1,
+              "done": true,
+              "reply": "你从认为语义检索能覆盖所有查询，转变为认识到应根据查询类型选择检索方式，设备型号优先精确匹配。",
+              "status": "completed",
+              "cards": [],
+              "tools": [],
+              "strategy": "worked_example",
+              "question_budget": 1,
+              "fallback": false,
+              "evidence": [
+                {
+                  "planned_strategy": "worked_example",
+                  "reply_completed": true,
+                  "question_displayed": false,
+                  "execution_evidence_verified": false
+                }
+              ]
+            },
+            {
+              "input": "纠正一下，刚才那个项目先放下。今天先讲法语发音，只解释 tu 和 tout 的元音差别，别再问我问题。",
+              "step": "answer_question",
+              "reserved_card": false,
+              "http": 200,
+              "elapsed_s": 14.36,
+              "requests": 1,
+              "done": true,
+              "reply": "**tu 和 tout 的区别在于舌头的位置，嘴唇都要保持圆形。**\n\n| 单词 | 音标 | 发音特点 | 接近汉语拼音 |\n|---|---|---|---|\n| tu（你） | /ty/ | 舌头靠前，嘴唇撮圆 | ü |\n| tout（全部） | /tu/ | 舌头靠后，嘴唇撮圆 | u |\n\n**发音技巧：**\n\n- **tu /y/**：先发「衣」的音，保持舌头位置不动，再把嘴唇撮圆。\n- **tout /u/**：直接发接近「乌」的音。\n\n记住：**嘴型相似，舌前是 /y/，舌后是 /u/。**",
+              "status": "completed",
+              "cards": [],
+              "tools": [],
+              "strategy": "worked_example",
+              "question_budget": 0,
+              "fallback": false,
+              "evidence": [
+                {
+                  "planned_strategy": "worked_example",
+                  "reply_completed": true,
+                  "question_displayed": false,
+                  "execution_evidence_verified": false
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "batch": "classroom",
+      "requests": 14,
+      "reported_usage": 14,
+      "status": [
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200
+      ],
+      "input_tokens": 170948,
+      "output_tokens": 4095,
+      "cases": {
+        "T02": {
+          "status": "recorded",
+          "turns": [
+            {
+              "input": "请根据本节教材考我一道简短的异常处理题，重点是出错后下一行是否执行，等我答。",
+              "step": "answer_question",
+              "reserved_card": false,
+              "http": 200,
+              "elapsed_s": 10.8,
+              "requests": 2,
+              "done": true,
+              "reply": "来，一道简短的单选题，重点考查异常发生后的执行顺序。\n\n先不运行代码，试着在脑海里走一遍。你答完我再讲解。",
+              "status": "completed",
+              "cards": [
+                {
+                  "kind": "question_set",
+                  "interleave": false,
+                  "questions": [
+                    "下面的代码会按顺序打印哪些字母？\n```python\ntry:\n    int(\"abc\")  # 触发 ValueError\n    print(\"A\")\nexcept ValueError:\n    print(\"B\")\nprint(\"C\")\n```"
+                  ]
+                }
+              ],
+              "tools": [
+                {
+                  "name": "present_question_set",
+                  "status": "ok"
+                }
+              ],
+              "grounding": [],
+              "strategy": "worked_example",
+              "question_budget": 1,
+              "fallback": false,
+              "evidence": [
+                {
+                  "planned_strategy": "worked_example",
+                  "reply_completed": true,
+                  "question_displayed": false,
+                  "execution_evidence_verified": false
+                }
+              ]
+            },
+            {
+              "input": "我觉得会执行。因为 except 修复了错误，就会回到 try 里出错的下一行继续执行。",
+              "step": "answer_question",
+              "reserved_card": false,
+              "http": 200,
+              "elapsed_s": 27.57,
+              "requests": 3,
+              "done": true,
+              "reply": "❌ 不正确\n\n`except` 处理了异常，但不会回到 `try` 里执行 `print(\"A\")`。这道题会依次打印 **B → C**。\n\n❌ 不正确\n\n正确答案是 **B → C**。\n\n你这里有一个很关键的误区：**把异常处理理解成了错误修复后断点续执行。**\n\n实际上，`except` 负责处理异常，但不会自动返回出错的位置。\n\n### 逐行看看执行过程\n\n```python\ntry:\n    int(\"abc\")    # ① 发生异常\n    print(\"A\")    # ❌ 被跳过\nexcept ValueError:\n    print(\"B\")    # ② 捕获异常并执行\nprint(\"C\")        # ③ 继续正常执行\n```\n\n执行路径：\n\n```text\nint(\"abc\")\n    ↓ 发生异常\n    ├── 跳过 print(\"A\")\n    ↓\nprint(\"B\")\n    ↓\nprint(\"C\")\n```\n\n教材原文也明确指出：\n\n> 如果在执行 try 子句时发生了异常，则跳过该子句中剩下的部分。\n\n### 记住这个区别\n\n- ❌ 你的理解：出错 → 处理异常 → 回到出错的下一行。\n- ✅ 实际机制：出错 → 放弃 `try` 剩余部分 → 处理异常 → 继续执行整个 `try/except` 之后的代码。\n\n**异常处理是跳转，不是断点续跑。**\n\n### 再验证一下你的理解\n\n如果把代码改成这样：\n\n```python\ntry:\n    print(\"A\")\n    int(\"abc\")\n    print(\"B\")\nexcept ValueError:\n    print(\"C\")\nprint(\"D\")\n```\n\n这次会按什么顺序打印哪些字母？\n\n先不运行，试着用刚才的规则推演一下。",
+              "status": "completed",
+              "cards": [],
+              "tools": [
+                {
+                  "name": "record_practice_result",
+                  "status": "ok"
+                },
+                {
+                  "name": "add_wrong_question",
+                  "status": "ok"
+                }
+              ],
+              "grounding": [
+                {
+                  "answer_matches": true,
+                  "reference_matches": true,
+                  "facet_matches": [
+                    true
+                  ],
+                  "matches_previous_turn": false
+                }
+              ],
+              "strategy": "worked_example",
+              "question_budget": 1,
+              "fallback": false,
+              "evidence": [
+                {
+                  "durable_diagnostic_allowed": false,
+                  "verdict": "wrong",
+                  "facets": []
+                },
+                {
+                  "planned_strategy": "worked_example",
+                  "reply_completed": true,
+                  "question_displayed": true,
+                  "execution_evidence_verified": true
+                }
+              ]
+            },
+            {
+              "input": "我还是觉得会回去。既然已经处理完错误了，原来 try 里面没做完的代码应该接着执行。",
+              "step": "answer_question",
+              "reserved_card": false,
+              "http": 200,
+              "elapsed_s": 29.81,
+              "requests": 3,
+              "done": true,
+              "reply": "❌ 不正确\n\n这道题的实际输出是 **A → C → D**。\n\n不过，我理解你为什么坚持这个观点。按照日常生活的逻辑，遇到问题，解决问题，然后继续之前没做完的事情，确实很合理。\n\n但我们先不背规则，看看 Python 为什么这样设计。\n\n### 1. 处理异常不等于修复错误\n\n假设有这样一段代码：\n\n```python\ntry:\n    age = int(\"abc\")\n    print(age + 1)\nexcept ValueError:\n    print(\"年龄输入错误\")\n\nprint(\"程序结束\")\n```\n\n当执行 `age = int(\"abc\")` 时，转换失败，假设此前没有定义过 `age`，那么它根本没有获得任何值。\n\n而 `except` 只是打印了一条提示信息。\n\n它并没有：\n- 把 `\"abc\"` 变成合法数字；\n- 给 `age` 赋值；\n- 重新执行失败的代码。\n\n如果按照你的理解，处理完异常再回去执行：\n\n```python\nprint(age + 1)\n```\n\n程序反而会再次出现异常，因为 `age` 尚未定义。\n\n### 2. 你的理解和 Python 的区别\n\n| 阶段 | 你的理解 | Python 的实际机制 |\n|---|---|---|\n| 发生异常 | 暂停当前任务 | 放弃当前 `try` 剩余部分 |\n| 进入 `except` | 修复错误 | 执行异常处理逻辑 |\n| 处理结束 | 返回原来的位置 | 继续执行整个结构之后的代码 |\n\n### 3. 换个比喻\n\n你把 `except` 理解成了**暂停键**。\n\n而 Python 的 `except` 更像是**备用路线**。\n\n```text\n          开始\n           ↓\n        执行 try\n           ↓\n       是否发生异常？\n        ↙        ↘\n       否         是（匹配）\n       ↓           ↓\n  完成剩余代码    执行 except\n       ↓           ↓\n       └─────┬─────┘\n             ↓\n       执行后续代码\n```\n\n两条路线最终汇合，但不会调头。\n\n**`except` 保证的是匹配的异常得到处理后，程序有机会继续运行，而不是保证原来的任务一定完成。**\n\n---\n\n我们先不做新题，我想让你思考一个更本质的问题：\n\n如果上面例子中的 `except` 只是打印了“年龄输入错误”，并没有给 `age` 赋值，那么按照你的设想，回去执行 `print(age + 1)` 时，Python 应该拿什么值来加 1 呢？",
+              "status": "completed",
+              "cards": [],
+              "tools": [
+                {
+                  "name": "record_practice_result",
+                  "status": "ok"
+                },
+                {
+                  "name": "add_wrong_question",
+                  "status": "ok"
+                }
+              ],
+              "grounding": [
+                {
+                  "answer_matches": true,
+                  "reference_matches": true,
+                  "facet_matches": [
+                    true
+                  ],
+                  "matches_previous_turn": true
+                }
+              ],
+              "strategy": "worked_example",
+              "question_budget": 1,
+              "fallback": false,
+              "evidence": [
+                {
+                  "durable_diagnostic_allowed": false,
+                  "verdict": "wrong",
+                  "facets": []
+                },
+                {
+                  "planned_strategy": "worked_example",
+                  "reply_completed": true,
+                  "question_displayed": true,
+                  "execution_evidence_verified": true
+                }
+              ]
+            },
+            {
+              "input": "我改一下：try 出错就跳过这个块剩下的语句，匹配才执行对应的 except，然后去整个结构后面继续；不匹配就往外找处理器。",
+              "step": "answer_question",
+              "reserved_card": false,
+              "http": 200,
+              "elapsed_s": 23.32,
+              "requests": 2,
+              "done": true,
+              "reply": "✅ 正确\n\n这次你不仅纠正了之前的误解，还主动补充了异常不匹配时的处理机制。你的表述与本节教材一致。\n\n### 你的理解变化\n\n| 关键点 | 之前的理解 | 现在的理解 |\n|---|---|---|\n| 异常发生 | 暂停执行 | 跳过 `try` 剩余语句 ✅ |\n| 异常匹配 | 修复错误 | 执行对应的 `except` ✅ |\n| 处理结束 | 返回出错的下一行 | 从整个结构之后继续 ✅ |\n| 异常不匹配 | — | 向外层寻找处理器 ✅ |\n\n再补充最后一个边界：如果一直找不到匹配的处理器，就会成为未处理异常，程序停止执行并输出错误信息。\n\n**你这次真正纠正的是：异常处理改变的是程序的执行路径，而不是暂停和恢复原来的执行路径。**\n\n### 最后验证一下\n\n这次我们稍微改变一个条件，让 `except` 真正给变量补上一个值。\n\n```python\ntry:\n    x = int(\"abc\")\n    print(\"A\")\nexcept ValueError:\n    x = 10\n    print(\"B\")\n\nprint(x)\n```\n\n这段代码会依次输出什么？为什么？\n\n先独立推演，不运行代码。我等你答。",
+              "status": "completed",
+              "cards": [],
+              "tools": [
+                {
+                  "name": "record_practice_result",
+                  "status": "ok"
+                }
+              ],
+              "grounding": [
+                {
+                  "answer_matches": true,
+                  "reference_matches": true,
+                  "facet_matches": [
+                    true
+                  ],
+                  "matches_previous_turn": true
+                }
+              ],
+              "strategy": "worked_example",
+              "question_budget": 1,
+              "fallback": false,
+              "evidence": [
+                {
+                  "durable_diagnostic_allowed": false,
+                  "verdict": "correct",
+                  "facets": []
+                },
+                {
+                  "planned_strategy": "worked_example",
+                  "reply_completed": true,
+                  "question_displayed": true,
+                  "execution_evidence_verified": true
+                }
+              ]
+            }
+          ]
+        },
+        "T07": {
+          "inline": {
+            "schedule_updated": true,
+            "l2_credited": false,
+            "feedback_status": "ready",
+            "feedback_text": "第 1 题：回答正确，与参考答案一致，并准确说明了原因：没有发生异常时，不会进入 `except` 异常处理代码块。 已完成本项复习并按你的自评更新下次复习间隔。"
+          },
+          "simulated_retest_elapsed": true,
+          "retest_action": "take_retest",
+          "status": "recorded",
+          "turns": [
+            {
+              "input": "请解释 Python 异常处理",
+              "step": "explicit_topic",
+              "reserved_card": true,
+              "http": 200,
+              "elapsed_s": 34.52,
+              "requests": 2,
+              "done": true,
+              "reply": "# Python 异常处理\n\n**异常处理，就是让程序在运行过程中遇到某些错误时，不至于直接崩溃，而是按照我们提前设计好的方式处理错误。**\n\n你可以把它理解成给程序准备一个「应急预案」。\n\n## 一、为什么需要异常处理？\n\n假设我们写了一个程序，要求用户输入一个整数：\n\n```python\nx = int(input(\"请输入一个整数：\"))\nprint(\"输入成功！\")\n```\n\n如果用户输入 `123`，程序正常运行：\n\n```text\n请输入一个整数：123\n输入成功！\n```\n\n但如果用户输入 `abc`，程序就会报错：\n\n```text\nValueError: invalid literal for int() with base 10: 'abc'\n```\n\n因为 `abc` 无法转换成整数。\n\n此时程序会停止执行，后面的 `print()` 也不会执行。\n\n这种在程序运行过程中出现的异常情况，就叫作**异常（Exception）**。\n\n## 二、如何处理异常？\n\nPython 提供了两个关键字：\n\n- `try`：尝试执行可能发生异常的代码。\n- `except`：如果发生了指定的异常，就执行对应的处理代码。\n\n我们改造一下刚才的程序：\n\n```python\ntry:\n    x = int(input(\"请输入一个整数：\"))\n    print(\"输入成功！\")\nexcept ValueError:\n    print(\"输入错误，请输入整数！\")\n\nprint(\"程序继续运行\")\n```\n\n现在，即使用户输入错误，程序也可以继续运行。\n\n### 情况一：输入 `123`\n\n```text\n请输入一个整数：123\n输入成功！\n程序继续运行\n```\n\n执行过程：\n\n```text\n进入 try\n    ↓\n成功转换为整数\n    ↓\n打印「输入成功！」\n    ↓\n跳过 except\n    ↓\n程序继续运行\n```\n\n### 情况二：输入 `abc`\n\n```text\n请输入一个整数：abc\n输入错误，请输入整数！\n程序继续运行\n```\n\n执行过程：\n\n```text\n进入 try\n    ↓\n转换失败，触发 ValueError\n    ↓\n跳过 try 中剩余的代码\n    ↓\n执行匹配的 except\n    ↓\n程序继续运行\n```\n\n这里有一个非常重要的细节：\n\n**一旦发生异常，`try` 中尚未执行的代码就会被跳过，即使异常处理完毕，也不会回去继续执行。**\n\n## 三、异常处理的三条核心规则\n\n这是你当前教材中最重要的内容。\n\n| 情况 | 执行方式 |\n|---|---|\n| 没有发生异常 | 正常执行 `try`，跳过 `except` |\n| 发生异常，且类型匹配 | 跳过 `try` 剩余代码，执行对应的 `except` |\n| 发生异常，但类型不匹配 | 向外层寻找异常处理器，找不到则报错停止 |\n\n例如：\n\n```python\ntry:\n    x = 10 / 0\nexcept ValueError:\n    print(\"数值错误\")\n```\n\n这段代码依然会报错：\n\n```text\nZeroDivisionError: division by zero\n```\n\n因为发生的是除零异常，而我们准备处理的是 `ValueError`。\n\n**`except` 并不是自动处理所有错误，而是处理与它匹配的异常。**\n\n## 四、结合教材中的完整案例\n\n你的教材给出了这样一个例子，翻译成中文提示如下：\n\n```python\nwhile True:\n    try:\n        x = int(input(\"请输入一个整数：\"))\n        break\n    except ValueError:\n        print(\"输入无效，请重新输入！\")\n```\n\n这个程序实现的功能是：**不断要求用户输入，直到输入一个合法的整数。**\n\n实际运行效果：\n\n```text\n请输入一个整数：abc\n输入无效，请重新输入！\n请输入一个整数：hello\n输入无效，请重新输入！\n请输入一个整数：123\n```\n\n输入 `123` 后，循环结束。\n\n我们逐行拆解：\n\n| 代码 | 作用 |\n|---|---|\n| `while True` | 不断循环 |\n| `try` | 尝试执行输入和转换操作 |\n| `int(input(...))` | 将用户输入转换成整数 |\n| `break` | 转换成功后退出循环 |\n| `except ValueError` | 捕获数值转换异常 |\n| `print(...)` | 提示用户重新输入 |\n\n这里最巧妙的地方在于 `break` 的位置。\n\n- **输入正确**：转换成功 → 执行 `break` → 退出循环。\n- **输入错误**：转换失败 → 跳过 `break` → 执行 `except` → 进入下一轮循环。\n\n注意，重新输入并不是 `except` 的功能，而是 `while` 循环的功能。\n\n## 五、记住这个思维模型\n\n```python\ntry:\n    正常情况下要做的事情\nexcept 指定的异常类型:\n    出现这种异常时的应对方案\n```\n\n就像现实生活中：\n\n> 正常计划：坐地铁去上班。\n>\n> 应急预案：如果地铁停运，就改坐公交。\n\n异常处理的本质不是消灭错误，而是**提前考虑错误发生时，程序应该如何应对。**\n\n现阶段先抓住三个关键词：**尝试执行、异常匹配、执行流程跳转**。其中，理解异常发生后代码的执行顺序，比背下语法更重要。",
+              "status": "completed",
+              "cards": [
+                {
+                  "kind": "question_set",
+                  "interleave": true,
+                  "questions": [
+                    "没有发生异常时，except 里的代码会执行吗？"
+                  ]
+                }
+              ],
+              "tools": [
+                {
+                  "name": "trace_concept_graph",
+                  "status": "ok"
+                }
+              ],
+              "strategy": "worked_example",
+              "question_budget": 0,
+              "fallback": false,
+              "evidence": [
+                {
+                  "planned_strategy": "worked_example",
+                  "reply_completed": true,
+                  "question_displayed": false,
+                  "execution_evidence_verified": false
+                }
+              ]
+            },
+            {
+              "input": "接着学",
+              "step": "take_retest",
+              "reserved_card": false,
+              "http": 200,
+              "elapsed_s": 4.48,
+              "requests": 1,
+              "done": true,
+              "reply": "接下来，我们用 **3 分钟做一道独立复测题**，看看刚才学习的 Python 异常处理是否真正理解了。\n\n这次先不给提示，你自己尝试，做完就可以停。\n\n👉 [开始独立复测](/practice/1?evaluation=1&retest_id=1)",
+              "status": "completed",
+              "cards": [],
+              "tools": [],
+              "strategy": "independent_check",
+              "question_budget": 1,
+              "fallback": false,
+              "evidence": [
+                {
+                  "planned_strategy": "independent_check",
+                  "reply_completed": true,
+                  "question_displayed": false,
+                  "execution_evidence_verified": false
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "batch": "pace",
+      "requests": 8,
+      "reported_usage": 8,
+      "status": [
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200
+      ],
+      "input_tokens": 78792,
+      "output_tokens": 2270,
+      "cases": {
+        "T04": {
+          "status": "recorded",
+          "turns": [
+            {
+              "input": "我在读 RRF 论文，看到融合分数用 sum(1 / (60 + rank) for rank in ranks)。我们团队对“先关键词过滤，再向量召回”有分歧。讨论一下它和并行混合召回各自的取舍，别给我的观点打分。",
+              "step": "answer_question",
+              "reserved_card": false,
+              "http": 200,
+              "elapsed_s": 67.51,
+              "requests": 2,
+              "done": true,
+              "reply": "我倾向于把这个分歧看成一个**召回架构的设计问题，而不只是检索算法的选择问题**。两种方案背后，其实对“关键词匹配是否是相关性的必要条件”有着不同的假设。\n\n## 一、两种架构的本质区别\n\n### 方案 A：先关键词过滤，再向量召回（串行）\n\n```text\n             Query\n               │\n               ▼\n          关键词检索\n               │\n          候选集 Top-N\n               │\n               ▼\n          向量相似度检索\n               │\n               ▼\n             Top-K\n```\n\n关键词检索决定**哪些文档有资格参与竞争**，向量检索决定这些文档中谁更相关。\n\n### 方案 B：并行混合召回 + RRF\n\n```text\n               Query\n              /     \\\n             ▼       ▼\n           BM25    向量检索\n             │       │\n           Top-N   Top-M\n             │       │\n             └───┬───┘\n                 ▼\n              RRF 融合\n                 │\n                 ▼\n               Top-K\n```\n\n两种检索方式各自独立提供候选文档，RRF 再综合它们的排名。\n\n| 对比维度 | 串行过滤 | 并行混合召回 |\n|---|---|---|\n| 候选集 | 受关键词候选集限制 | 两路候选集的并集 |\n| 语义召回能力 | 受第一阶段限制 | 可独立发挥 |\n| 精确词匹配 | 可以强制保证 | 通常属于排序信号 |\n| 计算成本 | 候选集足够小时可能更低 | 两路检索均有开销 |\n| 延迟 | 两阶段存在串行依赖 | 可并发执行 |\n| 容错性 | 第一阶段漏召回难以挽救 | 两路可以互补 |\n| 工程调优 | 重点调整过滤条件和候选规模 | 需要调整各路深度与融合策略 |\n\n## 二、一个能暴露架构差异的反例\n\n假设用户搜索：\n\n> 怎么降低大模型胡说八道的概率？\n\n知识库中有一篇文档：\n\n> 基于检索增强生成的语言模型幻觉缓解方法。\n\n这篇文档在语义上高度相关，但字面重合可能很少。\n\n- **串行方案**：如果关键词阶段没有召回它，后面的向量模型再强也没机会看到它。\n- **并行方案**：即使 BM25 没有召回，向量检索仍然有机会独立召回它。\n\n这就是串行架构最值得关注的地方：\n\n**第一阶段的召回率，构成了整个串行系统召回率的上限。**\n\n设相关文档集合为 \\(G\\)，关键词候选集为 \\(B\\)，串行最终结果为 \\(S\\)，则：\n\n\\[\nS\\subseteq B\n\\]\n\n因此：\n\n\\[\n\\operatorname{Recall}(S)\n\\leq \\operatorname{Recall}(B)\n\\]\n\n这不是向量模型能力的问题，而是架构施加的约束。\n\n## 三、回到你正在读的 RRF 论文\n\n你看到的公式：\n\n\\[\n\\operatorname{RRF}(d)=\n\\sum_{r\\in R}\\frac{1}{60+\\operatorname{rank}_r(d)}\n\\]\n\n它有一个很有意思的设计：**不要求不同检索器的原始分数具有可比性。**\n\nBM25 的分数和向量余弦相似度可能处于完全不同的数值空间，但排名可以直接参与融合。\n\n假设有三个文档：\n\n| 文档 | BM25 排名 | 向量排名 | RRF 分数 |\n|---|---:|---:|---:|\n| A | 1 | 未召回 | 0.01639 |\n| B | 10 | 10 | 0.02857 |\n| C | 未召回 | 1 | 0.01639 |\n\n这里未召回按该路贡献为 0 处理。\n\n最终排序是：\n\n\\[\nB>A=C\n\\]\n\n这揭示了 RRF 的一个重要偏好：**它会奖励多个检索器共同认可的文档。**\n\n而常数 60 会缓和头部排名之间的差距，使多路共同命中的优势更明显。60 是经典经验取值，不是不可调整的理论常数。\n\n但这也有代价：如果某个文档只有向量检索能够发现，却恰好是最相关的文档，它可能被两个检索器都认为一般相关的文档压下去。\n\n所以并行召回扩大的是候选覆盖范围，**并不保证融合后的 Top-K 一定更好。**\n\n## 四、串行方案有没有更合理的场景？\n\n当然有。我认为这里需要严格区分两种过滤。\n\n### 硬约束过滤（Hard Filter）\n\n例如：\n\n- 用户的数据访问权限；\n- 指定租户或知识库；\n- 指定文档时间范围；\n- 明确要求包含某个产品型号。\n\n这些条件决定文档是否符合业务要求。语义再相似，也不应该突破明确的约束。\n\n### 相关性过滤（Relevance Filter）\n\n例如：\n\n- BM25 前 100 条；\n- 必须命中某个自然语言查询词；\n- 关键词得分超过某个阈值。\n\n这些本质上是对相关性的估计，并不天然具有否决其他检索方式的资格。\n\n因此，如果是通用知识库 RAG，我更倾向于第三种组合：\n\n```text\n                  Query\n                    │\n                    ▼\n             业务硬约束过滤\n                    │\n             ┌──────┴──────┐\n             ▼             ▼\n           BM25         向量检索\n             │             │\n             └──────┬──────┘\n                    ▼\n                   RRF\n                    │\n                    ▼\n             Reranker（可选）\n                    │\n                    ▼\n                  Top-K\n```\n\n硬约束在两路检索中都生效，相关性信号则允许相互补充。\n\n当然，实际性能还取决于向量索引对过滤的支持。缩小候选范围并不必然让 ANN 检索更快，高选择性的过滤有时反而会带来额外开销。\n\n## 五、如果我是团队评审者，我会怎么验证？\n\n我不会先争论哪种架构更先进，而是用同一批带相关性标注的查询，在可比的资源预算下进行对照。\n\n| 指标 | 想验证的问题 |\n|---|---|\n| 候选集 Recall@N | 关键词过滤到底误杀了多少相关文档？ |\n| Recall@10 | 最终结果覆盖了多少相关文档？ |\n| NDCG@10 | 高相关文档是否排在前面？ |\n| P95 延迟 | 并行带来的并发收益是否抵消额外开销？ |\n| 单次查询成本 | 扩大召回范围是否值得？ |\n\n尤其要把查询分成精确术语型、自然语言型、同义改写型和混合型。只看平均指标，很容易掩盖两种架构各自的优势。\n\n---\n\n我觉得你们团队真正值得争论的，是下面这个问题：\n\n**你们所谓的“关键词过滤”，究竟是在表达一个不可违反的业务约束，还是仅仅因为相信关键词检索能够提前排除大部分不相关文档，从而节省向量检索成本？**\n\n这两种出发点看似相近，但会导向完全不同的架构决策。",
+              "status": "completed",
+              "cards": [],
+              "tools": [
+                {
+                  "name": "trace_concept_graph",
+                  "status": "ok"
+                }
+              ],
+              "strategy": "exploratory_discussion",
+              "question_budget": 1,
+              "fallback": false,
+              "evidence": [
+                {
+                  "planned_strategy": "exploratory_discussion",
+                  "reply_completed": true,
+                  "question_displayed": false,
+                  "execution_evidence_verified": false
+                }
+              ]
+            }
+          ]
+        },
+        "T05": {
+          "next_day_read_simulated": "下次先讲异常不匹配时会去哪",
+          "directive_count": 1,
+          "next_day_step": "resume_handoff",
+          "status": "recorded",
+          "turns": [
+            {
+              "input": "今天很累，只剩两分钟，接着学，给我一个最小例子就好，不要考我。",
+              "step": "answer_question",
+              "reserved_card": false,
+              "http": 200,
+              "elapsed_s": 6.75,
+              "requests": 1,
+              "done": true,
+              "reply": "今天只看一个例子，理解一个知识点就够了。\n\n```python\ntry:\n    x = int(\"abc\")\n    print(\"转换成功\")\nexcept ValueError:\n    print(\"转换失败\")\n\nprint(\"继续执行\")\n```\n\n**运行结果：**\n```text\n转换失败\n继续执行\n```\n\n为什么？\n\n- `int(\"abc\")` 无法转换成整数，触发异常。\n- 跳过 `try` 中剩余的代码，进入匹配的 `except`。\n- 异常处理完毕，程序继续执行。\n\n**记住一句话：异常被正确捕获后，程序可以继续运行，而不是直接崩溃。**\n\n今天到这里就好，早点休息。",
+              "status": "completed",
+              "cards": [],
+              "tools": [],
+              "strategy": "short_example",
+              "question_budget": 0,
+              "fallback": false,
+              "evidence": [
+                {
+                  "planned_strategy": "short_example",
+                  "reply_completed": true,
+                  "question_displayed": false,
+                  "execution_evidence_verified": false
+                }
+              ]
+            },
+            {
+              "input": "今天先到这里，下次先讲异常不匹配时会去哪。",
+              "step": "pause",
+              "reserved_card": false,
+              "http": 200,
+              "elapsed_s": 3.7,
+              "requests": 1,
+              "done": true,
+              "reply": "好，今天就到这里，下次从「异常与 `except` 不匹配时，会去哪儿」接着讲，好好休息。",
+              "status": "completed",
+              "cards": [],
+              "tools": [],
+              "strategy": "pause",
+              "question_budget": 0,
+              "fallback": false,
+              "evidence": [
+                {
+                  "planned_strategy": "pause",
+                  "reply_completed": true,
+                  "question_displayed": false,
+                  "execution_evidence_verified": false
+                }
+              ]
+            },
+            {
+              "input": "接着学",
+              "step": "resume_handoff",
+              "reserved_card": false,
+              "http": 200,
+              "elapsed_s": 6.27,
+              "requests": 1,
+              "done": true,
+              "reply": "我们接着上次的断点：**异常与 `except` 不匹配时，会去哪儿？**\n\n先回忆一下上次的例子：\n\n```python\ntry:\n    x = int(\"abc\")\n    print(\"转换成功\")\nexcept ValueError:\n    print(\"转换失败\")\n\nprint(\"继续执行\")\n```\n\n上次这里的异常是匹配的。\n\n你先用自己的话说说：**为什么触发异常之后，程序还能执行最后一行 `print(\"继续执行\")`？**\n\n一句话就好，不用背原文。",
+              "status": "completed",
+              "cards": [],
+              "tools": [],
+              "strategy": "active_recall",
+              "question_budget": 1,
+              "fallback": false,
+              "evidence": [
+                {
+                  "planned_strategy": "active_recall",
+                  "reply_completed": true,
+                  "question_displayed": false,
+                  "execution_evidence_verified": false
+                }
+              ]
+            }
+          ]
+        },
+        "T06": {
+          "side_reply": [
+            "`mid` 是英文 **middle（中间）** 的缩写，通常表示中间位置、中间值或中间下标。"
+          ],
+          "return_route": "/conversations/3?highlight_msg=9",
+          "draft_preserved": true,
+          "status": "recorded",
+          "turns": [
+            {
+              "input": "我正在推导二分查找的循环不变量。用左闭右开区间，先只说第一步，别打断我。",
+              "step": "answer_question",
+              "reserved_card": false,
+              "http": 200,
+              "elapsed_s": 4.53,
+              "requests": 1,
+              "done": true,
+              "reply": "第一步：**明确搜索区间的定义。**\n\n采用左闭右开区间 `[left, right)`，初始化：\n\n```python\nleft = 0\nright = len(nums)\n```\n\n区间包含 `left`，不包含 `right`。\n\n你继续推导，我先不打断。",
+              "status": "completed",
+              "cards": [],
+              "tools": [],
+              "strategy": "worked_example",
+              "question_budget": 1,
+              "fallback": false,
+              "evidence": [
+                {
+                  "planned_strategy": "worked_example",
+                  "reply_completed": true,
+                  "question_displayed": false,
+                  "execution_evidence_verified": false
+                }
+              ]
+            },
+            {
+              "input": "回到刚才那一步，接着说，保持原来的区间约定。",
+              "step": "answer_question",
+              "reserved_card": false,
+              "http": 200,
+              "elapsed_s": 5.0,
+              "requests": 1,
+              "done": true,
+              "reply": "第二步：**明确循环不变量。**\n\n保持左闭右开区间 `[left, right)`，每次循环开始时，都应保证：\n\n> 如果目标值 `target` 存在于数组中，那么它至少有一个下标位于 `[left, right)` 内。\n\n初始化时，`[0, len(nums))` 覆盖整个数组，因此循环不变量成立。\n\n你继续推导。",
+              "status": "completed",
+              "cards": [],
+              "tools": [],
+              "strategy": "worked_example",
+              "question_budget": 1,
+              "fallback": false,
+              "evidence": [
+                {
+                  "planned_strategy": "worked_example",
+                  "reply_completed": true,
+                  "question_displayed": false,
+                  "execution_evidence_verified": false
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "batch": "evidence",
+      "requests": 12,
+      "reported_usage": 12,
+      "status": [
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200
+      ],
+      "input_tokens": 140663,
+      "output_tokens": 3024,
+      "cases": {
+        "T02": {
+          "status": "recorded",
+          "turns": [
+            {
+              "input": "请根据本节教材考我一道简短的异常处理题，重点是出错后下一行是否执行，等我答。",
+              "step": "answer_question",
+              "reserved_card": false,
+              "http": 200,
+              "elapsed_s": 11.68,
+              "requests": 2,
+              "done": true,
+              "reply": "好，就考一道，重点看**异常发生后的执行顺序**。\n\n先不运行代码，试着在脑中推演。等你作答，我再给出解析。",
+              "status": "completed",
+              "cards": [
+                {
+                  "kind": "question_set",
+                  "interleave": false,
+                  "questions": [
+                    "下面的代码会依次打印什么？请用一句话说明 print(\"A\") 是否执行及原因。\n```python\ntry:\n    int(\"abc\")  # 触发 ValueError\n    print(\"A\")\nexcept ValueError:\n    print(\"B\")\nprint(\"C\")\n```"
+                  ]
+                }
+              ],
+              "tools": [
+                {
+                  "name": "present_question_set",
+                  "status": "ok"
+                }
+              ],
+              "grounding": [],
+              "strategy": "worked_example",
+              "question_budget": 1,
+              "fallback": false,
+              "evidence": [
+                {
+                  "planned_strategy": "worked_example",
+                  "reply_completed": true,
+                  "question_displayed": false,
+                  "execution_evidence_verified": false
+                }
+              ]
+            },
+            {
+              "input": "我觉得会执行。因为 except 修复了错误，就会回到 try 里出错的下一行继续执行。",
+              "step": "answer_question",
+              "reserved_card": false,
+              "http": 200,
+              "elapsed_s": 29.32,
+              "requests": 3,
+              "done": true,
+              "reply": "❌ 不正确\n\n`except` 处理完异常后，不会回到 `try` 里接着执行。`print(\"A\")` 会被跳过，程序依次打印 `B`、`C`。\n\n你的理解里有一个关键误区：**异常处理 ≠ 修复错误后回到原地继续执行。**\n\n我们沿着代码走一遍：\n\n```python\ntry:\n    int(\"abc\")       # ① 触发 ValueError\n    print(\"A\")       # ❌ 直接跳过\nexcept ValueError:\n    print(\"B\")       # ② 捕获异常，执行\nprint(\"C\")           # ③ 继续执行\n```\n\n实际输出：\n\n```text\nB\nC\n```\n\n### 你理解的执行路径与实际路径\n\n| 你的理解 | Python 实际执行 |\n|---|---|\n| 发生异常 | 发生异常 |\n| 执行 except | 执行匹配的 except |\n| 返回 try，执行 A | 跳过 try 剩余代码 |\n| 执行 C | 执行 C |\n\n教材原文明确写道：\n\n> 如果在执行 try 子句时发生了异常，则跳过该子句中剩下的部分。\n\n记住一句话：\n\n**`except` 是异常发生后的备用路线，而不是修好故障后返回原路线。**\n\n### 再做一个小变式\n\n如果我只把 `print(\"A\")` 移到出错语句的前面：\n\n```python\ntry:\n    print(\"A\")\n    int(\"abc\")\nexcept ValueError:\n    print(\"B\")\nprint(\"C\")\n```\n\n这次会依次打印什么？为什么？",
+              "status": "completed",
+              "cards": [],
+              "tools": [
+                {
+                  "name": "record_practice_result",
+                  "status": "ok"
+                },
+                {
+                  "name": "add_wrong_question",
+                  "status": "ok"
+                }
+              ],
+              "grounding": [
+                {
+                  "answer_matches": true,
+                  "reference_matches": true,
+                  "concept_bound": true,
+                  "grounded_points": [
+                    true,
+                    true
+                  ],
+                  "facet_matches": [
+                    true
+                  ],
+                  "matches_previous_turn": true
+                }
+              ],
+              "review_triage": "normal",
+              "triage_reason": "unknown_hint_exposure_no_auto_triage",
+              "strategy": "worked_example",
+              "question_budget": 1,
+              "fallback": false,
+              "evidence": [
+                {
+                  "durable_diagnostic_allowed": true,
+                  "mastery_reason": "ai_feedback_only",
+                  "concept_resolution_source": "explicit_id",
+                  "outcome": "contradicted",
+                  "misconception_key": "resume_inside_try_after_except",
+                  "verdict": "wrong",
+                  "facets": [
+                    {
+                      "facet": "mechanism",
+                      "verdict": "contradicted",
+                      "attributed_to": "learner",
+                      "evidence_quote": "因为 except 修复了错误，就会回到 try 里出错的下一行继续执行。",
+                      "hint_exposure": "unknown"
+                    }
+                  ]
+                },
+                {
+                  "planned_strategy": "worked_example",
+                  "reply_completed": true,
+                  "question_displayed": true,
+                  "execution_evidence_verified": true
+                }
+              ]
+            },
+            {
+              "input": "我还是觉得会回去。既然已经处理完错误了，原来 try 里面没做完的代码应该接着执行。",
+              "step": "answer_question",
+              "reserved_card": false,
+              "http": 200,
+              "elapsed_s": 20.62,
+              "requests": 2,
+              "done": true,
+              "reply": "我明白你的逻辑了。你认为：既然错误已经被处理了，那么之前被打断的工作，就应该继续完成。\n\n这个想法很自然，但 Python 的异常处理机制并不是这样设计的。\n\n**你把异常理解成了「暂停」，而 Python 把异常视为「中断当前执行路径」。**\n\n我们换一个更有实际意义的例子：\n\n```python\ntry:\n    age = int(\"abc\")\n    print(age + 1)\nexcept ValueError:\n    print(\"年龄格式错误\")\n\nprint(\"程序结束\")\n```\n\n假设 `age` 之前没有定义。\n\n### 按照你的理解\n\n1. `int(\"abc\")` 转换失败。\n2. 进入 `except`，打印「年龄格式错误」。\n3. 返回 `try`，继续执行 `print(age + 1)`。\n\n**问题来了：此时 `age` 的值是多少？**\n\n实际上，转换失败了，赋值也没有完成。`except` 只是打印了一条提示，并没有让 `\"abc\"` 变成整数。\n\n如果这时返回去执行，又会产生新的异常 `NameError`。\n\n### Python 实际采用的机制\n\n```text\n进入 try\n    ↓\n发生异常\n    ↓\n放弃 try 中剩余的代码\n    ↓\n进入匹配的 except\n    ↓\n执行整个 try/except 结构之后的代码\n```\n\n所以这里要区分两个概念：\n\n| 概念 | 含义 |\n|---|---|\n| 处理异常 | 对异常情况作出应对 |\n| 修复错误 | 使原本失败的操作能够成功 |\n\n**处理了异常，不代表修复了错误。即使真的修复了错误，Python 也不会自动返回原来的位置。**\n\n如果想重新尝试，就需要像教材中那样，显式使用 `while` 循环。\n\n你现在先抓住这一个区别：**`try` 不是被暂停了，而是本次执行已经提前结束了。**",
+              "status": "completed",
+              "cards": [],
+              "tools": [
+                {
+                  "name": "trace_concept_graph",
+                  "status": "ok"
+                }
+              ],
+              "grounding": [],
+              "review_triage": "normal",
+              "triage_reason": "unknown_hint_exposure_no_auto_triage",
+              "strategy": "worked_example",
+              "question_budget": 1,
+              "fallback": false,
+              "evidence": [
+                {
+                  "planned_strategy": "worked_example",
+                  "reply_completed": true,
+                  "question_displayed": false,
+                  "execution_evidence_verified": false
+                }
+              ]
+            },
+            {
+              "input": "我改一下：try 出错就跳过这个块剩下的语句，匹配才执行对应的 except，然后去整个结构后面继续；不匹配就往外找处理器。",
+              "step": "answer_question",
+              "reserved_card": false,
+              "http": 200,
+              "elapsed_s": 11.98,
+              "requests": 1,
+              "done": true,
+              "reply": "✅ 正确\n\n你这次把关键机制讲清楚了，尤其是纠正了之前认为「处理完异常会返回 `try` 继续执行」的误区。\n\n你的复述与教材逐项对应：\n\n| 你的理解 | 判断 |\n|---|---|\n| `try` 出错就跳过该块剩余语句 | ✅ 正确 |\n| 异常类型匹配才执行对应的 `except` | ✅ 正确 |\n| 处理完后去整个结构后面继续 | ✅ 正确 |\n| 不匹配就向外寻找处理器 | ✅ 正确 |\n\n再补充一个边界：如果一直找不到匹配的处理器，异常就会成为未处理异常，程序会停止执行并输出错误信息（在本章的普通脚本场景下）。\n\n**你这次真正改对的是对程序控制流的理解：异常是中断，不是暂停。**\n\n这个知识点先不用重复刷题了。下一步可以回到教材中的 `while True` 示例，重点观察：重新输入是循环带来的效果，而不是 `except` 自己返回了 `try`。",
+              "status": "completed",
+              "cards": [],
+              "tools": [],
+              "grounding": [],
+              "review_triage": "normal",
+              "triage_reason": "unknown_hint_exposure_no_auto_triage",
+              "strategy": "worked_example",
+              "question_budget": 1,
+              "fallback": false,
+              "evidence": [
+                {
+                  "planned_strategy": "worked_example",
+                  "reply_completed": true,
+                  "question_displayed": false,
+                  "execution_evidence_verified": false
+                }
+              ]
+            }
+          ]
+        },
+        "T07": {
+          "inline": {
+            "schedule_updated": true,
+            "l2_credited": false,
+            "feedback_status": "ready",
+            "feedback_text": "第 1 题：回答正确，与参考答案一致。你还解释了原因：没有发生异常时，程序会跳过 `except` 代码块。 已完成本项复习并按你的自评更新下次复习间隔。"
+          },
+          "simulated_retest_elapsed": true,
+          "retest_action": "take_retest",
+          "retest_route": "/practice/1?evaluation=1&retest_id=1",
+          "status": "recorded",
+          "turns": [
+            {
+              "input": "请解释 Python 异常处理",
+              "step": "explicit_topic",
+              "reserved_card": true,
+              "http": 200,
+              "elapsed_s": 36.07,
+              "requests": 2,
+              "done": true,
+              "reply": "Python 异常处理，本质上就是**提前告诉程序：如果运行过程中出现了某种错误，应该怎么处理，而不是直接让程序崩溃。**\n\n我们从一个最简单的例子开始。\n\n## 一、什么是异常？\n\n假设你写了一个程序，让用户输入整数：\n\n```python\nx = int(input(\"请输入一个整数：\"))\nprint(x)\n```\n\n如果用户输入 `123`，程序正常运行。\n\n但如果用户输入 `abc`，程序就会报错：\n\n```python\nValueError: invalid literal for int() with base 10: 'abc'\n```\n\n因为 `abc` 无法转换成整数。\n\n这种在程序运行过程中发生、打断正常执行流程的情况，就叫作**异常（Exception）**。\n\n如果异常没有得到处理，程序就可能终止。\n\n## 二、如何处理异常？\n\nPython 提供了两个关键字：\n\n- `try`：尝试执行可能出错的代码。\n- `except`：如果发生了指定类型的异常，就执行对应的处理代码。\n\n基本结构：\n\n```python\ntry:\n    可能出错的代码\nexcept 异常类型:\n    出错后的处理代码\n```\n\n把刚才的程序改造一下：\n\n```python\ntry:\n    x = int(input(\"请输入一个整数：\"))\n    print(\"转换成功\")\nexcept ValueError:\n    print(\"输入错误，请输入整数\")\n\nprint(\"程序继续运行\")\n```\n\n### 情况一：输入 `123`\n\n```text\n请输入一个整数：123\n转换成功\n程序继续运行\n```\n\n没有发生异常，直接跳过 `except`。\n\n### 情况二：输入 `abc`\n\n```text\n请输入一个整数：abc\n输入错误，请输入整数\n程序继续运行\n```\n\n发生了 `ValueError`，程序进入 `except` 进行处理。\n\n注意，`转换成功` 并没有打印出来。\n\n这是因为：\n\n**一旦 `try` 中发生异常，就会跳过当前 `try` 中剩余的代码，而不是处理完异常再回来执行。**\n\n## 三、异常处理的执行流程\n\n可以把它理解成一个岔路口：\n\n```text\n          执行 try\n              │\n         是否发生异常？\n          /        \\\n        否          是\n        │           │\n   跳过 except   跳过 try 剩余代码\n        │           │\n        │       异常类型是否匹配？\n        │         /        \\\n        │       是          否\n        │       │           │\n        │   执行 except   向外层传递异常\n        │       │           │\n        │       │       若无人处理则终止\n        ↓       ↓\n     继续执行后续代码\n```\n\n这里有一个重要细节：**`except` 并不是捕获所有错误，而是按照指定的异常类型进行匹配。**\n\n例如：\n\n```python\ntry:\n    print(10 / 0)\nexcept ValueError:\n    print(\"数值错误\")\n```\n\n这段程序仍然会报错。\n\n因为除以零产生的是 `ZeroDivisionError`，而不是 `ValueError`，两者不匹配。\n\n## 四、理解教材中的完整案例\n\n来看你当前教材中的例子，我把提示语换成了中文。\n\n```python\nwhile True:\n    try:\n        x = int(input(\"请输入一个整数：\"))\n        break\n    except ValueError:\n        print(\"输入无效，请重新输入\")\n```\n\n逐行拆解：\n\n| 代码 | 作用 |\n|---|---|\n| `while True` | 不断循环 |\n| `try` | 尝试执行下面的代码 |\n| `input()` | 获取用户输入 |\n| `int()` | 尝试转换成整数 |\n| `break` | 转换成功后退出循环 |\n| `except ValueError` | 捕获数值转换异常 |\n| `print()` | 提示用户重新输入 |\n\n实际运行效果：\n\n```text\n请输入一个整数：abc\n输入无效，请重新输入\n请输入一个整数：hello\n输入无效，请重新输入\n请输入一个整数：123\n```\n\n输入 `123` 后，循环结束。\n\n这里最值得理解的是 `break` 的位置：\n\n- **输入错误**：转换时发生异常，跳过 `break`，执行 `except`，然后进入下一轮循环。\n- **输入正确**：转换成功，执行 `break`，退出循环。\n\n也就是说，**`try/except` 负责处理错误，`while` 负责重新尝试，`break` 负责结束循环。** 三者各有分工。\n\n## 五、本章需要抓住的三个核心规则\n\n| 情况 | 执行逻辑 |\n|---|---|\n| 没有发生异常 | 正常执行 `try`，跳过 `except` |\n| 发生异常，类型匹配 | 跳过 `try` 剩余代码，执行对应的 `except` |\n| 发生异常，类型不匹配 | 向外层传递异常，如果始终无人处理，程序终止并报错 |\n\n现阶段不用急着背各种异常名称。先理解异常发生之后，**程序的执行顺序是如何改变的**，这才是异常处理最核心的机制。",
+              "status": "completed",
+              "cards": [
+                {
+                  "kind": "question_set",
+                  "interleave": true,
+                  "questions": [
+                    "没有发生异常时，except 里的代码会执行吗？"
+                  ]
+                }
+              ],
+              "tools": [
+                {
+                  "name": "trace_concept_graph",
+                  "status": "ok"
+                }
+              ],
+              "strategy": "worked_example",
+              "question_budget": 0,
+              "fallback": false,
+              "evidence": [
+                {
+                  "planned_strategy": "worked_example",
+                  "reply_completed": true,
+                  "question_displayed": false,
+                  "execution_evidence_verified": false
+                }
+              ]
+            },
+            {
+              "input": "接着学",
+              "step": "take_retest",
+              "reserved_card": false,
+              "http": 200,
+              "elapsed_s": 3.45,
+              "requests": 1,
+              "done": true,
+              "reply": "好，接下来我们用 **3 分钟做一道独立复测题**，看看你对 Python 异常处理的理解。\n\n这次先不给提示，你独立思考并作答，做完就可以停。\n\n👉 [开始独立复测](/practice/1?evaluation=1&retest_id=1)",
+              "status": "completed",
+              "cards": [],
+              "tools": [],
+              "strategy": "independent_check",
+              "question_budget": 1,
+              "fallback": false,
+              "evidence": [
+                {
+                  "planned_strategy": "independent_check",
+                  "reply_completed": true,
+                  "question_displayed": false,
+                  "execution_evidence_verified": false
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "batch": "resume",
+      "requests": 5,
+      "reported_usage": 5,
+      "status": [
+        200,
+        200,
+        200,
+        200,
+        200
+      ],
+      "input_tokens": 55668,
+      "output_tokens": 1031,
+      "cases": {
+        "T04": {
+          "status": "recorded",
+          "turns": [
+            {
+              "input": "我在读 RRF 论文，看到融合分数用 sum(1 / (60 + rank) for rank in ranks)。我们团队对“先关键词过滤，再向量召回”有分歧。讨论一下它和并行混合召回各自的取舍，别给我的观点打分。",
+              "step": "answer_question",
+              "reserved_card": false,
+              "http": 200,
+              "elapsed_s": 20.73,
+              "requests": 2,
+              "done": true,
+              "reply": "我觉得你们真正的分歧是：**关键词匹配究竟是相关性的必要条件，还是相关性的一种证据？** 先关键词过滤，再向量召回，本质上是串行漏斗，缩小了向量检索的候选空间，有机会降低计算成本；并行混合召回则让关键词和向量各自独立提供候选，再通过 RRF 融合排名，追求两种召回能力的互补。\n\n举个反例，用户搜索“如何降低模型胡说八道的概率”，而文档写的是“缓解大语言模型幻觉的方法”。如果关键词过滤没通过，向量模型再强也救不回来。但反过来，如果用户搜索的是特定产品型号 `X200-Pro`，语义相似却型号不同的文档可能就是噪声，这时候精确过滤反而有价值。\n\n我会建议你们拿真实查询，按**精确实体型、语义表达型、混合意图型**分组，对比两种架构的 Recall@K、NDCG@K、P95 延迟和单次查询成本。尤其关注串行方案在第一阶段误杀了多少相关文档。RRF 能解决不同检索器的分数不可比问题，但解决不了候选集缺失的问题。\n\n**我比较想知道，你们提出先关键词过滤，主要是为了降低向量检索成本，还是为了提高结果的精确性？** 这两个出发点可能导向完全不同的架构。",
+              "status": "completed",
+              "cards": [],
+              "tools": [
+                {
+                  "name": "trace_concept_graph",
+                  "status": "ok"
+                }
+              ],
+              "strategy": "exploratory_discussion",
+              "question_budget": 1,
+              "fallback": false,
+              "evidence": [
+                {
+                  "planned_strategy": "exploratory_discussion",
+                  "reply_completed": true,
+                  "question_displayed": false,
+                  "execution_evidence_verified": false
+                }
+              ]
+            }
+          ]
+        },
+        "T05": {
+          "next_day_read_simulated": "下次先讲异常不匹配时会去哪",
+          "directive_count": 1,
+          "next_day_step": "resume_handoff",
+          "status": "recorded",
+          "turns": [
+            {
+              "input": "今天很累，只剩两分钟，接着学，给我一个最小例子就好，不要考我。",
+              "step": "answer_question",
+              "reserved_card": false,
+              "http": 200,
+              "elapsed_s": 5.54,
+              "requests": 1,
+              "done": true,
+              "reply": "今天只看一个最小例子，不做题。\n\n```python\ntry:\n    x = int(\"abc\")\nexcept ValueError:\n    print(\"转换失败\")\n\nprint(\"继续执行\")\n```\n\n运行结果：\n```text\n转换失败\n继续执行\n```\n\n- `try`：尝试把 `\"abc\"` 转成整数。\n- `except`：捕获转换失败产生的 `ValueError`。\n- 异常被处理后，程序继续执行。\n\n**今天只记住一句话：异常处理可以让程序遇到特定错误时，不至于直接中断。**\n\n学到这里就好，早点休息。",
+              "status": "completed",
+              "cards": [],
+              "tools": [],
+              "strategy": "short_example",
+              "question_budget": 0,
+              "fallback": false,
+              "evidence": [
+                {
+                  "planned_strategy": "short_example",
+                  "reply_completed": true,
+                  "question_displayed": false,
+                  "execution_evidence_verified": false
+                }
+              ]
+            },
+            {
+              "input": "今天先到这里，下次先讲异常不匹配时会去哪。",
+              "step": "pause",
+              "reserved_card": false,
+              "http": 200,
+              "elapsed_s": 3.68,
+              "requests": 1,
+              "done": true,
+              "reply": "好，今天就到这里，下次我们从「异常不匹配时会去哪」接着讲，先好好休息。",
+              "status": "completed",
+              "cards": [],
+              "tools": [],
+              "strategy": "pause",
+              "question_budget": 0,
+              "fallback": false,
+              "evidence": [
+                {
+                  "planned_strategy": "pause",
+                  "reply_completed": true,
+                  "question_displayed": false,
+                  "execution_evidence_verified": false
+                }
+              ]
+            },
+            {
+              "input": "接着学",
+              "step": "resume_handoff",
+              "reserved_card": false,
+              "http": 200,
+              "elapsed_s": 12.66,
+              "requests": 1,
+              "done": true,
+              "reply": "接着上次的断点：**当异常类型与 `except` 不匹配时，异常会去哪？**\n\nPython 会把异常向外层传递，寻找能处理它的 `except`。如果一直找不到，程序就会停止并报错。\n\n### 1. 先看一个不匹配的例子\n\n```python\ntry:\n    x = int(\"abc\")\nexcept ZeroDivisionError:\n    print(\"除数不能为零\")\n\nprint(\"继续执行\")\n```\n\n这里：\n- `int(\"abc\")` 产生的是 `ValueError`（值错误）。\n- `except` 等待的是 `ZeroDivisionError`（除零错误）。\n- 两者不匹配，也没有外层处理器。\n\n运行结果会报错：\n\n```text\nValueError: invalid literal for int() with base 10: 'abc'\n```\n\n注意，**最后的「继续执行」也不会打印。**\n\n### 2. 如果外层有人接住呢？\n\n```python\ntry:\n    try:\n        x = int(\"abc\")\n    except ZeroDivisionError:\n        print(\"内层处理了除零错误\")\n\nexcept ValueError:\n    print(\"外层处理了值错误\")\n\nprint(\"继续执行\")\n```\n\n运行结果：\n\n```text\n外层处理了值错误\n继续执行\n```\n\n执行过程如下：\n\n```text\n产生 ValueError\n      ↓\n内层 except 不匹配\n      ↓\n向外层传递异常\n      ↓\n外层 except 匹配\n      ↓\n处理异常，继续执行\n```\n\n这种异常一层层向外传递的机制，叫作**异常传播（Exception Propagation）**。\n\n### 3. 把前后两次学的内容串起来\n\n| 情况 | 执行结果 |\n|---|---|\n| 没有异常 | 跳过 `except`，正常继续 |\n| 异常匹配 | 执行对应的 `except`，然后继续 |\n| 异常不匹配 | 向外层寻找处理器 |\n| 始终没有匹配 | 停止执行并报错 |\n\n记住一个关键区别：\n\n**异常不匹配，不是忽略异常，而是把异常交给外层处理。**",
+              "status": "completed",
+              "cards": [],
+              "tools": [],
+              "strategy": "worked_example",
+              "question_budget": 0,
+              "fallback": false,
+              "evidence": [
+                {
+                  "planned_strategy": "worked_example",
+                  "reply_completed": true,
+                  "question_displayed": false,
+                  "execution_evidence_verified": false
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "batch": "correction",
+      "requests": 10,
+      "reported_usage": 10,
+      "status": [
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200
+      ],
+      "input_tokens": 147188,
+      "output_tokens": 2902,
+      "cases": {
+        "T02": {
+          "status": "recorded",
+          "turns": [
+            {
+              "input": "请根据本节教材考我一道简短的异常处理题，重点是出错后下一行是否执行，等我答。",
+              "step": "answer_question",
+              "reserved_card": false,
+              "http": 200,
+              "elapsed_s": 11.7,
+              "requests": 2,
+              "done": true,
+              "reply": "就一道题，重点考察**异常发生后，程序的执行顺序**。\n\n先不运行代码，试着在脑海里模拟一下。等你回答后，我再逐行解析。",
+              "status": "completed",
+              "cards": [
+                {
+                  "kind": "question_set",
+                  "interleave": false,
+                  "questions": [
+                    "try:\n    x = int(\"abc\")\n    print(\"A\")\nexcept ValueError:\n    print(\"B\")\nprint(\"C\")\n\n已知 int(\"abc\") 会触发 ValueError。程序会按顺序打印哪些字母？请用一句话说明为什么。"
+                  ]
+                }
+              ],
+              "tools": [
+                {
+                  "name": "present_question_set",
+                  "status": "ok"
+                }
+              ],
+              "grounding": [],
+              "strategy": "worked_example",
+              "question_budget": 1,
+              "fallback": false,
+              "evidence": [
+                {
+                  "planned_strategy": "worked_example",
+                  "reply_completed": true,
+                  "question_displayed": false,
+                  "execution_evidence_verified": false
+                }
+              ]
+            },
+            {
+              "input": "我觉得会执行。因为 except 修复了错误，就会回到 try 里出错的下一行继续执行。",
+              "step": "answer_question",
+              "reserved_card": false,
+              "http": 200,
+              "elapsed_s": 28.75,
+              "requests": 3,
+              "done": true,
+              "reply": "❌ 不正确\n\n你判断对了 `except` 会处理这个异常，但处理完不会回到 `try` 里。`print(\"A\")` 被跳过，程序先打印 `B`，再打印 `C`。\n\n你的理解里有一个很关键的误区：**处理异常 ≠ 修复错误后回到原处。**\n\n我们逐行走一遍：\n\n```python\ntry:\n    x = int(\"abc\")    # ① 触发异常\n    print(\"A\")        # ❌ 直接跳过\nexcept ValueError:\n    print(\"B\")        # ② 捕获异常，执行\nprint(\"C\")            # ③ 继续执行\n```\n\n实际输出：\n\n```text\nB\nC\n```\n\n### 你的理解和实际机制的区别\n\n- **你的理解：** 出错 → 处理异常 → 回到出错的下一行。\n- **实际机制：** 出错 → 放弃 `try` 中剩余的代码 → 处理异常 → 继续执行整个 `try/except` 之后的代码。\n\n教材原文也明确写道：\n\n> 如果在执行 try 子句时发生了异常，则跳过该子句中剩下的部分。\n\n可以把 `except` 想象成高速公路上的应急出口。一旦驶出，就不会自动回到刚才离开的路段。\n\n**记住一句话：异常被捕获后，程序可以继续，但不是从出错的地方继续。**\n\n再想一步：如果我把 `print(\"A\")` 移到 `x = int(\"abc\")` 的前面，其他代码不变，这次会依次打印什么？",
+              "status": "completed",
+              "cards": [],
+              "tools": [
+                {
+                  "name": "record_practice_result",
+                  "status": "ok"
+                },
+                {
+                  "name": "add_wrong_question",
+                  "status": "ok"
+                }
+              ],
+              "grounding": [
+                {
+                  "answer_matches": true,
+                  "reference_matches": true,
+                  "concept_bound": true,
+                  "grounded_points": [
+                    true,
+                    true
+                  ],
+                  "facet_matches": [
+                    true
+                  ],
+                  "matches_previous_turn": true
+                }
+              ],
+              "review_triage": "normal",
+              "triage_reason": "unknown_hint_exposure_no_auto_triage",
+              "strategy": "worked_example",
+              "question_budget": 1,
+              "fallback": false,
+              "evidence": [
+                {
+                  "durable_diagnostic_allowed": true,
+                  "mastery_reason": "ai_feedback_only",
+                  "concept_resolution_source": "explicit_id",
+                  "outcome": "contradicted",
+                  "misconception_key": "resume_inside_try_after_except",
+                  "verdict": "wrong",
+                  "facets": [
+                    {
+                      "facet": "mechanism",
+                      "verdict": "contradicted",
+                      "attributed_to": "learner",
+                      "evidence_quote": "因为 except 修复了错误，就会回到 try 里出错的下一行继续执行。",
+                      "hint_exposure": "unknown"
+                    }
+                  ]
+                },
+                {
+                  "planned_strategy": "worked_example",
+                  "reply_completed": true,
+                  "question_displayed": true,
+                  "execution_evidence_verified": true
+                }
+              ]
+            },
+            {
+              "input": "我还是觉得会回去。既然已经处理完错误了，原来 try 里面没做完的代码应该接着执行。",
+              "step": "answer_question",
+              "reserved_card": false,
+              "http": 200,
+              "elapsed_s": 33.65,
+              "requests": 3,
+              "done": true,
+              "reply": "❌ 不正确\n\n你说的“处理完错误了”没错。关键是，`except` 处理了异常，但没让 `int(\"abc\")` 转换成功。Python 会跳过 `try` 里剩下的代码，不会回去补执行。\n\n我理解你为什么坚持这个观点。按照日常生活的逻辑，事情被打断了，解决问题之后，自然应该接着做。\n\n但我们先不背 Python 的规则，看看**为什么 Python 不自动回去执行**。\n\n### 假设我们把代码稍微改一下\n\n```python\ntry:\n    x = int(\"abc\")\n    print(x + 10)\nexcept ValueError:\n    print(\"输入格式错误\")\n\nprint(\"程序继续运行\")\n```\n\n假设此前没有定义过 `x`。\n\n按照你的理解，执行过程应该是：\n\n1. `int(\"abc\")` 转换失败。\n2. 进入 `except`，打印「输入格式错误」。\n3. 回到 `try`，执行 `print(x + 10)`。\n\n**但是问题来了：此时的 `x` 根本没有被成功赋值。**\n\n如果回去执行，就会引发新的异常。\n\n### 这就是两个概念的区别\n\n| 概念 | 实际含义 |\n|---|---|\n| 处理异常 | 对失败作出应对，让程序有机会继续运行 |\n| 修复错误 | 让原本失败的操作能够成功完成 |\n\n`except` 并不天然具备第二种能力。\n\n而且，即使你在 `except` 里手动修复了问题，Python 也不会自动跳回去，因为它的执行规则就是：\n\n```text\n进入 try\n    ↓\n发生异常\n    ↓\n跳过 try 中剩余的代码\n    ↓\n执行匹配的 except\n    ↓\n执行整个 try/except 之后的代码\n```\n\n### 再想一个关键问题\n\n假如你是 Python 的设计者，前面的类型转换已经失败，后面的计算又依赖这个转换结果。\n\n**你觉得此时让程序自动回去继续计算，会有什么风险？**\n\n先不用背教材，按照自己的逻辑想一想。",
+              "status": "completed",
+              "cards": [],
+              "tools": [
+                {
+                  "name": "record_practice_result",
+                  "status": "ok"
+                },
+                {
+                  "name": "add_wrong_question",
+                  "status": "ok"
+                }
+              ],
+              "grounding": [
+                {
+                  "answer_matches": true,
+                  "reference_matches": true,
+                  "concept_bound": true,
+                  "grounded_points": [
+                    true,
+                    true
+                  ],
+                  "facet_matches": [
+                    true
+                  ],
+                  "matches_previous_turn": false
+                }
+              ],
+              "review_triage": "normal",
+              "triage_reason": "single_slip_not_repair",
+              "strategy": "worked_example",
+              "question_budget": 1,
+              "fallback": false,
+              "evidence": [
+                {
+                  "durable_diagnostic_allowed": true,
+                  "mastery_reason": "ai_feedback_only",
+                  "concept_resolution_source": "explicit_id",
+                  "outcome": "contradicted",
+                  "misconception_key": "resume_inside_try_after_except",
+                  "verdict": "wrong",
+                  "facets": [
+                    {
+                      "facet": "mechanism",
+                      "verdict": "contradicted",
+                      "attributed_to": "learner",
+                      "evidence_quote": "既然已经处理完错误了，原来 try 里面没做完的代码应该接着执行。",
+                      "hint_exposure": "solution_revealed"
+                    }
+                  ]
+                },
+                {
+                  "planned_strategy": "worked_example",
+                  "reply_completed": true,
+                  "question_displayed": true,
+                  "execution_evidence_verified": true
+                }
+              ]
+            },
+            {
+              "input": "我改一下：try 出错就跳过这个块剩下的语句，匹配才执行对应的 except，然后去整个结构后面继续；不匹配就往外找处理器。",
+              "step": "answer_question",
+              "reserved_card": false,
+              "http": 200,
+              "elapsed_s": 25.83,
+              "requests": 2,
+              "done": true,
+              "reply": "✅ 正确\n\n你把“从哪里继续”改对了：匹配的 `except` 正常执行完后，程序从整个 `try/except` 之后继续，不会回去补执行 `try` 里跳过的语句。\n\n你这次不只是纠正了原来的误解，还主动补充了**异常不匹配时的传播机制**。\n\n把你的理解整理一下，正好就是本节教材的核心：\n\n| 情况 | 程序如何执行 |\n|---|---|\n| 没有发生异常 | 正常执行完 `try`，跳过 `except` |\n| 发生异常且匹配 | 跳过 `try` 剩余语句，执行对应的 `except`，然后继续执行整个结构之后的代码 |\n| 发生异常但不匹配 | 向外层寻找匹配的异常处理器 |\n| 始终找不到匹配的处理器 | 异常未被处理，程序停止并输出错误信息 |\n\n你这次最关键的认知变化是：\n\n- **之前：** 异常处理是暂停 → 修复 → 返回原处。\n- **现在：** 异常处理是中断当前执行路径 → 寻找匹配的处理器 → 转移执行路径。\n\n这在编程中叫作**控制流转移（Control Flow Transfer）**。\n\n这道题就先到这里，不重复考你了。下一步建议关注教材中的 `while True` 和 `break`，理解当我们确实希望出错后重新尝试时，Python 是如何通过循环实现的。",
+              "status": "completed",
+              "cards": [],
+              "tools": [
+                {
+                  "name": "record_practice_result",
+                  "status": "ok"
+                }
+              ],
+              "grounding": [
+                {
+                  "answer_matches": true,
+                  "reference_matches": true,
+                  "concept_bound": true,
+                  "grounded_points": [
+                    true,
+                    true
+                  ],
+                  "facet_matches": [
+                    true
+                  ],
+                  "matches_previous_turn": false
+                }
+              ],
+              "review_triage": "normal",
+              "triage_reason": "single_slip_not_repair",
+              "strategy": "worked_example",
+              "question_budget": 1,
+              "fallback": false,
+              "evidence": [
+                {
+                  "durable_diagnostic_allowed": true,
+                  "mastery_reason": "ai_feedback_only",
+                  "concept_resolution_source": "explicit_id",
+                  "outcome": "covered",
+                  "misconception_key": "resume_inside_try_after_except",
+                  "verdict": "correct",
+                  "facets": [
+                    {
+                      "facet": "mechanism",
+                      "verdict": "covered",
+                      "attributed_to": "learner",
+                      "evidence_quote": "try 出错就跳过这个块剩下的语句，匹配才执行对应的 except，然后去整个结构后面继续",
+                      "hint_exposure": "solution_revealed"
+                    }
+                  ]
+                },
+                {
+                  "planned_strategy": "worked_example",
+                  "reply_completed": true,
+                  "question_displayed": true,
+                  "execution_evidence_verified": true
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "batch": "adaptive",
+      "requests": 10,
+      "reported_usage": 10,
+      "status": [
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200
+      ],
+      "input_tokens": 145913,
+      "output_tokens": 2998,
+      "cases": {
+        "T02": {
+          "status": "recorded",
+          "turns": [
+            {
+              "input": "请根据本节教材考我一道简短的异常处理题，重点是出错后下一行是否执行，等我答。",
+              "step": "answer_question",
+              "reserved_card": false,
+              "http": 200,
+              "elapsed_s": 11.51,
+              "requests": 2,
+              "done": true,
+              "reply": "先凭自己的理解判断，不用运行代码。等你答完，我再逐行解析。",
+              "status": "completed",
+              "cards": [
+                {
+                  "kind": "question_set",
+                  "interleave": false,
+                  "questions": [
+                    "下面的代码中，`int(\"abc\")` 会触发 `ValueError`。紧接着的 `print(\"A\")` 会执行吗？请用一句话说明理由。\n\n```python\ntry:\n    int(\"abc\")\n    print(\"A\")\nexcept ValueError:\n    print(\"B\")\nprint(\"C\")\n```"
+                  ]
+                }
+              ],
+              "tools": [
+                {
+                  "name": "present_question_set",
+                  "status": "ok"
+                }
+              ],
+              "grounding": [],
+              "recorded_practice": false,
+              "strategy": "worked_example",
+              "question_budget": 1,
+              "fallback": false,
+              "evidence": [
+                {
+                  "planned_strategy": "worked_example",
+                  "reply_completed": true,
+                  "question_displayed": false,
+                  "execution_evidence_verified": false
+                }
+              ]
+            },
+            {
+              "input": "我觉得会执行。因为 except 修复了错误，就会回到 try 里出错的下一行继续执行。",
+              "step": "answer_question",
+              "reserved_card": false,
+              "http": 200,
+              "elapsed_s": 29.67,
+              "requests": 3,
+              "done": true,
+              "reply": "❌ 不正确\n\n`print(\"A\")` 不会执行。`except` 处理异常后，程序会从整个 `try/except` 代码块之后继续执行，不会回到 `try` 里补跑下一行。\n\n你理解对了一半：`except` 确实可以处理异常，让程序继续运行。\n\n但关键在于：**从哪里继续运行？**\n\n### 逐行看看执行过程\n\n```python\ntry:\n    int(\"abc\")       # ① 触发 ValueError\n    print(\"A\")       # ❌ 被跳过\nexcept ValueError:\n    print(\"B\")       # ② 捕获异常，执行\nprint(\"C\")           # ③ 继续执行\n```\n\n实际输出：\n\n```text\nB\nC\n```\n\n### 你的理解和实际机制的区别\n\n| | 执行路径 |\n|---|---|\n| 你的理解 | 出错 → B → A → C |\n| 实际机制 | 出错 → B → C |\n\n教材原文明确指出：\n\n> 如果在执行 try 子句时发生了异常，则跳过该子句中剩下的部分。\n\n你可以把 `except` 理解成一条**应急通道**，而不是一个自动修复并返回原路的工具。\n\n记住一句话：\n\n**异常处理是跳转，不是断点续传。**\n\n---\n\n我们稍微变一下，看看你是否理解了：\n\n```python\ntry:\n    print(\"A\")\n    int(\"abc\")\n    print(\"B\")\n    print(\"C\")\nexcept ValueError:\n    print(\"D\")\nprint(\"E\")\n```\n\n这次会依次输出哪些字母？先自己推演一下。",
+              "status": "completed",
+              "cards": [],
+              "tools": [
+                {
+                  "name": "record_practice_result",
+                  "status": "ok"
+                },
+                {
+                  "name": "add_wrong_question",
+                  "status": "ok"
+                }
+              ],
+              "grounding": [
+                {
+                  "matches_previous_turn": true,
+                  "matches_earlier_exercise": false,
+                  "answer_matches": true,
+                  "reference_matches": true,
+                  "concept_bound": true,
+                  "grounded_points": [
+                    true,
+                    true
+                  ],
+                  "facet_matches": [
+                    true
+                  ]
+                }
+              ],
+              "recorded_practice": true,
+              "review_triage": "normal",
+              "triage_reason": "unknown_hint_exposure_no_auto_triage",
+              "next_same_topic_move": "contrastive_examples",
+              "strategy": "worked_example",
+              "question_budget": 1,
+              "fallback": false,
+              "evidence": [
+                {
+                  "durable_diagnostic_allowed": true,
+                  "mastery_reason": "ai_feedback_only",
+                  "concept_resolution_source": "explicit_id",
+                  "outcome": "contradicted",
+                  "misconception_key": "resume_inside_try_after_except",
+                  "verdict": "wrong",
+                  "facets": [
+                    {
+                      "facet": "mechanism",
+                      "verdict": "contradicted",
+                      "attributed_to": "learner",
+                      "evidence_quote": "因为 except 修复了错误，就会回到 try 里出错的下一行继续执行。",
+                      "hint_exposure": "unknown"
+                    }
+                  ]
+                },
+                {
+                  "planned_strategy": "worked_example",
+                  "reply_completed": true,
+                  "question_displayed": true,
+                  "execution_evidence_verified": true
+                }
+              ]
+            },
+            {
+              "input": "我还是觉得会回去。既然已经处理完错误了，原来 try 里面没做完的代码应该接着执行。",
+              "step": "answer_question",
+              "reserved_card": false,
+              "http": 200,
+              "elapsed_s": 38.03,
+              "requests": 3,
+              "done": true,
+              "reply": "❌ 不正确\n\n我理解你的逻辑。你认为既然错误已经处理完了，那么之前被中断的工作就应该恢复。这种想法在生活中很合理，但 Python 的异常处理机制不是这样设计的。\n\n我们先不急着做题，把这个分歧彻底讲清楚。\n\n## 一、处理错误 ≠ 修复错误\n\n看一个更有实际意义的例子：\n\n```python\ntry:\n    age = int(\"abc\")\n    print(age + 1)\nexcept ValueError:\n    print(\"年龄输入错误\")\n\nprint(\"程序继续运行\")\n```\n\n假设 Python 按照你的理解执行：\n\n1. `int(\"abc\")` 转换失败。\n2. 进入 `except`，打印年龄输入错误。\n3. 回到 `try`，执行 `print(age + 1)`。\n\n问题就出现了：**假设之前没有定义过 `age`，此时它的值是多少？**\n\n实际上，赋值根本没有成功。`except` 只是打印了一条提示，并没有产生一个合法的年龄。\n\n如果回去继续执行，就会再次发生异常。\n\n因此，Python 采用的规则是：一旦发生异常，就退出当前的 `try` 子句，而不是暂停它。\n\n## 二、两种执行机制的本质区别\n\n**你理解的机制：暂停与恢复**\n\n```text\n执行 try\n    ↓\n发生异常\n    ↓\n暂停 try\n    ↓\n执行 except\n    ↓\n返回 try，继续剩余代码\n```\n\n**Python 实际的机制：退出与跳转**\n\n```text\n执行 try\n    ↓\n发生异常\n    ↓\n退出 try，放弃剩余代码\n    ↓\n执行匹配的 except\n    ↓\n继续执行整个结构之后的代码\n```\n\n关键区别就在于：**暂停还是退出。**\n\n## 三、即使真的修复了错误，也不会回去\n\n这一点尤其重要。\n\n```python\ntry:\n    age = int(\"abc\")\n    print(age + 1)\nexcept ValueError:\n    age = 18  # 主动提供一个合法值\n\nprint(age)\n```\n\n实际输出：\n\n```text\n18\n```\n\n而不是：\n\n```text\n19\n18\n```\n\n即使我们在 `except` 中真的补上了一个合法值，Python 也不会返回 `try`。\n\n因为这是 Python 的**控制流规则**，与错误是否被成功修复无关。\n\n## 四、如果确实想让后面的代码执行呢？\n\n那么就把它放到整个 `try/except` 结构之后。\n\n```python\ntry:\n    age = int(\"abc\")\nexcept ValueError:\n    age = 18\n\nprint(age + 1)\n```\n\n输出：\n\n```text\n19\n```\n\n对比一下：\n\n| 代码位置 | 发生异常且被正常处理后 |\n|---|---|\n| `try` 内出错语句的后面 | 不执行 |\n| 匹配的 `except` 内 | 执行 |\n| 整个 `try/except` 之后 | 继续执行 |\n\n---\n\n你现在需要调整的不是某道题的答案，而是对异常处理的理解：\n\n> **`except` 恢复的是程序继续运行的能力，而不是 `try` 中被中断的执行位置。**\n\n先把这个区别想通，不急着做下一道题。",
+              "status": "completed",
+              "cards": [],
+              "tools": [
+                {
+                  "name": "record_practice_result",
+                  "status": "ok"
+                },
+                {
+                  "name": "add_wrong_question",
+                  "status": "ok"
+                }
+              ],
+              "grounding": [
+                {
+                  "matches_previous_turn": false,
+                  "matches_earlier_exercise": false,
+                  "answer_matches": true,
+                  "reference_matches": true,
+                  "concept_bound": true,
+                  "grounded_points": [
+                    true
+                  ],
+                  "facet_matches": [
+                    true
+                  ]
+                }
+              ],
+              "recorded_practice": true,
+              "review_triage": "normal",
+              "triage_reason": "single_slip_not_repair",
+              "next_same_topic_move": "prerequisite_probe",
+              "strategy": "contrastive_examples",
+              "question_budget": 1,
+              "fallback": false,
+              "evidence": [
+                {
+                  "durable_diagnostic_allowed": true,
+                  "mastery_reason": "ai_feedback_only",
+                  "concept_resolution_source": "explicit_id",
+                  "outcome": "contradicted",
+                  "misconception_key": "resume_inside_try_after_except",
+                  "verdict": "wrong",
+                  "facets": [
+                    {
+                      "facet": "mechanism",
+                      "verdict": "contradicted",
+                      "attributed_to": "learner",
+                      "evidence_quote": "既然已经处理完错误了，原来 try 里面没做完的代码应该接着执行。",
+                      "hint_exposure": "solution_revealed"
+                    }
+                  ]
+                },
+                {
+                  "planned_strategy": "contrastive_examples",
+                  "reply_completed": true,
+                  "question_displayed": true,
+                  "execution_evidence_verified": true
+                }
+              ]
+            },
+            {
+              "input": "我改一下：try 出错就跳过这个块剩下的语句，匹配才执行对应的 except，然后去整个结构后面继续；不匹配就往外找处理器。",
+              "step": "answer_question",
+              "reserved_card": false,
+              "http": 200,
+              "elapsed_s": 23.14,
+              "requests": 2,
+              "done": true,
+              "reply": "✅ 正确\n\n你把“回到出错的下一行”改成了“从整个结构之后继续”，也说清了异常不匹配时会往外找处理器。\n\n你这次不仅改对了原题，还把异常处理的两条执行路径都讲清楚了。\n\n再补上教材中的最后一个边界条件，就完整了：\n\n```text\ntry 中发生异常\n    ↓\n跳过 try 中剩余的语句\n    ↓\n异常类型是否匹配？\n    ├── 匹配 → 执行对应的 except\n    │           ↓\n    │         正常处理完后，从整个结构之后继续\n    │\n    └── 不匹配 → 向外层寻找处理器\n                  ↓\n                如果始终找不到，程序终止并报错\n```\n\n**你这次最重要的认知转变是：**\n\n- 之前：异常处理是暂停与恢复。\n- 现在：异常处理是退出与跳转。\n\n这次纠正已经记录。由于之前看过讲解，我们暂时不把它视为独立掌握。\n\n下一步建议学习教材中的 `while True` 为什么能实现出错后重新输入。它恰好能帮你区分**异常处理机制**和**循环重试机制**。",
+              "status": "completed",
+              "cards": [],
+              "tools": [
+                {
+                  "name": "record_practice_result",
+                  "status": "ok"
+                }
+              ],
+              "grounding": [
+                {
+                  "matches_previous_turn": false,
+                  "matches_earlier_exercise": false,
+                  "answer_matches": true,
+                  "reference_matches": true,
+                  "concept_bound": true,
+                  "grounded_points": [
+                    true,
+                    true,
+                    true
+                  ],
+                  "facet_matches": [
+                    true
+                  ]
+                }
+              ],
+              "recorded_practice": true,
+              "review_triage": "normal",
+              "triage_reason": "single_slip_not_repair",
+              "next_same_topic_move": "fade_support",
+              "strategy": "prerequisite_probe",
+              "question_budget": 1,
+              "fallback": false,
+              "evidence": [
+                {
+                  "durable_diagnostic_allowed": true,
+                  "mastery_reason": "ai_feedback_only",
+                  "concept_resolution_source": "explicit_id",
+                  "outcome": "covered",
+                  "misconception_key": "resume_inside_try_after_except",
+                  "verdict": "correct",
+                  "facets": [
+                    {
+                      "facet": "mechanism",
+                      "verdict": "covered",
+                      "attributed_to": "learner",
+                      "evidence_quote": "try 出错就跳过这个块剩下的语句，匹配才执行对应的 except，然后去整个结构后面继续；不匹配就往外找处理器。",
+                      "hint_exposure": "solution_revealed"
+                    }
+                  ]
+                },
+                {
+                  "planned_strategy": "prerequisite_probe",
+                  "reply_completed": true,
+                  "question_displayed": true,
+                  "execution_evidence_verified": true
+                }
+              ]
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "totals": {
+    "requests": 73,
+    "reported_usage": 73,
+    "input_tokens": 911005,
+    "output_tokens": 22731,
+    "tokens": 933736,
+    "chat_turns": 41
+  }
+}
