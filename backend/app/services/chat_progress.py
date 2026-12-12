@@ -1,6 +1,7 @@
 """Short independent transactions for resumable reading of streamed replies."""
 import hashlib
 import json
+import logging
 
 from fastapi import HTTPException
 from sqlalchemy import select
@@ -110,6 +111,16 @@ async def save_chat_progress(*, body, user_id: int, content=None, status="stream
             if content is not None and turn.status == "streaming":
                 message.content = content
                 message.status = status
+                review = getattr(body, "_classroom_review", None)
+                if model is ChatMessage and status == "completed" and review:
+                    from app.services.classroom_interleaving_service import attach_natural_interleave_question_set
+                    try:
+                        async with db.begin_nested():
+                            await attach_natural_interleave_question_set(
+                                db, user_id, parent_id, source_message_id=message.id, now=now, **review,
+                            )
+                    except Exception as exc:
+                        logging.getLogger(__name__).warning("课堂复习已跳过 error_type=%s", type(exc).__name__)
             reply = message.content
         if timeline is not None and turn.status == "streaming":
             turn.timeline = json.dumps(timeline, ensure_ascii=False)

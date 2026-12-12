@@ -9,9 +9,10 @@ from uuid import UUID, uuid4
 import anyio
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy import select, desc, or_
 from pydantic import BaseModel, Field, PrivateAttr
+import re
 from typing import Any, Iterable, List, Optional, Literal, Sequence
 
 from app.services.chat_skill_service import resolve_chat_skill_for_user, selected_skill_system_appendix
@@ -56,6 +57,7 @@ from app.services.context_builder import (
     estimate_tokens,
 )
 from app.services.learning_session_context import build_learning_session_context
+from app.services.g7_chat_service import ChatTeachingTurn, prepare_feedback, record_chat_receipt, turn_metadata
 from app.services.prompt_assembler import (
     DEFAULT_SESSION_CONTEXT_BYTE_BUDGET,
     MOVE_POLICY_MODULES,
@@ -474,6 +476,7 @@ async def _resolve_materials_and_build_prompt(
     learning_task_id: int | None = None,
     selected_skill: dict | None = None,
     include_practice_tools: bool = True,
+    stream_lesson: bool = False,
 ) -> tuple[str, List[dict], List[dict]]:
     """解析资料 ID 并构建系统提示词
 
@@ -483,6 +486,7 @@ async def _resolve_materials_and_build_prompt(
     project_id: Optional[int] = None
     project_material_ids: List[int] = []
     thread_id = None
+    thread_material_id = None
     if conversation_id:
         conv_result = await db.execute(
             select(ChatConversation).where(
@@ -494,6 +498,7 @@ async def _resolve_materials_and_build_prompt(
         # Empty windows may ask to resume the account's current lesson. An
         # existing conversation has its own scope, even without a formal goal.
         if conv and not conv.project_id and not learning_task_id:
+            thread_material_id = conv.material_id
             if conv.material_id or conv.chapter_id or await db.scalar(select(ChatMessageModel.id).where(
                     ChatMessageModel.conversation_id == conversation_id,
                     ChatMessageModel.role == "assistant", ChatMessageModel.status == "completed").limit(1)):
@@ -682,13 +687,28 @@ async def _resolve_materials_and_build_prompt(
             async with db.begin_nested():
                 session_context = await build_learning_session_context(
                     db, user_id, task_id=learning_task_id, topic=message, skill=selected_skill,
-                    conversation_id=thread_id,
+                    conversation_id=thread_id, classroom_conversation_id=conversation_id if stream_lesson else None,
                 )
+            # Server-only binding for persistence; never a prompt or SSE source.
+            session_context = dict(session_context)
+            prompt_parts.classroom_review = session_context.pop('classroom_review', None)
             prompt_parts.session_context = session_context
             context_builder.add("learning_session:shared", "state", session_context,
                                 version=session_context["context_version"], priority=86)
         except Exception as exc:
             logger.warning("学习会话上下文暂不可用 error_type=%s", type(exc).__name__)
+        if prompt_parts.session_context:
+            try:
+                turn = turn_metadata(prompt_parts.session_context, message, conversation_id=conversation_id,
+                                     material_id=thread_material_id)
+                prompt_parts.g7_turn = turn
+                inferred = _infer_turn_teaching_move(message, prompt_parts.session_context)
+                if (turn.concept_id and inferred['allow_questions'] and not selected_skill
+                        and not prompt_parts.classroom_review and session_context.get('scope_status') != 'choose_goal'):
+                    async with db.begin_nested():
+                        await prepare_feedback(db, user_id, turn, move=inferred['teaching_move'], message=message)
+            except Exception as exc:
+                logger.warning('教学观察暂不可用 error_type=%s', type(exc).__name__)
 
     # 项目默认指令
     if conversation_id:
@@ -807,6 +827,7 @@ class ChatRequest(BaseModel):
     # It cannot be supplied in a normal /api/chat/send JSON payload.
     _resume_source_turn_id: str | None = PrivateAttr(default=None)
     _resume_context_prompt: str | None = PrivateAttr(default=None)
+    _classroom_review: dict | None = PrivateAttr(default=None)
     turn_id: UUID = Field(default_factory=uuid4)
     message: str
     history: Optional[List[ChatMessage]] = None
@@ -1013,7 +1034,10 @@ class _ChatPromptParts:
     practice_instructions: str = ""
     include_practice_tools: bool = True
     session_context: dict[str, Any] | None = None
+    g7_turn: ChatTeachingTurn | None = None
+    classroom_review: dict[str, Any] | None = None
     chapter_focus_block: str = ""
+    opening_chapter: tuple[int, int] | None = None
     chapter_continuation_block: str = ""
     anchor_case_block: str = ""
     recent_conversations_block: str = ""
@@ -1288,6 +1312,9 @@ def assemble_chat_prompt_with_budget(
         else None
     )
     inferred = _infer_turn_teaching_move(parts.message, session_ctx)
+    if (session_ctx and parts.g7_turn and parts.g7_turn.override == 'worked_example_first'
+            and inferred['teaching_move'] not in RESTRICTED_TOOL_MOVES):
+        inferred.update(teaching_move='worked_example', allow_questions=0)
     effective_move: str = inferred["teaching_move"]
     effective_allow_q: int = inferred["allow_questions"]
     hint_limit = inferred["hint_limit"]
@@ -1462,8 +1489,8 @@ def assemble_chat_prompt_with_budget(
     effective_practice_text = ""
     if parts.practice_instructions and parts.practice_instructions.strip():
         effective_practice_text = (
-            COACH_PRACTICE_INSTRUCTIONS
-            if (supports_tools and parts.include_practice_tools)
+            COACH_PRACTICE_INSTRUCTIONS.replace('hint_exposure', '提示使用情况')
+            if (supports_tools and parts.include_practice_tools and 'practice_feedback' in enabled_policy_tools)
             else COACH_PRACTICE_INSTRUCTIONS_NO_TOOLS
         )
     if effective_practice_text:
@@ -1654,6 +1681,9 @@ def assemble_chat_prompt_with_budget(
         ("chapter_continuation", "chapter:continuation", parts.chapter_continuation_block),
         ("recent_conversations", "history:recent_conversations", parts.recent_conversations_block),
         ("side_thread_context", "chat:side_thread", parts.side_thread_block),
+        ("g7_feedback", "metacognition:g7", parts.g7_turn.prompt if session_ctx and parts.g7_turn
+         and effective_allow_q and not parts.classroom_review and not parts.steer_redirect_block
+         and not parts.resume_context_block else ''),
     )
     for frag_name, frag_source, block_text in tier3_optional_blocks:
         if not block_text or not block_text.strip():
@@ -1776,6 +1806,7 @@ def assemble_chat_prompt_with_budget(
         "teaching_move": assembled.teaching_move,
         "allow_questions": assembled.allow_questions,
         "decision_id": decision_id,
+        "decision_version": (session_ctx or {}).get('decision_version'),
         "action_id": action_id,
         "context_version": context_version,
         "token_budget": assembled.token_budget,
@@ -1926,6 +1957,26 @@ def _normalize_web_search_mode(raw: Optional[str]) -> str:
     return mode
 
 
+async def _record_terminal_turn(db, user_id, body, parts, bundle, provider, *, completed, entry, records=()):
+    if (body.chat_mode or 'normal') not in ('normal', 'coach') or (parts and parts.project_id is not None):
+        return
+    # The request transaction has already been released before provider I/O.
+    # Telemetry must neither commit request state nor change the reply on failure.
+    with anyio.move_on_after(2, shield=True):
+        try:
+            turn = (parts and parts.g7_turn) or turn_metadata(None, body.message, conversation_id=body.conversation_id)
+            async with async_sessionmaker(db.bind).begin() as events_db:
+                await record_chat_receipt(
+                    events_db, user_id, turn_id=str(body.turn_id), conversation_id=body.conversation_id,
+                    turn=turn, diag=bundle.diagnostics.get('prompt_assembly', {}),
+                    model=getattr(provider, 'model', None), completed=completed, entry=entry,
+                    opening_chapter=parts.opening_chapter if parts else None,
+                    tools={r.get('tool_name') for r in records if r.get('status') == 'ok'},
+                )
+        except Exception as exc:
+            logger.warning('教学回执写入失败 error_type=%s', type(exc).__name__)
+
+
 # ---- SSE streaming endpoint ----
 
 @router.post("/send")
@@ -2004,6 +2055,7 @@ async def chat_send(
         browser_time_zone=(request.headers.get("X-Mnemox-Time-Zone") if request else None),
         learning_task_id=live_session.task_id if live_session and session_task else None,
         selected_skill=selected_skill,
+        stream_lesson=True,
     )
 
     note_context_hits = []
@@ -2042,9 +2094,14 @@ async def chat_send(
             study_mode=conv_obj.study_mode,
             is_opening_turn=(len(history_rows) == 0),
         )
+        await db.refresh(conv_obj)
+        if live_session is not None:
+            await db.refresh(live_session)
         if chapter_focus:
             if prompt_parts is not None:
                 prompt_parts.chapter_focus_block = chapter_focus["prompt_block"]
+                if not history_rows and chapter_focus.get('material_id') and chapter_focus.get('chapter_id'):
+                    prompt_parts.opening_chapter = (chapter_focus['material_id'], chapter_focus['chapter_id'])
             else:
                 system_prompt += "\n" + chapter_focus["prompt_block"]
             det_mat = chapter_focus.get("detected_material")
@@ -2404,7 +2461,10 @@ async def chat_send(
         await close_provider_safely(provider)
         raise
 
+    receipt_recorded = False
+
     async def _event_stream():
+        nonlocal receipt_recorded
         # Emit a binding update only if this turn explicitly supplied a
         # study-session ID; ordinary chats retain their existing SSE order.
         # Invalid/ended/foreign IDs must not interrupt the user's response.
@@ -2594,14 +2654,17 @@ async def chat_send(
                             if isinstance(src, dict) and src.get('url') and str(src['url']) not in seen_urls:
                                 seen_urls.add(str(src['url']))
                                 consulted_sources['web'].append(src)
+                if (prompt_parts and not runtime_stop_reason and not getattr(provider, 'last_response_truncated', False)
+                        and not runtime_records and not re.search(r"[?？]", full_reply)):
+                    body._classroom_review = prompt_parts.classroom_review
+                # Only the G7 receipt records the planned policy. Legacy
+                # ai.question.asked metrics cannot verify strategy execution.
                 await _persist_streamed_chat_turn(
                     body=body,
                     full_reply=full_reply,
                     user_id=user_id,
                     timeline=timeline_recorder.snapshot(),
                     consulted=consulted_sources,
-                    teaching_move=next((item.content.get("teaching_move") for item in context_bundle.items
-                                        if item.source == "learning_session:shared" and isinstance(item.content, dict)), None),
                 )
                 from app.services.coach_chat_store import persist_tool_receipts
                 await persist_tool_receipts(user_id, body.conversation_id,
@@ -2616,6 +2679,10 @@ async def chat_send(
                 return
 
             finished = True
+            reply_complete = not runtime_stop_reason and not getattr(provider, 'last_response_truncated', False)
+            await _record_terminal_turn(db, user_id, body, prompt_parts, context_bundle, provider,
+                                        completed=reply_complete, entry='coach_chat', records=runtime_records)
+            receipt_recorded = True
             resolved_provider = getattr(provider, "provider_name", None) or (
                 selected_provider_names[0] if selected_provider_names else body.provider_name
             )
@@ -2710,6 +2777,9 @@ async def chat_send(
                     async for event in events:
                         yield event
         finally:
+            if not receipt_recorded and not (progress and progress.get('existed')):
+                await _record_terminal_turn(db, user_id, body, prompt_parts, context_bundle, provider,
+                                            completed=False, entry='coach_chat', records=runtime_records)
             await close_provider_safely(provider)
 
     return StreamingResponse(
@@ -2812,9 +2882,12 @@ async def chat_send_sync(
             study_mode=conv_obj_sync.study_mode,
             is_opening_turn=(len(history_rows) == 0),
         )
+        await db.refresh(conv_obj_sync)
         if chapter_focus:
             if prompt_parts_sync is not None:
                 prompt_parts_sync.chapter_focus_block = chapter_focus["prompt_block"]
+                if not history_rows and chapter_focus.get('material_id') and chapter_focus.get('chapter_id'):
+                    prompt_parts_sync.opening_chapter = (chapter_focus['material_id'], chapter_focus['chapter_id'])
             else:
                 system_prompt += "\n" + chapter_focus["prompt_block"]
             det_mat = chapter_focus.get("detected_material")
@@ -2977,6 +3050,7 @@ async def chat_send_sync(
         await close_provider_safely(provider)
         raise
 
+    reply_complete = False
     try:
         try:
             reply = await provider.chat(
@@ -3007,6 +3081,7 @@ async def chat_send_sync(
         resolved_model = getattr(provider, "model", None) or body.model
         if (reply or "").strip():
             await clear_unavailable_model_isolated(user_id, resolved_provider, resolved_model)
+            reply_complete = not getattr(provider, 'last_response_truncated', False)
         return ChatResponse(
             reply=reply,
             detected_materials=merged_detected if merged_detected else None,
@@ -3025,4 +3100,6 @@ async def chat_send_sync(
             e, provider_name=resolved_provider, model=resolved_model,
         ) from None
     finally:
+        await _record_terminal_turn(db, user_id, body, prompt_parts_sync, context_bundle, provider,
+                                    completed=reply_complete, entry='coach_chat_sync')
         await close_provider_safely(provider)

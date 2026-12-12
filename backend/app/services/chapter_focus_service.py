@@ -56,13 +56,10 @@ async def build_chapter_focus_context(
     is_opening_turn: bool = False,
 ) -> Optional[dict[str, Any]]:
     """Load strictly focused context for one chapter bound to a conversation."""
-    row = (
-        await db.execute(
-            select(Chapter, Material)
-            .join(Material, Chapter.material_id == Material.id)
-            .where(Chapter.id == int(chapter_id), Material.user_id == int(user_id))
-        )
-    ).first()
+    owned = (select(Chapter, Material)
+             .join(Material, Chapter.material_id == Material.id)
+             .where(Chapter.id == int(chapter_id), Material.user_id == int(user_id)))
+    row = (await db.execute(owned)).first()
     if row is None:
         return None
 
@@ -103,6 +100,15 @@ async def build_chapter_focus_context(
         is_scanned = bool(extracted.get("is_scanned"))
     except Exception as exc:
         logger.warning("章节聚焦懒提取降级 chapter=%s: %s", chapter_id, safe_exception_summary(exc))
+        chapter_text = None
+
+    # Extraction releases its read transaction before PDF work, expiring both
+    # entities even for a cache hit. Recheck ownership before rendering them.
+    current = (await db.execute(owned.execution_options(populate_existing=True))).first()
+    if current is None:
+        return None
+    chapter, material = current
+    if chapter_text is None:
         chapter_text = chapter.content or ""
 
     # 1. Whole-book positioning anchor (strictly <= 350 chars).

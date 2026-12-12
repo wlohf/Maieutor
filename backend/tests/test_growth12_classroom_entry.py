@@ -1,0 +1,89 @@
+"""D18–D19 through the real chat save and daily recommendation paths."""
+from datetime import timedelta
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from sqlalchemy import select
+from test_first_party_outcome_loop import (  # noqa: F401
+    bank, isolated_database_url, migrated_database, migrated_database_url, site,
+)
+from test_g2_prompt_assembler_chat import _RecordingStreamProvider
+
+from app.config import settings
+from app.models.anki import AnkiCard
+from app.models.chat import ChatConversation, ChatMessage
+from app.models.chat_ui_block import ChatUIBlock
+from app.models.goal import Task
+from app.routers import chat
+from app.services.classroom_interleaving_service import record_review_triage_signal
+from app.services.learning_session_context import build_learning_session_context
+from app.services.today_primary_action_service import resolve_today_primary_action
+from app.utils.utc import utc_now_db
+
+pytestmark = pytest.mark.asyncio
+
+
+async def test_streamed_lesson_attaches_one_due_card_without_exposing_binding(site, bank, monkeypatch):
+    monkeypatch.setattr(settings, "CHAT_QUESTION_SETS_ENABLED", True)
+    monkeypatch.setattr("app.database.async_session_maker", site.sessions)
+    provider = _RecordingStreamProvider(chunks=["先看输入是否合法，再判断转换结果。"])
+    monkeypatch.setattr(chat.AIProviderFactory, "create_provider", AsyncMock(return_value=provider))
+    monkeypatch.setattr(chat, "detect_progress_feedback", AsyncMock(return_value=None))
+    monkeypatch.setattr(chat, "_enrich_streamed_chat_turn", AsyncMock())
+    due = utc_now_db() - timedelta(hours=1)
+    async with site.sessions.begin() as db:
+        conv = ChatConversation(user_id=1, chapter_id=bank.chapter_id, material_id=bank.material_id)
+        card = AnkiCard(user_id=1, front="独立短卡的私有题面", back="不可见参考答案", chapter_id=bank.chapter_id,
+                        concept_id=bank.concept_id, due_at=due)
+        db.add_all([conv, card])
+    async with site.sessions() as db:
+        for topic in ("只查词 Python conversion", "讲解 Python conversion，不要考我", "推导 Python conversion"):
+            ctx = await build_learning_session_context(db, 1, conversation_id=conv.id, topic=topic,
+                                                       classroom_conversation_id=conv.id)
+            assert "classroom_review" not in ctx
+        body = chat.ChatRequest(conversation_id=conv.id, message="请解释 Python conversion", chat_mode="coach")
+        response = await chat.chat_send(body, db, SimpleNamespace(id=1))
+        frames = "".join([frame async for frame in response.body_iterator])
+        assert "[DONE]" in frames, frames
+        assert body._classroom_review and "_classroom_review" not in body.model_dump()
+        for private in (card.front, card.back, "prompt_preview", "content_revision"):
+            assert private not in provider.captured_system_prompt and private not in frames
+    async with site.sessions() as db:
+        block = (await db.scalars(select(ChatUIBlock).where(ChatUIBlock.conversation_id == conv.id))).one()
+        msg = await db.get(ChatMessage, block.source_message_id)
+        assert msg.role == "assistant" and msg.turn_id == str(body.turn_id) and msg.status == "completed"
+        assert (await db.get(AnkiCard, card.id)).due_at == due
+        detail = await site.request("GET", f"/api/conversations/{conv.id}")
+        assert detail.status_code == 200, detail.text
+        saved = next(m for m in detail.json()["messages"] if m["id"] == msg.id)
+        [ui] = saved["ui_blocks"]
+        assert ui["natural_interleave"] and ui["action"] == "submit_inline"
+        assert ui["questions"][0]["text"] == card.front and "binding" not in ui["questions"][0]
+        assert card.back not in detail.text
+        ctx = await build_learning_session_context(db, 1, conversation_id=conv.id, topic=body.message,
+                                                   classroom_conversation_id=conv.id)
+        assert "classroom_review" not in ctx
+
+
+async def test_daily_card_returns_after_explanation_repair(site, bank):
+    now = utc_now_db().replace(hour=10)
+    due = now - timedelta(hours=2)
+    async with site.sessions.begin() as db:
+        (await db.get(Task, bank.task_id)).status = "completed"
+        card = AnkiCard(user_id=1, front="复习输入条件", back="区分类型和数值", chapter_id=bank.chapter_id,
+                        concept_id=bank.concept_id, due_at=due)
+        db.add(card)
+        await db.flush()
+        for i in range(3):
+            await record_review_triage_signal(db, 1, concept_id=bank.concept_id, scope_key=f"goal:{bank.goal_id}",
+                goal_id=bank.goal_id, attempt_id=f"mechanism-{i}", observed_at=now - timedelta(minutes=4-i),
+                mechanism_misconception_key="input-type" if i < 2 else None, hint_exposure="none",
+                has_corroborating_explanation_evidence=True, repaired_explained_difference=i == 2, turn_seq=i+1)
+            await db.flush()
+            result = await resolve_today_primary_action(db, 1, goal_id=bank.goal_id, now=now)
+            assert result["evidence"]["primary_kind"] == ("repair_concept" if i == 1 else "review_due")
+            if i == 1:
+                assert result["primary_action"]["route"].startswith("/?ask=")
+                assert result["primary_action"]["meta"]["concept_id"] == bank.concept_id
+            assert card.due_at == due
