@@ -2,6 +2,7 @@ const { app, BrowserWindow, Menu, Notification, Tray, WebContentsView, dialog, n
 const { spawn } = require('node:child_process')
 const fs = require('node:fs')
 const path = require('node:path')
+const { registerHandoffResume } = require('./handoffResume')
 const {
   createAutoUpdateManager,
   readUpdateSettings,
@@ -524,11 +525,7 @@ async function maybeAutoCheckForUpdates() {
 if (singleInstanceLock) {
   app.whenReady().then(async () => {
     try {
-      powerMonitor.on('resume', () => {
-        if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
-          mainWindow.webContents.send('desktop-handoff:resume')
-        }
-      })
+      registerHandoffResume(powerMonitor, () => mainWindow)
       updateSettingsPath = path.join(app.getPath('userData'), 'desktop-update-settings.json')
       registerDesktopPreferences()
       const splashTheme = resolveSplashTheme({
