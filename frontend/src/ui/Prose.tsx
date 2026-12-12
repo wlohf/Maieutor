@@ -1,5 +1,6 @@
 import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
+import { Link, useInRouterContext } from 'react-router-dom'
 import {
   BookmarkCheck,
   Check,
@@ -232,7 +233,7 @@ function extractText(node: ReactNode): string {
 
 /**
  * Safe markdown renderer (raw HTML skipped) with GFM, math and code
- * highlighting. Links always open outside the app.
+ * highlighting. External links open outside the app; bound retests stay in the current window.
  */
 interface MdastNode {
   type: string
@@ -654,6 +655,10 @@ const ProseContext = createContext<ProseContextValue>({})
 
 function ProseLinkSlot({ href, children }: { href?: string; children?: ReactNode }) {
   const { resolveImageSrc, onOpenMaterial } = useContext(ProseContext)
+  const inRouter = useInRouterContext()
+  if (inRouter && href && /^\/(?:practice\/\d+\?evaluation=\d+|roadmap\?goal_id=\d+)&retest_id=\d+$/.test(href)) {
+    return <Link to={href}>{children}</Link>
+  }
   return (
     <ProseLink
       href={href}

@@ -1,5 +1,6 @@
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Prose } from './Prose'
 import { toast } from './toast'
@@ -47,6 +48,25 @@ describe('normalizeModelMarkdown', () => {
 })
 
 describe('Prose rendering fixes', () => {
+  it('opens a bound retest in the same app window with its exact evaluation and retest ids', () => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+    const host = document.createElement('div')
+    const root = createRoot(host)
+    function Target() {
+      return <span>{useLocation().search}</span>
+    }
+    act(() => root.render(<MemoryRouter><Routes>
+      <Route path="/" element={<Prose>{'[开始独立复测](/practice/22?evaluation=3&retest_id=5) [教材](https://example.org/)'}</Prose>} />
+      <Route path="/practice/:id" element={<Target />} />
+    </Routes></MemoryRouter>))
+    const [retest, external] = host.querySelectorAll('a')
+    expect(external.target).toBe('_blank')
+    expect(retest.target).not.toBe('_blank')
+    act(() => retest.click())
+    expect(host.textContent).toBe('?evaluation=3&retest_id=5')
+    act(() => root.unmount())
+  })
+
   it('renders CJK bold spans adjacent to closing punctuation and rewrites relative image paths', () => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
     const host = document.createElement('div')
