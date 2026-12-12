@@ -33,13 +33,14 @@
 
 ## 2026-11-17 已确认方向专题（V2.1 设计候选，未实现）
 
-- [启问长期学习中间层 PRD V2.1](superpowers/specs/2026-11-17-learning-middle-layer-product-prd.md)：基于首次评审完善真实学习证据、外部授权、连接器、教学策略、教练及前端需求；不是上线证明。
-- [启问长期学习中间层技术设计 V2.1](superpowers/specs/2026-11-17-learning-middle-layer-technical-design.md)：5 个 B0 的具体数据/权限/回退/同步协议、迁移/验收方案与首张可派工任务卡；仍需接口和安全评审。
-- [V2 首次独立技术评审（2026-11-17）](updates/2026/2026-11-17_learning-middle-layer-v2-independent-technical-review.md)：历史评审结论，含 5 个阻塞项、8 个改进项和 16 条验收用例；后续 V2.1 已据此修订，不能把历史 NO-GO 当作 V2.1 的自动新评审结论。
-- [V2.1 修订与静态检查记录（2026-11-17）](updates/2026/2026-11-17_learning-middle-layer-v21-design-reconciliation.md)：5 项 B0 的设计关闭映射、18 个需求追踪、16 条验收用例与实际检查结果；仍待数据库/安全接口评审与代码验收。
-- [TASK-01 接口与迁移专项评审（2026-11-17）](updates/2026/2026-11-17_task01-interface-migration-review.md)：核对 OAuthGrant/SyncReceipt 可复用边界、迁移头 v74、两表最小化与复合用户归属 FK，给出具体 API/DDL/事务/验收草案；允许隔离迁移草案，不允许直接生产切流。
-- [V2.1 分模块实施总手册（M01～M08）](superpowers/plans/2026-11-17-learning-middle-layer-v21-implementation-runbook.md)：按外部事件、学习证据、教学上下文/决策、Obsidian、Coach、前端、Skills、质量拆成详细技术工作包；含源码入口、方法、流程、任务顺序与验收。
-- [交给编码助手的分阶段提示词](superpowers/plans/2026-11-17-learning-middle-layer-v21-coding-assistant-prompts.md)：含可直接复制的 TASK-01A 完整提示词、后续各模块工作提示词；本轮仅为技术设计，不代表已修改业务代码。
+以下为历史归档索引，原稿不随公开仓库分发。当前实现以[路线图](roadmap.md)和[验收记录](updates/2026/2026-12-12-growth-12-live-model.md)为准。
+
+- 启问长期学习中间层 PRD V2.1：真实学习证据、外部授权、连接器、教学策略、教练及前端需求。
+- 启问长期学习中间层技术设计 V2.1：数据、权限、回退、同步协议及迁移验收。
+- V2 首次独立技术评审：5 个阻塞项、8 个改进项和 16 条验收用例，后续 V2.1 据此修订。
+- V2.1 修订与静态检查记录：5 项 B0 的设计关闭映射、18 个需求追踪和 16 条验收用例。
+- TASK-01 接口与迁移专项评审：OAuthGrant/SyncReceipt 复用边界、迁移头 v74、两表最小化与复合用户归属 FK。
+- V2.1 分模块实施总手册（M01～M08）及编码助手分阶段提示词：工作包、任务顺序与 TASK-01A 提示词。
 
 ## 当前架构决策
 
@@ -71,7 +72,7 @@
 
 - [启动指南](../启动指南.md)：Windows 一键启动、手动启动、依赖准备和数据库迁移。
 - [后端 README](../backend/README.md)：FastAPI、环境变量、迁移入口和后端测试。
-- [前端 README](../frontend/README.md)：React/Vite、页面、同步和前端测试。
+- [前端开发与测试](../README.md#场景三本地二次开发调试sqlite-免-docker)：React/Vite、页面、同步和前端测试。
 - [功能更新维护说明](updates/README.md)：周期记录的格式、目录规则和验证要求。
 
 ## 持续记录

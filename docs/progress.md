@@ -4,7 +4,7 @@
 >
 > 最近核查：2026-11-20
 >
-> 前端软件包仍标记 v1.3.0；**生产后端现已叠加 V2.2 Beta 的多轮学习纠错和外部 Embedding 隐私门禁（Alembic `20261118_78`），前端仍是 V2.1 基础版**。SiliconFlow 的 Qwen Embedding/Reranker 模型名已经预设，**API Key 未配置、外部数据传输开关全关闭**，所以还没有真实模型 A/B 质量结论，也尚未验证真实用户的长期学习提升。详见 [V2.2 模型与 P1 收口](updates/2026/2026-11-20_v22-siliconflow-p1-learning-closure.md)、[V2.1 基础版发布](updates/2026/2026-11-20_v21-production-release.md)。旧日期的记录均属历史快照。
+> 2026-11-20 历史快照：前端软件包标记 v1.3.0，生产后端叠加 V2.2 Beta 的多轮学习纠错和外部 Embedding 隐私门禁（Alembic `20261118_78`），前端仍是 V2.1 基础版。SiliconFlow 的 Qwen Embedding/Reranker 模型名已预设，当时尚未启用外部数据传输。V2.2 模型与 P1 收口、V2.1 基础版发布记录为历史归档。
 
 需求范围见 [需求基线](requirements.md)，工程实现见 [技术基线](technical.md)，执行顺序以 [路线图](roadmap.md) 为唯一权威来源。
 
@@ -39,7 +39,7 @@
 - **Test 演示**：在现有 `test` 账号中增加 894 条明确 QA 合成数据，账号身份匹配、播种幂等、其他用户隔离、真实共享教学上下文和记忆 SQL 准入 12/12 符合预期。数据只用于功能/压力验收，不参与真实用户效果统计。
 - **自动化门禁**：`bash scripts/qa_beta_core.sh core`，记忆/教练 135 项通过+10 子测试，SQLite 学习与 Coach 17 项通过、PostgreSQL 同样 17 项通过；真实账号效果指标见 `scripts/qa_real_learning_metrics.py`，当前输出评估和延迟复测仍为 0。
 - **后续阻断**：真正的 Embedding Provider/记忆准确率、连续错误复测的再次补学与新题、真实模型/跨日学习效果、外部连接器与题卡开关灰度、Git 工作树发布可追溯性和全历史秘密扫描。**未推送 GitHub、未宣布 Beta 毕业。**
-- 详见 [V2.2 Beta 进度与验收](updates/2026/2026-11-20_v22-beta-stability-and-demo-acceptance.md)。
+- 历史归档：V2.2 Beta 进度与验收（2026-11-20）。
 
 ## 2026-10-07：记忆学习修复、新版本刷新提示
 

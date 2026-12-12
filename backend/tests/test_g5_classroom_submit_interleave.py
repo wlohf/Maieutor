@@ -1668,4 +1668,3 @@ async def test_review_triage_explicit_non_understanding_override_and_practice_an
             db, 1, concept_id=concept.id, scope_key=scope_key, now=base_time + timedelta(minutes=16),
         )
         assert r3["triage"] == "normal"
-

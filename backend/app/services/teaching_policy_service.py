@@ -155,4 +155,3 @@ __all__ = [
     "build_scoped_teaching_policy",
     "COACH_SYSTEM_PROMPT",
 ]
-

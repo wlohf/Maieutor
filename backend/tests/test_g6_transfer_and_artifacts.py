@@ -1475,4 +1475,3 @@ async def test_k09_delayed_retest_unlock_and_cross_domain_analogy_zero_mastery(s
             )
         )
         assert cs_ev_count == 0
-

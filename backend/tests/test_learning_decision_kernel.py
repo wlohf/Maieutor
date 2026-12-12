@@ -1468,4 +1468,3 @@ def test_additional_adversarial_intent_and_kernel_edge_cases():
     assert dec_p1.primary.kind == "review_failed_retest"
     assert dec_p1.lesson.move == "contrastive_examples"
     assert dec_p1.verification.mode == "pending_verification"
-

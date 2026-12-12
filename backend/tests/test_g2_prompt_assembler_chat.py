@@ -1062,4 +1062,3 @@ async def test_d10_conversation_digest_reassembles_as_tier2_and_blocks_retest_sp
     assert "SECRET_FROM_OLD_DIGEST_999" not in retest_prompt
     assert "参考答案" not in retest_prompt
     assert "安全降级边界" in retest_prompt
-

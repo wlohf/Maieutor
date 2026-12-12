@@ -859,4 +859,3 @@ async def submit_coach_question_set(
     """Versioned one-click inline QuestionSet submission (G5 D17/D19/C25)."""
     uid = int(current_user.id)
     return await submit_question_set_answers(db, uid, body, feedback_generator=coach_feedback_generator(db, uid))
-

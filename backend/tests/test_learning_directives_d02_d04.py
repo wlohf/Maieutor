@@ -1077,4 +1077,3 @@ class DirectiveHandoffIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 Response(), goal_id=10, study_date=None, zone="Asia/Shanghai", user=user, db=db
             )
             self.assertEqual(read_resp["handoff"]["next_step"], "下次从第三章开始")
-

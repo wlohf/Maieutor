@@ -34,4 +34,3 @@
 - 修复 F3/C03：0 分钟静默停止，1–2 分钟在保留正式复测（3 分钟）原样不动的前提下选择不泄题的安全微行动（独立 `micro-*` 身份）或安全退回，3/10 分钟正常独立复测。
 - 修复 F4/C04–C05：明示无关主题（含时间/禁考修饰）不注入无关目标复测，引文（如“翻译‘我只有两分钟’”）不修改时长，“继续学习 / 接着学 / 继续上次”同义续学产出完全一致。
 - 验证：`test_learning_decision_kernel.py` 52 项（0.22s，含 AST 纯度测试）、SQLite 定向回归 166 项通过、隔离 PostgreSQL 16（`g1_c03_c05_time_intent`、`unified_learning_focus_phase1`、`shared_learning_session_context`）28 项全部通过。本地完成，未发布；下一阶段进入 G2。
-

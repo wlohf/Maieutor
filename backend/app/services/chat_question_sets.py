@@ -1574,5 +1574,3 @@ async def submit_question_set_answers(
         "unanswered_question_ids": unanswered_ids,
         "results": results,
     }
-
-
