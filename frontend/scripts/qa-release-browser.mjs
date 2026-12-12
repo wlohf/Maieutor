@@ -288,8 +288,11 @@ try {
 
   // Low-thread QA browsers should reuse their sole page rather than opening
   // a second Chromium renderer. This also verifies account switching.
-  await ownerPage.context().clearCookies()
   await ownerPage.evaluate(() => { localStorage.clear(); sessionStorage.clear() })
+  // Unload the coach before clearing its cookie: an in-flight refresh could
+  // otherwise receive a 401 and race the next account's login navigation.
+  await ownerPage.goto('about:blank')
+  await ownerPage.context().clearCookies()
   await login(ownerPage, outsider)
   const goalsOther = await callApi(ownerPage, '/api/goals')
   assert.equal(goalsOther.status, 200)
