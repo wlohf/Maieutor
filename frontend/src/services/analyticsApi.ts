@@ -62,6 +62,29 @@ export interface NorthStarMetricValue {
 
 export interface NorthStarMetricsReport {
   generated_at: string
+  learning_quality?: {
+    seven_day_transfer: { samples: number; pass_pct: number | null }
+    seven_day_transfer_label?: string
+    strict_scenario_transfer?: {
+      version: number
+      label: string
+      samples: number
+      passed: number
+      pass_pct: number | null
+      unknown_novelty_count: number
+      non_novel_variant_count: number
+      unverified_or_assisted_count: number
+    }
+  }
+  cold_start_diagnostics?: {
+    diagnostics_version: number
+    user_cohort: 'question_bank' | 'non_question_bank'
+    signals: Record<string, Record<string, unknown>>
+    coverage: {
+      teaching_coverage: { active_learning_units: number; units_with_teaching_feedback: number; rate_pct: number | null }
+      verified_coverage: { eligible_opportunities: number; verified_count: number; passed_count: number; coverage_rate_pct: number | null }
+    }
+  }
   period: {
     days: number
     time_zone: string

@@ -8,6 +8,8 @@ import {
 } from '../../services/outcomeApi'
 import { Button } from '../../ui'
 import { PracticeAnswer } from '../learning/PracticeAnswer'
+import { useQuestionDisplay } from '../learning/useQuestionDisplay'
+import { ArtifactReviewer } from '../learning/TaskArtifacts'
 import { updateGoalTask } from '../../services/goalApi'
 import { apiFetch, ApiRequestError, getApiErrorMessage } from '../../services/apiClient'
 import { listMaterials, type MaterialItem } from '../../services/materialApi'
@@ -152,12 +154,17 @@ function RetestForm({ value, onChange, onUnavailable }: RetestProps) {
   const retestDue = value.readiness?.effective_due_date || value.due_date
   const prompt = value.question_text || value.suggested_question?.question_text
   const answered = isAnswered(value)
+  const display = useQuestionDisplay(value.task_id,
+    due && !answered && prompt ? value.question_id ?? value.suggested_question?.question_id : null,
+    value.suggested_question?.revision ?? value.source_ref?.revision, value.id)
 
   async function submitAnswer() {
     setBusy(true)
     setError('')
     try {
-      const result = await submitOutcomeRetest(value.id, answer.trim(), withoutHints, prompt ? undefined : question, value.suggested_question)
+      const id = display.displayId()
+      const result = await submitOutcomeRetest(value.id, answer.trim(), withoutHints, prompt ? undefined : question,
+        value.suggested_question, ...(id ? [id] : []))
       await onChange(result)
     } catch (cause) {
       if (onUnavailable && cause instanceof ApiRequestError && (cause.status === 404 || cause.status === 409)) {
@@ -209,7 +216,7 @@ function RetestForm({ value, onChange, onUnavailable }: RetestProps) {
         </Button>
       </div>)}
       {due && !answered && value.suggested_question && <p className={s.note}>{tr('题库有可用的新题，请按当前题面作答。')}</p>}
-      {(due || answered) && prompt && <p>{prompt}</p>}
+      {(due || answered) && prompt && <p ref={display.ref}>{prompt}</p>}
       {!answered && due && (
         <>
           {!prompt && <label className={s.field}>
@@ -309,6 +316,7 @@ export function GoalOutcomePanel({ goalId }: { goalId: number }) {
         </button>
       </header>
       {settingsExpanded && <>
+      <ArtifactReviewer />
       <p className={s.note}>{tr('不同学习目标使用不同的题目和证据；面试题不是全平台默认标准。')}</p>
       <div className={s.grid}>
         <label className={s.field}>

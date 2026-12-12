@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+from datetime import datetime
 
 from fastapi import HTTPException
 from sqlalchemy import null, select
@@ -16,7 +17,7 @@ from app.models.outcome import OutcomeRetest
 from app.models.progress import OutputEvaluation
 from app.models.question import Question
 from app.services.evaluation_service import evaluation_item
-from app.services.learner_model_service import record_evidence
+from app.services.learner_model_service import recompute_concept_state, record_evidence
 from app.services.learning_event_service import CanonicalEventType, record_learning_event
 from app.services.outcome_question_service import (
     FIRST_PARTY_OUTCOME, OBJECTIVE_QUESTION_TYPES, OBJECTIVE_SCORING_VERSION, OutcomeQuestion,
@@ -30,9 +31,10 @@ from app.services.review_equivalence import credit_due_reviews
 from app.services.transfer_verification_service import (
     QuestionTransferMetadata,
     classify_db_transfer_attempt,
+    current_prompt_display,
 )
 from app.utils.sync import _canonical_json
-from app.utils.utc import to_utc_iso, utc_now_db
+from app.utils.utc import to_db_utc, to_utc_iso, utc_now_db
 
 logger = logging.getLogger(__name__)
 _EVENT_SOURCE = "first_party_outcome"
@@ -103,6 +105,7 @@ async def _spend_reviews(db, uid, goal, source, assessment, now):
 async def submit_attempt(
     db: AsyncSession, user_id: int, task: Task, goal: Goal, *,
     attempt_id: str, question_ref: dict | None, answer_text: str, hint_exposure: str,
+    display_id: str | None = None,
 ) -> OutputEvaluation:
     """Caller holds the user mutation lock. Store the first original answer."""
     if goal.user_id != user_id or task.goal_id != goal.id:
@@ -245,16 +248,18 @@ async def submit_attempt(
     await db.flush()
     if score is not None:
         if matched is None:
-            await _record_outcome_event(db, user_id, goal.id, evaluation)
+            await _record_outcome_event(db, user_id, goal.id, evaluation, display_id=display_id)
         else:
             # Link the exact same fact instead of projecting another answer.
             matched.linked_evaluation_id = evaluation.id
             matched.response_text = answer_text
             matched.answer_without_hints = True
             matched.completed_at = submitted_at
+            if source.has_transfer_metadata():
+                matched.source_ref = {**matched.source_ref, **source.transfer_metadata()}
             _set_objective_verdict(matched, score)
             original = await db.get(OutputEvaluation, matched.evaluation_id)
-            await _record_outcome_event(db, user_id, goal.id, original, retest=matched)
+            await _record_outcome_event(db, user_id, goal.id, original, retest=matched, display_id=display_id)
             evaluation.assessment_meta = {**evaluation.assessment_meta, "credited_retest_id": matched.id,
                                           "source_event_id": matched.source_ref["source_event_id"]}
         if active and score == 100:
@@ -287,6 +292,7 @@ async def submit_first_party_retest(
     db: AsyncSession, user_id: int, task: Task, goal: Goal, evaluation: OutputEvaluation,
     retest: OutcomeRetest, *,
     answer_text: str, without_hints: bool, question_ref: dict | None, question_text: str | None,
+    display_id: str | None = None,
 ) -> None:
     """Validate the pinned source and record a separate retest fact."""
     if (goal.user_id != user_id or task.goal_id != goal.id or retest.user_id != user_id
@@ -352,14 +358,14 @@ async def submit_first_party_retest(
         retest.evidence_quality = "unverified"
         return
     _set_objective_verdict(retest, score)
-    await _record_outcome_event(db, user_id, goal.id, evaluation, retest=retest)
+    await _record_outcome_event(db, user_id, goal.id, evaluation, retest=retest, display_id=display_id)
     if score == 100 and goal.status == "active":
         await _spend_reviews(db, user_id, goal, source, retest, retest.completed_at)
 
 
 async def _record_outcome_event(
     db: AsyncSession, user_id: int, goal_id: int, evaluation: OutputEvaluation,
-    *, retest: OutcomeRetest | None = None,
+    *, retest: OutcomeRetest | None = None, display_id: str | None = None,
 ) -> None:
     if retest is None:
         source, concept_ids = evaluation.source_ref, evaluation.assessment_meta["concept_ids"]
@@ -400,6 +406,10 @@ async def _record_outcome_event(
         capability_ids=tuple(int(cid) for cid in (concept_ids or ())),
     )
     material_id = source.get("material_id") if isinstance(source, dict) else None
+    display_event = await current_prompt_display(
+        db, user_id, evaluation.task_id, source, display_id,
+        retest.id if retest and retest.linked_evaluation_id is None else None, observed_at,
+    ) if display_id else None
     classification = await classify_db_transfer_attempt(
         db,
         user_id,
@@ -415,6 +425,10 @@ async def _record_outcome_event(
         observed_at=observed_at,
         exclude_evaluation_ids=exclude_evals,
         exclude_retest_ids=exclude_retests,
+        exclude_event_ids=(display_event,) if display_event else (),
+        exposure_history_complete=bool(concept_ids and raw_meta["criterion_version"] and raw_meta["constraints"]
+                                       and raw_meta["question_family"] and (not display_id or display_event)),
+        before_at=observed_at,
     )
     transfer_fields = {
         "evidence_dimension": classification.evidence_dimension,
@@ -452,7 +466,8 @@ async def _record_outcome_event(
     event = await record_learning_event(
         db, user_id, CanonicalEventType.OUTCOME_OBJECTIVE_ASSESSED, source=_EVENT_SOURCE,
         payload=event_payload,
-        metadata={"transfer_classification": transfer_fields, **transfer_fields},
+        metadata={"transfer_classification": transfer_fields, **transfer_fields, "display_event_id": display_event},
+        occurred_at=observed_at,
         event_category=EventCategory.PRACTICE, goal_id=goal_id, task_id=evaluation.task_id,
         material_id=source["material_id"], chapter_id=source["chapter_id"], dedupe_key=key,
     )
@@ -523,10 +538,17 @@ async def project_objective_outcome(
         ):
             if transfer_key in transfer_source:
                 evidence_payload[transfer_key] = transfer_source[transfer_key]
-        await record_evidence(
+        projected = await record_evidence(
             db, event.user_id, target, "answer", score=score / 100, reliability=0.8,
             source_event_id=event.id, source_type=source_type, source_id=source_id,
             dimension="objective_answer", observed_at=event.timestamp,
             payload=evidence_payload,
         )
+        # The assessment clock can lead the projection clock. Replays must
+        # include this server-graded fact without moving newer evidence back.
+        projected_at = projected["state"].get("updated_at")
+        if projected_at and event.timestamp > to_db_utc(datetime.fromisoformat(projected_at)):
+            await recompute_concept_state(
+                db, event.user_id, target, as_of=max(event.timestamp, utc_now_db()), persist=True,
+            )
     return len(owned)

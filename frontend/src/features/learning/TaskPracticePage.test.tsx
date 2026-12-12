@@ -1,16 +1,19 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+import { Simulate } from 'react-dom/test-utils'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { useLocaleStore } from '../../i18n'
+import { ArtifactReviewer } from './TaskArtifacts'
 import type { OutcomeRetest, TaskPractice } from '../../services/outcomeApi'
 import { RoadmapPage } from '../roadmap/RoadmapPage'
 import { TaskPracticePage } from './TaskPracticePage'
 
 vi.mock('../../app/shell/shellStore', () => ({ usePageChrome: () => undefined }))
+const account = vi.hoisted(() => ({ id: 7, is_admin: false }))
 vi.mock('../../stores/authStore', () => ({
-  useAuthStore: (select: (state: { user: { id: number } }) => unknown) => select({ user: { id: 7 } }),
+  useAuthStore: (select: (state: { user: typeof account }) => unknown) => select({ user: account }),
 }))
 
 const practiceUrl = '/practice/11?evaluation=7&retest_id=4'
@@ -59,6 +62,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   act(() => root.unmount())
+  account.is_admin = false
   qc.clear()
   host.remove()
   vi.unstubAllGlobals()
@@ -182,6 +186,114 @@ it('keeps ordinary practice available without a retest link', async () => {
   expect(host.textContent).toContain('题库第一题')
   expect(host.textContent).toContain('下一批题目')
   expect(host.textContent).toContain('导入自己的题库')
+})
+
+it('starts ungraded C28 only on request and hides old answers while alternating methods', async () => {
+  const result = { ...practice, retest: null, latest_attempt: { ...practice.latest_attempt, source_ref: practice.questions[0] } }
+  await render('/practice/11', result)
+  const button = (label: string) => Array.from(host.querySelectorAll('button')).find(b => b.textContent === label)!
+  const prompts = ['只有编号', '没有编号'].map((prompt_text, index) => ({
+    prompt_text, evaluation_id: 7 + index, question_id: index + 1, revision: `r${index + 1}`, task_instruction: '说说选择依据与边界',
+  }))
+  request.mockResolvedValueOnce(Response.json({ mode: 'interleaved_discrimination', prompts, worked_examples: [], grants_mastery: false }))
+  await act(async () => button('练习辨析易混方法').click())
+  await flushQuery()
+  expect(request.mock.calls[1][0]).toBe('/api/learning/outcomes/tasks/11/discrimination')
+  expect(host.textContent).toContain('只有编号')
+  expect(host.textContent).not.toMatch(/没有编号|原始作答|首次答题解析/)
+  expect(button('对照原题解析').disabled).toBe(true)
+  const reason = host.querySelector('textarea')!
+  await act(async () => { reason.value = '编号唯一，先按编号查找'; Simulate.change(reason) })
+  request.mockResolvedValueOnce(Response.json(result))
+  await act(async () => button('对照原题解析').click())
+  await flushQuery()
+  expect(host.textContent).toContain('首次答题解析')
+  await act(async () => button('换下一个情境').click())
+  expect(host.textContent).toContain('没有编号')
+  expect(host.textContent).not.toContain('首次答题解析')
+  expect(host.querySelector('textarea')!.value).toBe('')
+  expect(request.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false)
+})
+
+it('records only a visible retest, once, and binds its display identity to the actual submission', async () => {
+  let report!: (entries: Partial<IntersectionObserverEntry>[]) => void
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(cb: typeof report) { report = cb }
+    observe() {}
+    disconnect() {}
+  })
+  await render(practiceUrl, practice)
+  expect(request).toHaveBeenCalledTimes(1)
+  report([{ isIntersecting: false, intersectionRatio: 0 }])
+  expect(request).toHaveBeenCalledTimes(1)
+  request.mockResolvedValueOnce(Response.json({ event_id: 9, solution_exposed: false }))
+  await act(async () => {
+    report([{ isIntersecting: true, intersectionRatio: 1 }])
+    report([{ isIntersecting: true, intersectionRatio: 1 }])
+  })
+  expect(request).toHaveBeenCalledTimes(2)
+  expect(request.mock.calls[1][0]).toBe('/api/learning/outcomes/tasks/11/exposures')
+  const display = JSON.parse(String(request.mock.calls[1][1]?.body))
+  expect(display).toEqual({ display_id: expect.any(String), retest_id: 4, question_ref: { question_id: 99, revision: 'r2' } })
+  await act(async () => host.querySelector<HTMLInputElement>('input[value="乙"]')!.click())
+  request.mockResolvedValueOnce(Response.json({ ...firstParty, status: 'awaiting_review', response_text: '乙' }))
+  await act(async () => host.querySelector('button')!.click())
+  expect(JSON.parse(String(request.mock.calls[2][1]?.body)).display_id).toBe(display.display_id)
+})
+
+it('links a saved task output without claiming a verdict, then updates after revocation and rebuild', async () => {
+  const path = '/api/learning/outcomes/tasks/11/artifacts'
+  const uri = 'https://example.org/repo/commit/abc'
+  const item = { submission_id: 'abc', artifact_ref: { uri }, criterion_version: 'v1',
+    artifact_status: 'artifact_verified_independence_unknown', result_verified: true, verification_passed: true, formal_pass: false }
+  const button = (label: string) => Array.from(host.querySelectorAll('button')).find(b => b.textContent === label)!
+  await render('/practice/11', { ...practice, retest: null })
+  request.mockResolvedValueOnce(Response.json({ items: [] }))
+  await act(async () => {
+    host.querySelector('summary')!.click()
+    await new Promise(resolve => setTimeout(resolve, 0))
+  })
+  await flushQuery()
+  const input = host.querySelector<HTMLInputElement>('input[type="url"]')!
+  await act(async () => { input.value = uri; Simulate.change(input) })
+  request.mockResolvedValueOnce(Response.json(item)).mockResolvedValueOnce(Response.json({ items: [item] }))
+  await act(async () => button('提交作品引用').click())
+  await flushQuery()
+  const post = request.mock.calls.find(([url, init]) => url === path && init?.method === 'POST')
+  expect(JSON.parse(String(post?.[1]?.body))).toEqual({ artifact_ref: uri, evaluation_id: 7 })
+  expect(host.textContent).toContain('作品已验证，独立性未知')
+  const after = { items: [{ ...item, revoked: true }] }
+  request.mockResolvedValueOnce(Response.json({ revoked: true })).mockResolvedValueOnce(Response.json(after))
+  await act(async () => button('撤回作品证据').click())
+  await flushQuery()
+  expect(host.textContent).toContain('已撤回')
+  expect(button('撤回作品证据')).toBeUndefined()
+  request.mockResolvedValueOnce(Response.json({ projected_evidence_rows: 0, skipped_revoked: 1 })).mockResolvedValueOnce(Response.json(after))
+  await act(async () => button('重建作品证据').click())
+  await flushQuery()
+  expect(host.textContent).toContain('已重建 0 条能力证据')
+  expect(request.mock.calls.filter(([, init]) => init?.method === 'POST').map(([url]) => url))
+    .toEqual([path, path + '/abc/revoke', path + '/rebuild'])
+})
+
+it('only offers manual review to administrators and defaults authorship and assistance to unknown', async () => {
+  await act(async () => root.render(<ArtifactReviewer />))
+  expect(host.querySelector('form')).toBeNull()
+  account.is_admin = true
+  await act(async () => root.render(<ArtifactReviewer />))
+  const form = host.querySelector('form')!
+  const code = 'a'.repeat(64)
+  for (const [key, value] of Object.entries({
+    submission: code, work: 'https://example.org/work/v1', review: 'https://example.org/review/3', version: 'v1', passed: 'yes',
+  })) (form.elements.namedItem(key) as HTMLInputElement).value = value
+  form.querySelector<HTMLInputElement>('input[value="task_result"]')!.checked = true
+  request.mockResolvedValueOnce(Response.json({ artifact_status: 'unverified_attribution', formal_pass: false }))
+  await act(async () => { Simulate.submit(form) })
+  expect(request.mock.calls[0][0]).toBe(`/api/learning/outcomes/artifacts/${code}/review`)
+  expect(JSON.parse(String(request.mock.calls[0][1]?.body))).toMatchObject({
+    author_attribution: 'unknown', assistance_level: 'unknown', covered_criteria: ['task_result'],
+    artifact_ref: 'https://example.org/work/v1', verification_passed: true,
+  })
 })
 
 it('does not revive a previously loaded question after leaving and reopening a skipped link', async () => {

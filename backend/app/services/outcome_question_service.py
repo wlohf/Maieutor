@@ -12,12 +12,13 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.models.concept import Concept, ConceptLink
+from app.models.concept import Concept, ConceptAlias, ConceptLink
 from app.models.goal import Goal, Task
 from app.models.material import Chapter, Material
 from app.models.outcome import GoalOutcomePolicy, OutcomeRetest
 from app.models.progress import OutputEvaluation
 from app.models.question import Question
+from app.services.cross_domain_transfer_service import prepare_interleaving_discrimination
 from app.utils.sync import _canonical_json
 
 FIRST_PARTY_OUTCOME = "first_party_outcome_v1"
@@ -106,7 +107,7 @@ def encode_question_transfer_metadata(
     *,
     explanation: str | None = None,
 ) -> str:
-    """Attach optional transfer metadata into ``Question.explanation`` without altering options/revision."""
+    """Encode a bank-side review. Imported explanation text alone cannot attest a review."""
     normalized = extract_question_transfer_metadata(None, source_metadata=metadata)
     payload = {
         "question_family": normalized["question_family"],
@@ -117,9 +118,26 @@ def encode_question_transfer_metadata(
         "tags_verified": normalized["tags_verified"],
         "metadata_source": normalized["metadata_source"],
     }
+    if payload["tags_verified"]:
+        payload["review_signature"] = _review_signature(payload)
     base = _TRANSFER_META_MARKER_RE.sub("", explanation or "").strip()
     marker = f"{TRANSFER_META_MARKER_PREFIX}{json.dumps(payload, ensure_ascii=False, sort_keys=True)}{TRANSFER_META_MARKER_SUFFIX}"
     return f"{base}\n{marker}" if base else marker
+
+
+def _review_signature(metadata: Mapping[str, Any]) -> str:
+    return hmac.digest(settings.SECRET_KEY.encode(), _canonical_json(
+        ["bank_review_v1", {**metadata, "constraints": sorted(metadata["constraints"])}],
+    ).encode(), "sha256").hex()
+
+
+def public_explanation(question: Question) -> str | None:
+    text = question.explanation
+    if not text:
+        return text
+    if _TRANSFER_META_MARKER_RE.search(text):
+        return _TRANSFER_META_MARKER_RE.sub("", text).strip() or None
+    return None if _parse_explanation_metadata(text) else text
 
 
 def extract_question_transfer_metadata(
@@ -149,7 +167,7 @@ def extract_question_transfer_metadata(
     # Unverified or model-suggested tags can NEVER claim verified novelty.
     tags_verified = bool(merged.get("tags_verified") is True and metadata_source not in _UNVERIFIED_TAG_SOURCES)
 
-    return {
+    normalized = {
         "question_family": question_family,
         "scenario_key": scenario_key,
         "constraints": constraints,
@@ -158,6 +176,25 @@ def extract_question_transfer_metadata(
         "tags_verified": tags_verified,
         "metadata_source": metadata_source,
     }
+    if question is not None and tags_verified:
+        proof = merged.get("review_signature")
+        if not isinstance(proof, str) or not hmac.compare_digest(proof.encode(), _review_signature(normalized).encode()):
+            normalized.update(tags_verified=False, metadata_source="unverified")
+    return normalized
+
+
+def outcome_question_revision(
+    user_id: int, material_id: int, content_hash: str | None, file_hash: str | None,
+    question: Question, metadata: Mapping[str, Any] | None = None,
+) -> str:
+    """One signed snapshot for listing, pinned retests and submission; preserve legacy bytes."""
+    parts = [user_id, material_id, content_hash, file_hash, question.chapter_id, question.id,
+             question.question_type, question.content, question.options, question.answer]
+    meta = metadata if metadata is not None else extract_question_transfer_metadata(question)
+    if (meta["criterion_version"] or meta["tags_verified"] or meta["question_family"] or meta["scenario_key"]
+            or meta["constraints"] or meta["method_hint_hidden"] is not None or meta["metadata_source"] != "none"):
+        parts.append({"transfer_v1": {**meta, "constraints": sorted(meta["constraints"])}})
+    return hmac.digest(settings.SECRET_KEY.encode(), _canonical_json(parts).encode(), "sha256").hex()
 
 
 @dataclass(frozen=True)
@@ -232,6 +269,7 @@ async def outcome_questions(
     policy: GoalOutcomePolicy | None,
     *,
     question_id: int | None = None,
+    question_ids: set[int] | None = None,
     limit: int | None = None,
     after_id: int = 0,
     lock_source: bool = False,
@@ -253,6 +291,8 @@ async def outcome_questions(
         query = query.where(Chapter.id == task.chapter_id)
     if question_id is not None:
         query = query.where(Question.id == question_id)
+    if question_ids is not None:
+        query = query.where(Question.id.in_(question_ids))
     if after_id:
         query = query.where(Question.id > after_id)
     if limit is not None:
@@ -269,14 +309,7 @@ async def outcome_questions(
             OutcomeQuestion(
                 question=question,
                 material_id=row_material_id,
-                revision=hmac.digest(
-                    settings.SECRET_KEY.encode("utf-8"),
-                    _canonical_json([
-                        user_id, row_material_id, content_hash, file_hash, question.chapter_id, question.id,
-                        question.question_type, question.content, question.options, question.answer,
-                    ]).encode("utf-8"),
-                    "sha256",
-                ).hex(),
+                revision=outcome_question_revision(user_id, row_material_id, content_hash, file_hash, question, meta),
                 has_answer_key=bool(
                     policy and policy.mode in _OBJECTIVE_MODES and configured_id == row_material_id
                     and question.question_type in OBJECTIVE_QUESTION_TYPES and question.answer and question.answer.strip()
@@ -291,6 +324,93 @@ async def outcome_questions(
             )
         )
     return results
+
+
+async def task_discrimination(
+    db: AsyncSession, uid: int, task: Task, goal: Goal, policy: GoalOutcomePolicy | None,
+) -> dict:
+    """C28: reuse already graded examples from a real within-task method confusion."""
+    unavailable = {"mode": "unavailable", "grants_mastery": False, "prompts": [], "worked_examples": []}
+    if not policy or policy.mode not in _OBJECTIVE_MODES:
+        return unavailable
+    reserved = select(OutcomeRetest.question_id).where(
+        OutcomeRetest.user_id == uid, OutcomeRetest.question_id.is_not(None),
+        OutcomeRetest.status.in_(("scheduled", "needs_question")),
+    )
+    # Limit the query to the current task, then recheck live bank revisions in one batch.
+    attempts = list(await db.scalars(select(OutputEvaluation).where(
+        OutputEvaluation.user_id == uid, OutputEvaluation.task_id == task.id,
+        OutputEvaluation.assessment_meta["flow"].as_string() == FIRST_PARTY_OUTCOME,
+        OutputEvaluation.grounding == "answer_key", OutputEvaluation.score.in_((0, 100)),
+        OutputEvaluation.source_ref["question_id"].as_integer().not_in(reserved),
+    ).order_by(OutputEvaluation.id.desc()).limit(60)))
+    qids = {a.source_ref["question_id"] for a in attempts}
+    if len(qids) < 2:
+        return unavailable
+    sources = await outcome_questions(db, uid, task, goal, policy, question_ids=qids)
+    by_id = {s.question.id: s for s in sources if s.has_answer_key and s.question.question_type == "fill_blank"}
+    links = (await db.execute(select(ConceptLink.target_id, Concept.id, Concept.name, Concept.domain_tag)
+        .join(Concept, Concept.id == ConceptLink.concept_id).where(
+            Concept.user_id == uid, Concept.review_status == "confirmed", ConceptLink.user_id == uid,
+            ConceptLink.target_type == "question", ConceptLink.target_id.in_(qids),
+        ))).all()
+    concepts = {}
+    for row in links:
+        # A new second link makes the old one-to-one mapping ambiguous.
+        concepts[row.target_id] = None if row.target_id in concepts else row
+    aliases: dict[int, set[str]] = {}
+    for cid, alias in await db.execute(select(ConceptAlias.concept_id, ConceptAlias.alias).where(
+        ConceptAlias.user_id == uid, ConceptAlias.concept_id.in_({row.id for row in links}),
+    )):
+        aliases.setdefault(cid, set()).add(alias)
+    methods = {}
+    mistakes = []
+    for attempt in attempts:
+        qid = attempt.source_ref["question_id"]
+        src, concept = by_id.get(qid), concepts.get(qid)
+        if (not src or src.revision != attempt.source_ref.get("revision") or not concept
+                or attempt.assessment_meta.get("concept_ids") != [concept.id]):
+            continue
+        question = src.question
+        names = {concept.name, *aliases.get(concept.id, ())}
+        answer = question.answer.strip()
+        explanation = public_explanation(question)
+        if len(answer) < 2 or answer.casefold() not in {n.casefold() for n in names} or not explanation:
+            continue
+        methods.setdefault(qid, {
+            "concept_id": concept.id, "method_id": f"concept-{concept.id}", "name": concept.name,
+            "discrimination_dimension": f"{question.chapter_id}:{concept.domain_tag or ''}",
+            "aliases": sorted(names), "worked_example": f"{question.content}\n{explanation}", "prompt": question.content,
+            "evaluation_id": attempt.id, "revision": src.revision,
+        })
+        if attempt.score == 0:
+            mistakes.append((qid, (attempt.output_text or "").strip().casefold()))
+    # Prefer a witnessed mistake. A reviewed family can also supply an
+    # explicit common dimension before the first method-selection error.
+    for qid, wrong in mistakes + [(key, None) for key in methods]:
+        a = methods[qid]
+        for other, b in methods.items():
+            if a["concept_id"] == b["concept_id"] or a["discrimination_dimension"] != b["discrimination_dimension"]:
+                continue
+            if wrong is None:
+                left, right = by_id[qid], by_id[other]
+                if not (left.tags_verified and right.tags_verified and left.question_family
+                        and left.question_family == right.question_family):
+                    continue
+            elif wrong not in {name.casefold() for name in b["aliases"]}:
+                continue
+            plan = await prepare_interleaving_discrimination(db, uid, [a, b])
+            refs = {spec["method_id"]: {"question_id": ident, "revision": spec["revision"],
+                                         "evaluation_id": spec["evaluation_id"]} for ident, spec in ((qid, a), (other, b))}
+            return {
+                "mode": plan["mode"], "grants_mastery": False,
+                "worked_examples": [{"method_name": row["method_name"], "worked_example": row["worked_example"],
+                                     **refs[row["method_id"]]} for row in plan["worked_examples"]],
+                "prompts": [{"prompt_text": row["visible_prompt"]["prompt_text"], "method_name_hidden": True,
+                             "task_instruction": row["visible_prompt"]["task_instruction"],
+                             **refs[row["expected_method_key"]]} for row in plan["prompts"]],
+            }
+    return unavailable
 
 
 async def question_concepts(db: AsyncSession, user_id: int, source: OutcomeQuestion) -> list[int]:

@@ -20,23 +20,28 @@ Pure domain helpers in the top section perform 0 DB, 0 LLM, 0 network, and 0 imp
 from __future__ import annotations
 
 import hashlib
+import hmac
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from fastapi import HTTPException
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.concept import Concept
+from app.config import settings
+from app.models.concept import Concept, ConceptLink
 from app.models.goal import Goal, Task
+from app.models.material import Chapter, Material
 from app.models.learner_model import LearnerEvidence
 from app.models.learning_event import EventCategory, LearningEvent
 from app.models.outcome import OutcomeRetest
 from app.models.progress import OutputEvaluation
 from app.services.learner_model_service import recompute_concept_state, record_evidence
+from app.services.evaluation_service import owned_task
+from app.services.projection_outbox_service import _lock_projection_users
 from app.services.learning_event_service import CanonicalEventType, record_learning_event
 from app.services.outcome_question_service import (
     FIRST_PARTY_OUTCOME,
@@ -57,6 +62,8 @@ EVIDENCE_DIMENSION_SET = frozenset(EVIDENCE_DIMENSIONS)
 
 STRICT_TRANSFER_METRIC_VERSION = "strict_transfer_v1"
 ARTIFACT_VERIFIED_EVENT = "artifact.verified"
+ARTIFACT_SUBMITTED_EVENT = "artifact.submitted"
+ARTIFACT_CRITERIA = ("task_result", "reproduction", "boundary_case")
 ARTIFACT_REVOKED_EVENT = "artifact.revoked"
 TRANSFER_EXPOSURE_EVENT = "transfer.exposure_recorded"
 ARTIFACT_SOURCE = "artifact_verification"
@@ -239,6 +246,8 @@ class ExposureHistoryRecord:
     source: str = "unknown"
     observed_at: datetime | None = None
     passed: bool | None = None
+    prompt_hash: str | None = None
+    template_hash: str | None = None
 
     @classmethod
     def from_any(cls, raw: ExposureHistoryRecord | Mapping[str, Any]) -> ExposureHistoryRecord:
@@ -356,6 +365,7 @@ def classify_transfer_attempt(
     history = [ExposureHistoryRecord.from_any(item) for item in (exposure_history or ())]
 
     prompt_norm = normalize_prompt_text(prompt_text)
+    prompt_hash = hashlib.sha256(prompt_norm.encode()).hexdigest() if prompt_norm else None
     template_fp = prompt_template_fingerprint(prompt_text)
 
     same_question_seen = False
@@ -374,7 +384,7 @@ def classify_transfer_attempt(
                 if rec.passed is True:
                     prior_passed_times.append(rec.observed_at)
         rec_prompt_norm = normalize_prompt_text(rec.prompt_text)
-        rec_template_fp = prompt_template_fingerprint(rec.prompt_text)
+        rec_template_fp = rec.template_hash or prompt_template_fingerprint(rec.prompt_text)
 
         if question_id is not None and rec.question_id is not None:
             if rec.question_id == question_id:
@@ -384,7 +394,7 @@ def classify_transfer_attempt(
             else:
                 if different_qid_from_prior is None:
                     different_qid_from_prior = True
-        if prompt_norm and rec_prompt_norm and prompt_norm == rec_prompt_norm:
+        if prompt_norm and (prompt_norm == rec_prompt_norm or prompt_hash == rec.prompt_hash):
             same_question_seen = True
             if rec.solution_exposed:
                 prior_solution_exposed = True
@@ -1071,6 +1081,9 @@ async def record_transfer_exposure(
     source: str = "lesson_exposure",
     observed_at: datetime | None = None,
     dedupe_key: str | None = None,
+    revision: str | None = None,
+    retest_id: int | None = None,
+    feedback_evaluation_id: int | None = None,
 ) -> dict[str, Any]:
     """Record an explicit prior exposure (prompt or key solution) for exposure-history checks."""
     uid = int(user_id)
@@ -1083,7 +1096,11 @@ async def record_transfer_exposure(
         "question_id": question_id,
         "question_family": _clean_str(question_family),
         "scenario_key": _clean_str(scenario_key),
-        "prompt_text": prompt_text[:4000] if isinstance(prompt_text, str) else None,
+        "revision": revision,
+        "retest_id": retest_id,
+        "feedback_evaluation_id": feedback_evaluation_id,
+        "prompt_hash": hashlib.sha256(normalize_prompt_text(prompt_text).encode()).hexdigest() if prompt_text else None,
+        "template_hash": prompt_template_fingerprint(prompt_text),
         "prompt_exposed": bool(prompt_exposed),
         "solution_exposed": bool(solution_exposed),
         "hint_exposure": _normalize_hint_exposure(hint_exposure),
@@ -1102,6 +1119,28 @@ async def record_transfer_exposure(
         occurred_at=occurred,
         event_category=EventCategory.PRACTICE,
     )
+
+
+def display_key(task_id: int, display_id: str, *, feedback: bool = False) -> str:
+    return f"{'feedback' if feedback else 'prompt'}:{task_id}:{display_id}"
+
+
+async def current_prompt_display(
+    db: AsyncSession, uid: int, task_id: int, source: dict, display_id: str,
+    retest_id: int | None, now: datetime,
+) -> int | None:
+    """Exclude only this attempt's fresh, prompt-only display, never an earlier solution."""
+    event = await db.scalar(select(LearningEvent).where(
+        LearningEvent.user_id == uid, LearningEvent.task_id == task_id,
+        LearningEvent.event_type == TRANSFER_EXPOSURE_EVENT, LearningEvent.source == EXPOSURE_SOURCE,
+        LearningEvent.dedupe_key == display_key(task_id, display_id),
+        LearningEvent.timestamp.between(now - timedelta(hours=2), now),
+    ))
+    data = event.event_data if event else {}
+    if (data.get("revision") == source.get("revision") and data.get("question_id") == source.get("question_id")
+            and data.get("retest_id") == retest_id and data.get("solution_exposed") is False):
+        return event.id
+    return None
 
 
 async def _owned_concept_ids(db: AsyncSession, user_id: int, capability_ids: Sequence[int]) -> list[int]:
@@ -1182,8 +1221,6 @@ async def query_exposure_history(
         meta = ev.assessment_meta if isinstance(ev.assessment_meta, dict) else {}
         if meta.get("flow") != FIRST_PARTY_OUTCOME:
             continue
-        if cutoff is not None and ev.created_at is not None and to_db_utc(ev.created_at) > cutoff:
-            continue
         src = ev.source_ref if isinstance(ev.source_ref, dict) else {}
         q_meta = extract_question_transfer_metadata(None, source_metadata=src)
         rec_caps = _clean_int_tuple(meta.get("concept_ids") or ())
@@ -1206,6 +1243,8 @@ async def query_exposure_history(
                 ev_observed = to_db_utc(datetime.fromisoformat(raw_submitted_at.replace("Z", "+00:00")))
             except ValueError:
                 pass
+        if cutoff is not None and ev_observed is not None and to_db_utc(ev_observed) > cutoff:
+            continue
         seen_eval_ids.add(int(ev.id))
         records.append(ExposureHistoryRecord(
             question_id=src.get("question_id"),
@@ -1316,6 +1355,7 @@ async def query_exposure_history(
             question_family=rec_family,
             scenario_key=rec_scenario,
             prompt_text=merged.get("prompt_text"),
+            prompt_hash=merged.get("prompt_hash"), template_hash=merged.get("template_hash"),
             prompt_exposed=bool(merged.get("prompt_exposed", True)),
             solution_exposed=bool(merged.get("solution_exposed", False)),
             hint_exposure=_normalize_hint_exposure(merged.get("hint_exposure")),
@@ -1649,6 +1689,7 @@ async def revoke_artifact_verification(
     *,
     reason: str | None = None,
     revoked_at: datetime | None = None,
+    task_id: int | None = None,
 ) -> dict[str, Any]:
     """Revoke a previously recorded artifact verification via append-only event & projection recompute.
 
@@ -1667,10 +1708,16 @@ async def revoke_artifact_verification(
         select(LearningEvent).where(
             LearningEvent.user_id == uid,
             LearningEvent.event_type == ARTIFACT_VERIFIED_EVENT,
+            LearningEvent.source == ARTIFACT_SOURCE,
             LearningEvent.dedupe_key == dedupe_key,
         )
     )
-    if original is None:
+    if original is None and task_id is not None:
+        original = await db.scalar(select(LearningEvent).where(
+            LearningEvent.user_id == uid, LearningEvent.event_type == ARTIFACT_SUBMITTED_EVENT,
+            LearningEvent.source == ARTIFACT_SOURCE, LearningEvent.dedupe_key == dedupe_key,
+        ))
+    if original is None or (task_id is not None and original.task_id != task_id):
         raise HTTPException(404, "作品核验记录不存在")
 
     existing_revoke = await db.scalar(
@@ -1762,6 +1809,7 @@ async def rebuild_artifact_projections(
     user_id: int,
     *,
     capability_ids: Sequence[int] | None = None,
+    task_id: int | None = None,
     as_of: datetime | None = None,
 ) -> dict[str, Any]:
     """Deterministically rebuild derived artifact LearnerEvidence & UserConceptState from ledger events."""
@@ -1769,14 +1817,15 @@ async def rebuild_artifact_projections(
     await lock_user_mutation(db, uid)
     scoped_caps = set(await _owned_concept_ids(db, uid, capability_ids)) if capability_ids is not None else None
 
+    ledger = select(LearningEvent).where(LearningEvent.user_id == uid, LearningEvent.source == ARTIFACT_SOURCE)
+    if task_id is not None:
+        ledger = ledger.where(LearningEvent.task_id == task_id)
     verified_events = list(await db.scalars(
-        select(LearningEvent)
-        .where(LearningEvent.user_id == uid, LearningEvent.event_type == ARTIFACT_VERIFIED_EVENT)
+        ledger.where(LearningEvent.event_type == ARTIFACT_VERIFIED_EVENT)
         .order_by(LearningEvent.timestamp.asc(), LearningEvent.id.asc())
     ))
     revoked_events = list(await db.scalars(
-        select(LearningEvent)
-        .where(LearningEvent.user_id == uid, LearningEvent.event_type == ARTIFACT_REVOKED_EVENT)
+        ledger.where(LearningEvent.event_type == ARTIFACT_REVOKED_EVENT)
         .order_by(LearningEvent.timestamp.asc(), LearningEvent.id.asc())
     ))
     revoked_submissions = {
@@ -1791,6 +1840,8 @@ async def rebuild_artifact_projections(
     )
     if scoped_caps is not None:
         del_stmt = del_stmt.where(LearnerEvidence.concept_id.in_(scoped_caps))
+    if task_id is not None:
+        del_stmt = del_stmt.where(LearnerEvidence.source_event_id.in_([ev.id for ev in verified_events]))
     affected_concepts: set[int] = {int(cid) for cid in (await db.scalars(del_stmt)).all()}
 
     delete_clause = delete(LearnerEvidence).where(
@@ -1799,6 +1850,8 @@ async def rebuild_artifact_projections(
     )
     if scoped_caps is not None:
         delete_clause = delete_clause.where(LearnerEvidence.concept_id.in_(scoped_caps))
+    if task_id is not None:
+        delete_clause = delete_clause.where(LearnerEvidence.source_event_id.in_([ev.id for ev in verified_events]))
     await db.execute(delete_clause)
     await db.flush()
 
@@ -1900,20 +1953,23 @@ async def list_artifact_verifications(
     *,
     scope_key: str | None = None,
     goal_id: int | None = None,
+    task_id: int | None = None,
     capability_id: int | None = None,
     include_revoked: bool = False,
 ) -> list[dict[str, Any]]:
     """List artifact verification records with append-only revocation status joined at read time."""
     uid = int(user_id)
-    verified_events = list(await db.scalars(
-        select(LearningEvent)
-        .where(LearningEvent.user_id == uid, LearningEvent.event_type == ARTIFACT_VERIFIED_EVENT)
-        .order_by(LearningEvent.timestamp.asc(), LearningEvent.id.asc())
-    ))
+    ledger = select(LearningEvent).where(LearningEvent.user_id == uid, LearningEvent.source == ARTIFACT_SOURCE)
+    if task_id is not None:
+        ledger = ledger.where(LearningEvent.task_id == task_id)
+    if goal_id is not None:
+        ledger = ledger.where(LearningEvent.goal_id == goal_id)
+    kinds = [ARTIFACT_VERIFIED_EVENT] if task_id is None else [ARTIFACT_SUBMITTED_EVENT, ARTIFACT_VERIFIED_EVENT]
+    versions = await db.scalars(ledger.where(LearningEvent.event_type.in_(kinds)).order_by(LearningEvent.id))
+    verified_events = {ev.dedupe_key: ev for ev in versions}.values()
     revoked_map: dict[str, int] = {}
     for rev in (await db.scalars(
-        select(LearningEvent)
-        .where(LearningEvent.user_id == uid, LearningEvent.event_type == ARTIFACT_REVOKED_EVENT)
+        ledger.where(LearningEvent.event_type == ARTIFACT_REVOKED_EVENT)
     )).all():
         sub_id = str((rev.event_data or {}).get("submission_id") or "")
         if sub_id:
@@ -1939,3 +1995,89 @@ async def list_artifact_verifications(
             "revocation_event_id": revoked_map.get(sub_id),
         })
     return items
+
+
+async def _task_review_basis(db: AsyncSession, uid: int, task: Task) -> tuple[str, list[int]]:
+    # Do not infer ability from the learner's rubric, evaluation score or link text.
+    caps = list(await db.scalars(select(Concept.id).join(ConceptLink, ConceptLink.concept_id == Concept.id)
+        .join(Chapter, Chapter.id == ConceptLink.target_id).join(Material, Material.id == Chapter.material_id)
+        .where(Concept.user_id == uid, Concept.review_status == "confirmed", ConceptLink.user_id == uid,
+               ConceptLink.target_type == "chapter", Chapter.id == task.chapter_id, Material.user_id == uid)
+        .order_by(Concept.id).limit(2))) if task.chapter_id else []
+    if len(caps) != 1:
+        caps = []
+    basis = [task.goal_id, task.id, task.chapter_id, task.title, task.description, ARTIFACT_CRITERIA, caps]
+    return "task-v1-" + hashlib.sha256(_canonical_json(basis).encode()).hexdigest()[:20], caps
+
+
+async def submit_task_artifact(
+    db: AsyncSession, uid: int, task_id: int, *, artifact_ref: str, evaluation_id: int | None,
+) -> dict:
+    """Keep the versioned work reference separate from both AI feedback and the later verdict."""
+    await lock_user_mutation(db, uid)
+    task, goal = await owned_task(db, uid, task_id)
+    if evaluation_id is not None and not await db.scalar(select(OutputEvaluation.id).where(
+        OutputEvaluation.id == evaluation_id, OutputEvaluation.task_id == task.id, OutputEvaluation.user_id == uid,
+        OutputEvaluation.output_text.is_not(None),
+    )):
+        raise HTTPException(404, "本任务的产出记录不存在")
+    version, caps = await _task_review_basis(db, uid, task)
+    sid = hmac.digest(settings.SECRET_KEY.encode(), _canonical_json(
+        ["artifact_submission_v1", uid, task_id, artifact_ref],
+    ).encode(), "sha256").hex()
+    payload = {
+        "submission_id": sid, "scope_key": f"task:{task_id}", "task_id": task_id, "goal_id": goal.id,
+        "capability_ids": caps, "artifact_ref": {"uri": artifact_ref, "evaluation_id": evaluation_id},
+        "artifact_status": "awaiting_review", "formal_pass": False, "criterion_version": version,
+        "total_criteria": list(ARTIFACT_CRITERIA), "result_verified": False, "independence_status": "unknown",
+    }
+    record = await record_learning_event(db, uid, ARTIFACT_SUBMITTED_EVENT, source=ARTIFACT_SOURCE,
+        goal_id=goal.id, task_id=task.id, payload=payload, dedupe_key=f"artifact_submission:{sid}",
+        event_category=EventCategory.PRACTICE)
+    if record["payload"] != payload:
+        raise HTTPException(409, "该作品已提交，请使用新版本的作品引用")
+    items = await list_artifact_verifications(db, uid, task_id=task.id, include_revoked=True)
+    return next(item for item in items if item["submission_id"] == sid)
+
+
+async def review_task_artifact(
+    db: AsyncSession, reviewer_id: int, sid: str, *, criterion_version: str, review_ref: str, artifact_ref: str,
+    covered_criteria: Sequence[str], verification_passed: bool, author_attribution: str, assistance_level: str,
+) -> dict:
+    """Called only by the authenticated reviewer endpoint with the owner's opaque submission code."""
+    original = await db.scalar(select(LearningEvent).where(
+        LearningEvent.source == ARTIFACT_SOURCE, LearningEvent.event_type == ARTIFACT_SUBMITTED_EVENT,
+        LearningEvent.dedupe_key == f"artifact_submission:{sid}",
+    ))
+    if original is None:
+        raise HTTPException(404, "作品提交不存在")
+    uid = original.user_id
+    if reviewer_id == uid:
+        raise HTTPException(403, "不能核验自己的作品")
+    await _lock_projection_users(db, [uid])
+    await lock_user_mutation(db, uid)
+    task, goal = await owned_task(db, uid, original.task_id)
+    data = original.event_data
+    if artifact_ref != data["artifact_ref"]["uri"]:
+        raise HTTPException(409, "作品版本与原始提交不一致")
+    version, caps = await _task_review_basis(db, uid, task)
+    if version != criterion_version or version != data["criterion_version"] or original.goal_id != goal.id:
+        raise HTTPException(409, "作品验收条件已变更")
+    if await db.scalar(select(LearningEvent.id).where(
+        LearningEvent.user_id == uid, LearningEvent.event_type == ARTIFACT_REVOKED_EVENT,
+        LearningEvent.dedupe_key == f"artifact_revoked:{sid}",
+    )):
+        raise HTTPException(409, "该作品已撤回")
+    if not set(covered_criteria).issubset(ARTIFACT_CRITERIA):
+        raise HTTPException(422, "只能核验本任务的既定判据")
+    ref = {**data["artifact_ref"], "reviewer_id": reviewer_id, "review_ref": review_ref,
+           "submission_event_id": original.id}
+    if review_ref == ref["uri"]:
+        raise HTTPException(422, "请提供独立的核验记录引用")
+    return await record_artifact_verification(
+        db, uid, scope_key=data["scope_key"], goal_id=goal.id, task_id=task.id, capability_ids=caps,
+        artifact_ref=ref, submission_id=sid, criterion_version=version, verifier_source="human_rubric_review",
+        covered_criteria=[key for key in ARTIFACT_CRITERIA if key in covered_criteria], total_criteria=ARTIFACT_CRITERIA,
+        verification_passed=verification_passed, author_attribution=author_attribution,
+        assistance_level=assistance_level, observed_at=utc_now_db(),
+    )

@@ -5,25 +5,23 @@ tasks complete, and never promotes an AI oral score into engineering mastery.
 """
 from __future__ import annotations
 
-import hmac
 import json
 import re
 from collections import defaultdict
 from datetime import date, timedelta
 from types import SimpleNamespace
 from typing import Sequence
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import load_only
 
-from app.config import settings
 from app.models.goal import Goal, Task
 from app.models.progress import OutputEvaluation
 from app.models.outcome import GoalOutcomePolicy, OutcomeRetest
 from app.models.material import Chapter, Material
 from app.models.question import Question
-from app.services.outcome_question_service import FIRST_PARTY_OUTCOME, retest_question
-from app.utils.sync import _canonical_json
+from app.models.concept import Concept, ConceptLink
+from app.services.outcome_question_service import OBJECTIVE_QUESTION_TYPES, _OBJECTIVE_MODES
+from app.services.outcome_question_service import FIRST_PARTY_OUTCOME, outcome_question_revision, retest_question
 from app.utils.utc import utc_today
 
 ASSESSMENT_MODES = frozenset({"goal_based", "interview", "past_exam", "practice", "source_based"})
@@ -322,6 +320,7 @@ async def batch_retest_readiness(
                 Task.parent_task_id,
                 Task.title,
                 Task.sync_version,
+                Task.planned_date,
                 Task.status,
                 Task.completed_at,
                 Task.planning_idempotency_key,
@@ -369,6 +368,7 @@ async def batch_retest_readiness(
                     "id": t.id,
                     "title": t.title,
                     "sync_version": t.sync_version,
+                    "planned_date": t.planned_date.isoformat() if t.planned_date else None,
                     "completed": t.status == "completed" and t.completed_at is not None,
                 }
                 for t in remedials
@@ -399,16 +399,11 @@ async def batch_live_retest_question_ids(
     user_id = eligible[0].user_id
     live_ids: set[int] = set()
 
-    # Split into non-first-party pinned, first-party pinned, and unpinned first-party
+    # Imported questions retain their legacy pin check. All first-party questions
+    # share the same policy, exposure and concept filters as the single-row path.
+    eligible = [r for r in eligible if r.user_id == user_id]
     non_fp = [r for r in eligible if (r.source_ref or {}).get("flow") != FIRST_PARTY_OUTCOME]
-    fp_pinned = [
-        r for r in eligible
-        if (r.source_ref or {}).get("flow") == FIRST_PARTY_OUTCOME and r.question_id is not None
-    ]
-    fp_unpinned = [
-        r for r in eligible
-        if (r.source_ref or {}).get("flow") == FIRST_PARTY_OUTCOME and r.question_id is None
-    ]
+    first_party = [r for r in eligible if (r.source_ref or {}).get("flow") == FIRST_PARTY_OUTCOME]
 
     # 1. Non-first-party pinned questions (1 batched query)
     qids_non_fp = {r.question_id for r in non_fp if r.question_id and r.question_text}
@@ -430,107 +425,97 @@ async def batch_live_retest_question_ids(
             if r.question_id and r.question_text and content_by_qid.get(r.question_id) == r.question_text:
                 live_ids.add(r.id)
 
-    # 2. First-party pinned questions (constant 4 batched queries regardless of N!)
-    if fp_pinned:
-        goal_ids = {r.goal_id for r in fp_pinned}
-        task_ids = {r.task_id for r in fp_pinned}
-        eval_ids = {r.evaluation_id for r in fp_pinned}
-        qids_fp = {r.question_id for r in fp_pinned if r.question_id is not None}
-
-        policies = {
-            p.goal_id: p
-            for p in (
-                await db.scalars(
-                    select(GoalOutcomePolicy).where(
-                        GoalOutcomePolicy.user_id == user_id,
-                        GoalOutcomePolicy.goal_id.in_(goal_ids),
-                    )
-                )
-            ).all()
-        }
-        eval_rows = (
-            await db.execute(
-                select(
-                    OutputEvaluation.id,
-                    OutputEvaluation.task_id,
-                    OutputEvaluation.assessment_meta,
-                    OutputEvaluation.source_ref,
-                    Task.goal_id,
-                    Task.chapter_id,
-                    Goal.material_id,
-                )
-                .join(Task, Task.id == OutputEvaluation.task_id)
-                .join(Goal, Goal.id == Task.goal_id)
-                .where(
-                    OutputEvaluation.user_id == user_id,
-                    Goal.user_id == user_id,
-                    OutputEvaluation.id.in_(eval_ids),
-                    Task.id.in_(task_ids),
-                    Goal.id.in_(goal_ids),
-                )
-            )
-        ).all()
-        eval_map = {row.id: row for row in eval_rows}
-
-        q_details = (
-            await db.execute(
-                select(
-                    Question.id,
-                    Question.chapter_id,
-                    Question.question_type,
-                    Question.content,
-                    Question.options,
-                    Question.answer,
-                    Chapter.material_id,
-                    Material.content_hash,
-                    Material.file_hash,
-                )
-                .join(Chapter, Chapter.id == Question.chapter_id)
-                .join(Material, Material.id == Chapter.material_id)
-                .where(
-                    Question.user_id == user_id,
-                    Material.user_id == user_id,
-                    Question.id.in_(qids_fp),
-                )
-            )
-        ).all()
-        q_map = {q.id: q for q in q_details}
-
-        for r in fp_pinned:
-            ev = eval_map.get(r.evaluation_id)
-            pol = policies.get(r.goal_id)
-            q = q_map.get(r.question_id)
-            if not ev or not pol or not q:
-                continue
-            if ev.task_id != r.task_id or ev.goal_id != r.goal_id:
-                continue
-            meta = ev.assessment_meta or {}
-            if meta.get("flow") != FIRST_PARTY_OUTCOME or not ev.source_ref:
-                continue
-            allowed_mid = pol.source_material_id or ev.material_id
-            if allowed_mid is not None and q.material_id != allowed_mid:
-                continue
-            if ev.chapter_id is not None and pol.source_material_id is None and q.chapter_id != ev.chapter_id:
-                continue
-            if r.question_text != (q.content or "")[:4000]:
-                continue
-            rev = hmac.digest(
-                settings.SECRET_KEY.encode("utf-8"),
-                _canonical_json([
-                    user_id, q.material_id, q.content_hash, q.file_hash,
-                    q.chapter_id, q.id, q.question_type, q.content, q.options, q.answer,
-                ]).encode("utf-8"),
-                "sha256",
-            ).hex()
-            if rev == (r.source_ref or {}).get("revision"):
-                live_ids.add(r.id)
-
-    # 3. Rare unpinned first-party retests (e.g. status == "needs_question"): keep exact fallback
-    for r in fp_unpinned:
-        if await live_retest_question(db, r):
-            live_ids.add(r.id)
+    if first_party:
+        live_ids.update(await _available_variants(db, user_id, first_party))
 
     return live_ids
+
+
+async def _available_variants(db: AsyncSession, uid: int, rows: Sequence[OutcomeRetest]) -> set[int]:
+    """Batch the same ownership, exposure and concept rules as retest_question.
+
+    Only decide readiness here. The submission still pins and verifies the exact
+    question under the ordinary domain lock.
+    """
+    originals = (await db.execute(select(
+        OutputEvaluation.id, OutputEvaluation.task_id, Task.goal_id, Task.chapter_id,
+        OutputEvaluation.source_ref, OutputEvaluation.assessment_meta, GoalOutcomePolicy.source_material_id,
+    ).select_from(OutputEvaluation).join(Task, Task.id == OutputEvaluation.task_id)
+        .join(Goal, Goal.id == Task.goal_id).join(GoalOutcomePolicy, GoalOutcomePolicy.goal_id == Goal.id)
+        .where(OutputEvaluation.user_id == uid, Goal.user_id == uid, GoalOutcomePolicy.user_id == uid,
+               GoalOutcomePolicy.mode.in_(_OBJECTIVE_MODES), GoalOutcomePolicy.source_material_id.is_not(None),
+               OutputEvaluation.id.in_([r.evaluation_id for r in rows])))).all()
+    sources = {o.id: o for o in originals if o.source_ref and (o.assessment_meta or {}).get("flow") == FIRST_PARTY_OUTCOME}
+    if not sources:
+        return set()
+    mids = {o.source_material_id for o in sources.values()}
+    seen_ids, seen_text = defaultdict(set), defaultdict(set)
+    for mid, qid, text in await db.execute(select(
+        OutputEvaluation.material_id,
+        OutputEvaluation.source_ref["question_id"].as_integer(),
+        OutputEvaluation.source_ref["question_text"].as_string(),
+    ).where(OutputEvaluation.user_id == uid, OutputEvaluation.material_id.in_(mids),
+            OutputEvaluation.assessment_meta["flow"].as_string() == FIRST_PARTY_OUTCOME)):
+        seen_ids[mid].add(qid)
+        if text:
+            seen_text[mid].add(" ".join(text.casefold().split()))
+    reserved = defaultdict(set)
+    for task, qid, eid in await db.execute(select(OutcomeRetest.task_id, OutcomeRetest.question_id,
+                                                OutcomeRetest.evaluation_id).where(
+            OutcomeRetest.user_id == uid, OutcomeRetest.task_id.in_([r.task_id for r in rows]),
+            OutcomeRetest.question_id.is_not(None))):
+        reserved[task, qid].add(eid)
+    pool = defaultdict(list)
+    pinned = {r.question_id for r in rows if r.question_id}
+    unpinned_mids = {sources[r.evaluation_id].source_material_id for r in rows
+                     if not r.question_id and r.evaluation_id in sources}
+    revisions = {}
+    for q, mid, content_hash, file_hash in await db.execute(select(
+        Question, Material.id, Material.content_hash, Material.file_hash,
+    ).select_from(Question).join(Chapter, Chapter.id == Question.chapter_id)
+        .join(Material, Material.id == Chapter.material_id)
+        .where(Material.user_id == uid, Material.id.in_(mids), Question.user_id == uid,
+               or_(Material.id.in_(unpinned_mids), Question.id.in_(pinned)),
+               Question.question_type.in_(OBJECTIVE_QUESTION_TYPES), func.trim(Question.answer) != "")):
+        normalized = " ".join(q.content.casefold().split())
+        if q.answer.strip() and q.id not in seen_ids[mid] and normalized not in seen_text[mid]:
+            pool[mid].append((q.chapter_id, q.id, normalized))
+            if q.id in pinned:
+                revisions[q.id] = (q.content[:4000], outcome_question_revision(uid, mid, content_hash, file_hash, q))
+    if not pool:
+        return set()
+    links = defaultdict(set)
+    for kind, target, cid in await db.execute(select(
+        ConceptLink.target_type, ConceptLink.target_id, ConceptLink.concept_id,
+    ).join(Concept, Concept.id == ConceptLink.concept_id).where(
+        ConceptLink.user_id == uid, Concept.user_id == uid, Concept.review_status == "confirmed",
+        or_((ConceptLink.target_type == "question") & ConceptLink.target_id.in_(
+            select(Question.id).join(Chapter).where(Chapter.material_id.in_(mids), Question.user_id == uid)),
+            (ConceptLink.target_type == "chapter") & ConceptLink.target_id.in_(
+                select(Chapter.id).where(Chapter.material_id.in_(mids)))))):
+        links[kind, target].add(cid)
+    live = set()
+    for r in rows:
+        original = sources.get(r.evaluation_id)
+        if not original or (original.task_id, original.goal_id) != (r.task_id, r.goal_id):
+            continue
+        required = set(original.assessment_meta.get("concept_ids") or ())
+        prior = original.source_ref
+        prompt = " ".join((prior.get("question_text") or "").casefold().split())
+        for chapter, qid, text in pool[original.source_material_id]:
+            if original.chapter_id is not None and original.chapter_id != chapter:
+                continue
+            if r.question_id and (qid != r.question_id or revisions.get(qid) != (
+                    r.question_text, r.source_ref.get("revision"))):
+                continue
+            if reserved[r.task_id, qid] - {r.evaluation_id} or qid == prior.get("question_id") or text == prompt:
+                continue
+            direct = links["question", qid]
+            fallback = links["chapter", chapter]
+            if not required or required.intersection(direct or (fallback if len(fallback) == 1 else ())):
+                live.add(r.id)
+                break
+    return live
 
 
 def retest_data(row: OutcomeRetest) -> dict:

@@ -13,6 +13,7 @@ import { getInterviewQuestionForNode, type InterviewQuestion } from '../roadmap/
 import { InterviewAssessmentFields } from './InterviewAssessmentFields'
 import { InterviewRemediationPanel } from './InterviewRemediationPanel'
 import { OutcomeRemediationActions } from './OutcomeRemediationActions'
+import { TaskArtifacts } from './TaskArtifacts'
 import {
   EMPTY_INTERVIEW_DRAFT, buildInterviewAssessmentInput, clearInterviewCheckDraft,
   isInterviewResult, readInterviewCheckDraft, saveInterviewCheckDraft,
@@ -324,6 +325,8 @@ export function EvalDialog({
             <FeedbackGroup kind="good" icon={<CircleCheck />} title="做得好的" items={result.strengths} />
             <FeedbackGroup kind="gap" icon={<CircleDashed />} title="还缺的" items={result.gaps} />
             <FeedbackGroup kind="next" icon={<Lightbulb />} title="下一步" items={result.next_actions} />
+            {result.evaluation_id && task?._serverId === result.task_id &&
+              <TaskArtifacts key={`${uid}:${result.evaluation_id}`} taskId={result.task_id} evaluationId={result.evaluation_id} />}
             {!passed && task?.goal_id && result.evaluation_id != null && result.next_actions?.length > 0 && (
               <OutcomeRemediationActions key={'outcome-' + result.evaluation_id}
                 goalId={task.goal_id} evaluationId={result.evaluation_id}

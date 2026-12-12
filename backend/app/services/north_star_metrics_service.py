@@ -170,6 +170,7 @@ async def learning_quality(db, uid, start, end, events):
     strict_samples = strict_passed = 0
     strict_unknown_novelty = strict_non_novel_variant = strict_unverified_or_assisted = 0
     seen_strict_keys: set[str] = set()
+    seen_scenarios: set[tuple] = set()
     moves = defaultdict(list)
     for event in events:
         if event.event_type != "ai.question.asked" or event.source != "event_tracker":
@@ -182,7 +183,8 @@ async def learning_quality(db, uid, start, end, events):
     by_strategy = defaultdict(lambda: {"checks": 0, "passed": 0})
     last_fact = {}
 
-    def _classify_strict_transfer(source_id: Any, merged_payload: dict[str, Any], passed_flag: bool | None) -> None:
+    def _classify_strict_transfer(source_id: Any, merged_payload: dict[str, Any], passed_flag: bool | None,
+                                  goal_id: int | None) -> None:
         nonlocal strict_samples, strict_passed, strict_unknown_novelty
         nonlocal strict_non_novel_variant, strict_unverified_or_assisted
         attempt_key = str(merged_payload.get("attempt_id") or source_id or "").strip()
@@ -193,6 +195,34 @@ async def learning_quality(db, uid, start, end, events):
         if merged_payload.get("revoked") is True:
             return
         seen_strict_keys.add(attempt_key)
+
+        # K09 persists the actual classification at answer time. Never reconstruct
+        # novelty from today's bank, a successful score, or a different question ID.
+        if "novelty_status" in merged_payload:
+            novelty = merged_payload.get("novelty_status")
+            if novelty in ("original", "same_family_variant", "exposed_prior"):
+                strict_non_novel_variant += 1
+                return
+            if novelty != "unfamiliar_verified" or merged_payload.get("exposure_checked") is not True:
+                strict_unknown_novelty += 1
+                return
+            caps = merged_payload.get("concept_ids") or merged_payload.get("capability_ids")
+            scenario = merged_payload.get("scenario_key")
+            if (not isinstance(caps, list) or not caps or not all(type(cid) is int for cid in caps)
+                    or not isinstance(scenario, str) or not scenario.strip()
+                    or not merged_payload.get("criterion_version")
+                    or merged_payload.get("strict_unfamiliar_eligible") is not True
+                    or merged_payload.get("normal_independent_verified") is not True
+                    or merged_payload.get("hint_exposure") != "none" or passed_flag is None
+                    or merged_payload.get("strict_unfamiliar_transfer") is not passed_flag):
+                strict_unverified_or_assisted += 1
+                return
+            key = (goal_id, tuple(sorted(caps)), scenario.strip().casefold())
+            if key not in seen_scenarios:
+                seen_scenarios.add(key)
+                strict_samples += 1
+                strict_passed += int(passed_flag)
+            return
 
         raw_level = str(
             merged_payload.get("transfer_level")
@@ -233,8 +263,8 @@ async def learning_quality(db, uid, start, end, events):
     for fact in facts:
         payload = fact.payload or {}
         event_data = fact.event_data if isinstance(fact.event_data, dict) else {}
-        merged_strict = {**event_data, **payload}
-        _classify_strict_transfer(fact.source_event_id, merged_strict, fact.score == 1)
+        if "novelty_status" not in event_data:
+            _classify_strict_transfer(fact.source_event_id, {**event_data, **payload}, fact.score == 1, fact.goal_id)
 
         qid = (payload.get("question_ref") or {}).get("question_id")
         if payload.get("hint_exposure") != "none" or not qid:
@@ -261,10 +291,10 @@ async def learning_quality(db, uid, start, end, events):
             previous.pop(key, None)
 
     for event in events:
-        if _event_type(event) != CanonicalEventType.OUTCOME_OBJECTIVE_ASSESSED:
+        if _event_type(event) != CanonicalEventType.OUTCOME_OBJECTIVE_ASSESSED or event.source != "first_party_outcome":
             continue
         ev_payload = _event_payload(event)
-        if not (ev_payload.get("transfer_level") or ev_payload.get("scenario_novelty")):
+        if not (ev_payload.get("novelty_status") or ev_payload.get("transfer_level") or ev_payload.get("scenario_novelty")):
             continue
         passed_raw = ev_payload.get("passed")
         if passed_raw is None and ev_payload.get("score") is not None:
@@ -275,7 +305,8 @@ async def learning_quality(db, uid, start, end, events):
         _classify_strict_transfer(
             event.id,
             ev_payload,
-            bool(passed_raw) if passed_raw is not None else None,
+            passed_raw if isinstance(passed_raw, bool) else None,
+            event.goal_id,
         )
 
     reservations = tokens = reconciled = 0
@@ -602,6 +633,10 @@ async def build_north_star_metrics(
     return {
         "definitions_version": METRIC_DEFINITIONS_VERSION,
         "learning_quality": await learning_quality(db, user_id, start_at, end_at, window_events),
+        "cold_start_diagnostics": await _cold_start_from_events(
+            db, user_id, start_at, end_at, days, metric_zone,
+            [event for event in events if _event_timestamp(event, zone=metric_zone) >= start_at - timedelta(days=7)],
+        ),
         "generated_at": end_at.replace(tzinfo=metric_zone).isoformat(),
         "period": {
             "start_at": start_at.replace(tzinfo=metric_zone).isoformat(),
@@ -1485,11 +1520,6 @@ async def build_cold_start_diagnostics(
       always return ``None``; user redirect or missing post-test is NEVER labeled
       as failure.
     """
-    from app.models.agent import AgentJob
-    from app.models.material import Material
-    from app.models.outcome import GoalOutcomePolicy, OutcomeRetest
-    from app.models.question import Question
-
     if days < 1 or days > 90:
         raise ValueError("days 必须在 1 到 90 之间")
     clean_tz = validate_metric_time_zone(time_zone)
@@ -1514,6 +1544,19 @@ async def build_cold_start_diagnostics(
         if _event_timestamp(ev, zone=metric_zone) is not None
     ]
 
+    return await _cold_start_from_events(db, user_id, start_at, end_at, days, metric_zone, events)
+
+
+async def _cold_start_from_events(
+    db: AsyncSession, user_id: int, start_at: datetime, end_at: datetime, days: int,
+    metric_zone: ZoneInfo, events: list[LearningEvent],
+) -> dict[str, Any]:
+    from app.models.agent import AgentJob
+    from app.models.material import Material
+    from app.models.outcome import GoalOutcomePolicy, OutcomeRetest
+    from app.models.question import Question
+
+    clean_tz = metric_zone.key
     materials = list(
         (
             await db.execute(
@@ -1576,7 +1619,8 @@ async def build_cold_start_diagnostics(
     has_exam_policy = (
         await db.scalar(
             select(GoalOutcomePolicy.id)
-            .where(GoalOutcomePolicy.user_id == user_id, GoalOutcomePolicy.mode == "exam")
+            .where(GoalOutcomePolicy.user_id == user_id, GoalOutcomePolicy.mode.in_(("exam", "past_exam", "source_based")),
+                   GoalOutcomePolicy.source_material_id.is_not(None))
             .limit(1)
         )
     ) is not None
