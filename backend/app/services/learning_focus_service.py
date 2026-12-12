@@ -6,20 +6,20 @@ from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.goal import Goal, Task
 from app.models.outcome import OutcomeRetest
 from app.models.progress import OutputEvaluation
 from app.models.coach import CoachNudge
-from app.models.concept import Concept, ConceptEdge
+from app.models.concept import Concept, ConceptEdge, ConceptLink
 from app.models.chapter_quiz import ChapterQuizAttempt
 from app.services.learning_session_context import LearningScopeNotFound, _goal_view, _version, _label
 from app.services.learning_recommendation_service import compute_active_focus
-from app.models.material import Material
+from app.models.material import Chapter
 from app.services.handoff_refinement import current_handoff
-from app.services.learning_candidates import chapter_candidate, due_candidate
+from app.services.learning_candidates import chapter_candidate, due_candidate, goal_material_ids
 from app.services.learning_handoff_service import resolve_handoff_scope
 from app.services.outcome_service import live_retest_question, retest_readiness
 from app.services.coach_redline_service import guard_generated_copy
@@ -69,7 +69,7 @@ def _hook(role, ident, title, prompt, evidence, concept=None, commitment=None, n
             "commitment_id": commitment, "nudge_id": nudge}
 
 
-async def _hooks(db, uid, moment, primary, retest, *, prefer_check=False):
+async def _hooks(db, uid, moment, primary, retest, *, material_ids, prefer_check=False):
     from app.services.study_brief_prep_service import load_valid_prepared_hooks, consumed_hook_ids
     prepared = await load_valid_prepared_hooks(db, uid, {"primary_focus": primary}, moment)
     selected = {h["role"]: h for h in prepared}
@@ -85,12 +85,21 @@ async def _hooks(db, uid, moment, primary, retest, *, prefer_check=False):
         return hook if hook and hook["hook_id"] not in consumed else None
     concepts = list(await db.scalars(select(Concept).where(
         Concept.user_id == uid, Concept.review_status == "confirmed").order_by(Concept.id)))
-    evaluations = list(await db.scalars(select(OutputEvaluation).where(
+    goal_id = primary.get("goal_id")
+    evaluations_query = select(OutputEvaluation).where(
         OutputEvaluation.user_id == uid, OutputEvaluation.created_at >= moment - timedelta(days=7),
-        OutputEvaluation.created_at <= moment).order_by(OutputEvaluation.created_at.desc(), OutputEvaluation.id.desc())))
-    quizzes = list(await db.scalars(select(ChapterQuizAttempt).where(
+        OutputEvaluation.created_at <= moment)
+    quizzes_query = select(ChapterQuizAttempt).where(
         ChapterQuizAttempt.user_id == uid, ChapterQuizAttempt.submitted_at >= moment - timedelta(days=7),
-        ChapterQuizAttempt.submitted_at <= moment).order_by(ChapterQuizAttempt.submitted_at.desc())))
+        ChapterQuizAttempt.submitted_at <= moment)
+    if goal_id is not None:
+        chapters = select(Chapter.id).where(Chapter.material_id.in_(material_ids))
+        evaluations_query = evaluations_query.where(OutputEvaluation.task_id.in_(
+            select(Task.id).where(Task.goal_id == goal_id)))
+        quizzes_query = quizzes_query.where(ChapterQuizAttempt.chapter_id.in_(chapters))
+    evaluations = list(await db.scalars(evaluations_query.order_by(
+        OutputEvaluation.created_at.desc(), OutputEvaluation.id.desc())))
+    quizzes = list(await db.scalars(quizzes_query.order_by(ChapterQuizAttempt.submitted_at.desc())))
     check = selected.get("check")
     explore = selected.get("explore")
     # Nightly personal-note Socratic misconception probes surface first as gentle counterexample check-ins
@@ -135,6 +144,8 @@ async def _hooks(db, uid, moment, primary, retest, *, prefer_check=False):
             .order_by(CoachNudge.created_at.desc(), CoachNudge.id))
         for n in nudges:
             meta = (n.explainability or {}).get("proactive") or {}
+            if goal_id is not None and meta.get("goal_id", (n.suggested_action or {}).get("goal_id")) != goal_id:
+                continue
             if meta.get("candidate_kind") in {"review_debt", "plan_lag", "goal_near", "retest_ready"}:
                 continue
             if not any(c.name in n.body or c.name in n.title for c in concepts):
@@ -152,11 +163,16 @@ async def _hooks(db, uid, moment, primary, retest, *, prefer_check=False):
                               f"评估错因 · {concept.name}", concept)
                 if check:
                     break
-    if not explore and not prefer_check:
+    if not explore and not prefer_check and (goal_id is None or material_ids):
         active = await compute_active_focus(db, uid, moment, hours=48)
         by_id = {c.id: c for c in concepts}
+        if goal_id is not None and active["concept_ids"]:
+            linked = select(ConceptLink.concept_id).where(
+                ConceptLink.user_id == uid, ConceptLink.concept_id.in_(active["concept_ids"]),
+                or_((ConceptLink.target_type == "chapter") & ConceptLink.target_id.in_(chapters),
+                    (ConceptLink.target_type == "material") & ConceptLink.target_id.in_(material_ids)))
+            active["concept_ids"] = set(await db.scalars(linked))
         if active["concept_ids"]:
-            from sqlalchemy import or_
             edges = await db.scalars(select(ConceptEdge).where(
                 ConceptEdge.user_id == uid, ConceptEdge.review_status == "confirmed",
                 or_(ConceptEdge.from_concept_id.in_(active["concept_ids"]),
@@ -229,14 +245,8 @@ async def resolve_learning_focus(db: AsyncSession, user_id: int, *, goal_id: int
             task = await db.scalar(select(Task).join(Goal, Goal.id == Task.goal_id).where(
                 Goal.user_id == user_id, Task.goal_id == goal.id, Task.status.in_(("pending", "in_progress")))
                 .order_by((Task.status != "in_progress"), Task.planned_date.is_(None), Task.planned_date, Task.id).limit(1))
-        materials = None
-        if goal:
-            materials = [goal.material_id] if goal.material_id else []
-            if goal.folder_path and not goal.material_id:
-                from app.services.project_folder_service import material_matches_folder
-                materials = [mid for mid, title in await db.execute(select(Material.id, Material.title)
-                    .where(Material.user_id == user_id)) if material_matches_folder(title, goal.folder_path)]
-        review, counts = await due_candidate(db, user_id, moment, materials if goal and materials else None)
+        materials = await goal_material_ids(db, user_id, goal) if goal else None
+        review, counts = await due_candidate(db, user_id, moment, materials)
         if goal and not checkpoint and task_id is None:
             checkpoint = await current_handoff(db, user_id, goal_id=goal.id, now=moment)
         primary = {"kind": "choose_practice" if goal else "clarify_goal", "priority_tier": "P3",
@@ -351,7 +361,8 @@ async def resolve_learning_focus(db: AsyncSession, user_id: int, *, goal_id: int
             "friction": await evaluate_commitment_friction(db, user_id, goal=goal, task=task,
                 retest=chosen, primary=primary, moment=moment),
             "calibration_status": report["calibration"]["status"],
-            "starter_hooks": await _hooks(db, user_id, moment, primary, chosen, prefer_check=prefer_check)}
+            "starter_hooks": await _hooks(db, user_id, moment, primary, chosen,
+                                          material_ids=materials, prefer_check=prefer_check)}
         result["focus_version"] = _version("focus-", result)
         result["generated_at"] = to_utc_iso(moment)
         return result

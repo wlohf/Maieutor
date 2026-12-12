@@ -318,16 +318,25 @@ async def load_valid_prepared_hooks(db: AsyncSession, user_id: int, focus: dict,
         AgentJob.user_id == user_id, AgentJob.agent == "study_brief_cache", AgentJob.status == "completed")
         .order_by(AgentJob.updated_at.desc()))
     hooks = []
+    primary = focus.get("primary_focus", focus)
+    legacy_refs = None
     for row in rows:
         result = row.result or {}
-        if "scope" in result and result["scope"] != _scope(focus.get("primary_focus", focus)):
+        if "scope" in result and result["scope"] != _scope(primary):
             continue
         try:
             if result.get("rule_version") != STUDY_BRIEF_RULE_VERSION or _time(result["expires_at"]) <= now:
                 continue
         except (ValueError, KeyError, TypeError):
             continue
-        hooks.extend(await verify_hook_dependencies(db, user_id, result.get("verified_hooks", []), focus, now))
+        candidates = result.get("verified_hooks", [])
+        if "scope" not in result and primary.get("goal_id") and candidates:
+            # Old caches prove ownership, not which course the opening belongs to.
+            if legacy_refs is None:
+                evidence = await collect_bounded_prep_evidence(db, user_id, focus, now)
+                legacy_refs = {item["ref"] for item in evidence}
+            candidates = [hook for hook in candidates if hook.get("quote_ref") in legacy_refs]
+        hooks.extend(await verify_hook_dependencies(db, user_id, candidates, focus, now))
     roles, selected = set(), []
     for hook in hooks:
         if hook.get("role") in {"check", "explore"} - roles:

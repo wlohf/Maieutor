@@ -172,6 +172,24 @@ async def test_local_dependency_revalidation_and_revocation(site, bank):
         assert await prep.verify_hook_dependencies(db, 1, [mixed], {}, now) == []
 
 
+async def test_old_opening_with_no_scope_requires_evidence_in_selected_goal(site, bank):
+    from app.models.goal import Goal
+
+    now = utc_now_db()
+    note_id, _ = await seed_evidence(site, bank, now)
+    async with site.sessions.begin() as db:
+        other = Goal(user_id=1, title="French", folder_path="French")
+        db.add(other)
+        evs = await prep.collect_bounded_prep_evidence(db, 1, {}, now)
+    ev = next(e for e in evs if e["ref"] == f"note:{note_id}")
+    hooks = prep.validate_study_brief_hooks({"hooks": [raw_hook(ev)]}, evs, locale="zh", commitment_id=None)
+    await cache_hooks(site, hooks, now)
+    async with site.sessions() as db:
+        assert (await resolve_learning_focus(db, 1, goal_id=other.id, now=now))["starter_hooks"] == []
+        own = await resolve_learning_focus(db, 1, goal_id=bank.goal_id, now=now)
+        assert own["starter_hooks"][0]["hook_id"] == hooks[0]["hook_id"]
+
+
 async def test_completed_commitment_hides_only_bound_check(site, bank):
     now = utc_now_db()
     note_id, _ = await seed_evidence(site, bank, now)

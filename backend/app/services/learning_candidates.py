@@ -8,13 +8,23 @@ from app.models.anki import AnkiCard
 from app.models.chat import ChatConversation
 from app.models.material import Chapter, ChapterLearningState, Material
 from app.models.question import Question, ReviewSchedule, WrongQuestion
+from app.services.project_folder_service import material_matches_folder
 from app.services.review_due_count import due_reviews_where
 from app.services.review_equivalence import due_group
 from app.utils.error_safety import redact_sensitive_text
 
 
-async def due_candidate(db, uid, now, material_ids=None):
-    """Filter before ranking or counting. Old retractions cannot hide a live row."""
+async def goal_material_ids(db, uid, goal) -> list[int]:
+    """An empty goal has no candidates. Only account-wide callers pass None."""
+    if goal.material_id is not None:
+        return [goal.material_id]
+    if not goal.folder_path:
+        return []
+    rows = await db.execute(select(Material.id, Material.title).where(Material.user_id == uid))
+    return [mid for mid, title in rows if material_matches_folder(title, goal.folder_path)]
+
+
+def _due_reviews(uid, now, material_ids):
     review = ReviewSchedule
     wq = WrongQuestion
     chapter_id = func.coalesce(Question.chapter_id, Chapter.id)
@@ -28,6 +38,22 @@ async def due_candidate(db, uid, now, material_ids=None):
                                 Chapter.id == Question.chapter_id))
              .join(Material, Material.id == Chapter.material_id)
              .where(*due_reviews_where(uid, now), Material.user_id == uid))
+    return valid if material_ids is None else valid.where(Material.id.in_(material_ids))
+
+
+async def count_goal_reviews(db, uid, now, goal) -> int:
+    """Explicit-topic context needs just the count, not question or card text."""
+    materials = await goal_material_ids(db, uid, goal)
+    if not materials:
+        return 0
+    return await db.scalar(_due_reviews(uid, now, materials).with_only_columns(func.count()))
+
+
+async def due_candidate(db, uid, now, material_ids=None):
+    """Filter before ranking or counting. Old retractions cannot hide a live row."""
+    if material_ids is not None and not material_ids:
+        return None, {"due_reviews": 0, "due_anki": 0, "due_retests": 0}
+    valid = _due_reviews(uid, now, material_ids)
     cards = (select(AnkiCard.id, AnkiCard.front, AnkiCard.due_at, AnkiCard.concept_id,
                     Material.id.label("material_id"))
              .outerjoin(Chapter, Chapter.id == AnkiCard.chapter_id)
@@ -35,10 +61,9 @@ async def due_candidate(db, uid, now, material_ids=None):
              .where(AnkiCard.user_id == uid, AnkiCard.retracted_at.is_(None), AnkiCard.due_at <= now,
                     or_(AnkiCard.chapter_id.is_(None), Material.user_id == uid)))
     if material_ids is not None:
-        valid = valid.where(Material.id.in_(material_ids))
         cards = cards.where(Material.id.in_(material_ids))
     first = (await db.execute(valid.add_columns(func.count().over().label("total"))
-                             .order_by(review.scheduled_date, review.id).limit(1))).first()
+                             .order_by(ReviewSchedule.scheduled_date, ReviewSchedule.id).limit(1))).first()
     card = (await db.execute(cards.add_columns(func.count().over().label("total"))
                             .order_by(AnkiCard.due_at, AnkiCard.id).limit(1))).first()
     counts = {"due_reviews": first.total if first else 0, "due_anki": card.total if card else 0, "due_retests": 0}
@@ -63,6 +88,8 @@ async def due_candidate(db, uid, now, material_ids=None):
 
 async def chapter_candidate(db, uid, material_ids=None):
     """Prefer the last valid stop, then an active discussion or an unstarted roadmap chapter."""
+    if material_ids is not None and not material_ids:
+        return None
     state = ChapterLearningState
     conv = ChatConversation
     owned = [Material.user_id == uid]

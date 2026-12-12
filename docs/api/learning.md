@@ -15,6 +15,11 @@
 | 学习会话 | `studySessionApi.ts` | `/api/study-sessions/...` |
 | 画像 | `profileApi.ts` | `/api/profile`, `/api/profile/refresh` |
 
+## 学习焦点与共享上下文（成长闭环 1.2 · C01）
+
+- `/api/coach/focus` 与今日主行动按选定目标的资料或文件夹过滤普通复习和记忆卡。文件夹无匹配、目标未绑定资料时，这两项计数均为 0，不借用账号全局候选；本目标任务、正式复测仍按各自条件判定。无目标的账号级查询仍可包含独立卡。
+- 教练和 MCP `get_learning_session_context` 的 `due_reviews` 保持 `{count, scope}` 结构。解析到目标时 `scope` 为 `goal`，`count` 仅含该目标可用的普通到期复习（不含独立记忆卡和正式复测）；未解析到目标时仍为 `account`。调用端不能把目标计数当全局总数，旧响应的 `account` 含义不变。
+
 ## 描述性行为证据（DI-0 首批）
 
 `GET /api/profile/evidence?days=30` 是认证用户的只读证据接口，`days` 范围为 1～366；不接收查询其他用户的参数，不调用模型、不写记忆或画像。返回的 `assessment=descriptive_only` 明确这是记录汇总，尚不是用户特性或效果判断。

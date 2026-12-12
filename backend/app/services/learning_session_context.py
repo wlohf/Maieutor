@@ -24,6 +24,7 @@ from app.services.learning_handoff_service import read_handoff, resume_pointer
 from app.services.behavior_evidence_service import resolve_analysis_time_zone
 from app.services.adaptive_teaching_service import is_resume_request, scoped_teaching_adjustment, teaching_move
 from app.services.learning_event_service import CanonicalEventType
+from app.services.learning_candidates import count_goal_reviews
 from app.services.learning_snapshot_service import count_due_reviews
 from app.services.outcome_service import ASSESSMENT_MODES, mastery_projection, policy_for, retest_readiness
 from app.services.teaching_policy_service import TEACHING_POLICY_VERSION, teaching_policy_view
@@ -38,7 +39,7 @@ _PENDING_RETESTS = ("scheduled", "needs_question", "awaiting_review")
 _PROACTIVITY_LEVELS = {"quiet", "medium", "active"}
 _GOAL_STATUSES = {"active", "completed", "paused"}
 _MATERIAL_DIGEST = re.compile(r"[0-9a-f]{64}")
-_GOAL_VIEW_COLUMNS = (Goal.id, Goal.title, Goal.status, Goal.material_id)
+_GOAL_VIEW_COLUMNS = (Goal.id, Goal.title, Goal.status, Goal.material_id, Goal.folder_path)
 _TASK_VIEW_COLUMNS = (Task.id, Task.title, Task.status, Task.planned_date, Task.chapter_id)
 
 
@@ -283,7 +284,12 @@ async def build_learning_session_context(
         zone, _ = await resolve_analysis_time_zone(db, user_id)
         day = to_utc(moment).astimezone(ZoneInfo(zone)).date()
         preferences = await _preferences(db, user_id) if include_preferences else None
-        due = await count_due_reviews(db, user_id, moment)
+        if goal is None:
+            due = await count_due_reviews(db, user_id, moment)
+        elif primary:
+            due = decision["counts"]["due_reviews"]
+        else:
+            due = await count_goal_reviews(db, user_id, moment, goal)
         assessment = await policy_for(db, user_id, goal.id) if goal is not None else None
 
         material_ids = [
@@ -332,7 +338,7 @@ async def build_learning_session_context(
         "assessment_mode": assessment.mode if assessment and assessment.mode in ASSESSMENT_MODES else "goal_based",
         "teaching_adjustment": teaching_adjustment, "teaching_move": move,
         "evidence_summary": evidence, "suspected_gaps": gaps, "retest": retest,
-        "due_reviews": {"count": due, "scope": "account"},
+        "due_reviews": {"count": due, "scope": "goal" if goal else "account"},
         "source_status": source_status, "source_refs": refs,
         "recommended_next_step": {} if primary else _next_step(goal, task, retest, today=day, due_count=due, needs_goal_choice=bool(candidates)),
         "allowed_actions": ["read"],

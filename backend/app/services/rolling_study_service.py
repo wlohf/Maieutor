@@ -15,13 +15,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.i18n import user_locale
 from app.models.adaptive_schedule import LearningAvailability
 from app.models.goal import Goal, Task
-from app.models.material import Material
 from app.services.adaptive_schedule_service import MIN_BLOCK_MINUTES, _sha256, rolling_capacity
 from app.services.behavior_evidence_service import resolve_analysis_time_zone
 from app.services.coach_time_service import local_day_utc_bounds, resolve_coach_time_zone
 from app.services.hierarchical_plan_service import rolling_period_priorities
 from app.services.learning_availability_service import DEFAULT_DAILY_MINUTES, MAX_DAILY_MINUTES
-from app.services.learning_candidates import due_candidate
+from app.services.learning_candidates import due_candidate, goal_material_ids
 from app.utils.error_safety import redact_sensitive_text
 from app.utils.utc import to_db_utc, to_utc_iso
 
@@ -94,12 +93,10 @@ async def _review_reserve(db, uid, goal, primary, now):
         return 0
     counts = primary.get("counts")
     if counts is None:
-        mid = goal.material_id if goal else primary.get("material_id")
-        materials = [mid] if mid else None
-        if goal and goal.folder_path and not mid:
-            from app.services.project_folder_service import material_matches_folder
-            materials = [key for key, title in await db.execute(select(Material.id, Material.title)
-                         .where(Material.user_id == uid)) if material_matches_folder(title, goal.folder_path)]
+        if goal is not None:
+            materials = await goal_material_ids(db, uid, goal)
+        else:
+            materials = [primary["material_id"]] if primary.get("material_id") else None
         _, counts = await due_candidate(db, uid, now, materials)
     # Reserve a short review window, not the entire overdue queue. These are
     # time estimates only, never FSRS writes or evidence of a completed review.

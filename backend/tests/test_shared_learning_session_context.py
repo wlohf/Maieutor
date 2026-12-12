@@ -120,7 +120,7 @@ async def test_coach_and_mcp_read_same_verified_snapshot(site, bank, migrated_da
     assert {k: v for k, v in external.items() if k != "generated_at"} == {
         k: v for k, v in selected.content.items() if k != "generated_at"
     }
-    assert external["due_reviews"] == {"count": 1, "scope": "account"}
+    assert external["due_reviews"] == {"count": 1, "scope": "goal"}
     assert external["evidence_summary"]["verified_attempts"] == 1
     assert external["evidence_summary"]["refs"][0]["id"] == first["source_event_id"]
     assert external["suspected_gaps"][0]["concept_id"] == bank.concept_id
@@ -139,6 +139,7 @@ async def test_read_only_empty_and_ambiguous_goals_are_explicit(site, migrated_d
     async with site.sessions() as db:
         empty = await build_learning_session_context(db, 2)
     assert empty["scope_status"] == "no_active_goal"
+    assert empty["due_reviews"] == {"count": 0, "scope": "account"}
     assert empty["evidence_summary"]["status"] == "insufficient_evidence"
     assert empty["recommended_next_step"] == {"kind": "clarify_goal"}
     async with site.sessions.begin() as db:

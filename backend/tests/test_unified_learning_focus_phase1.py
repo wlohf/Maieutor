@@ -30,9 +30,75 @@ from app.services.today_primary_action_service import resolve_today_primary_acti
 from app.services.coach_proactive_judgement import additional_rule_candidates
 from app.services.coach_proactivity_service import proactive_policy_context
 from app.services.outcome_service import retest_readiness
+from app.services.rolling_study_service import rolling_study_brief
 from app.utils.utc import utc_now_db
 
 pytestmark = pytest.mark.asyncio
+
+
+async def test_empty_goal_never_borrows_another_goals_due_items_or_opening(site, bank):
+    """C01: an empty material scope and an unrestricted account are different."""
+    now = utc_now_db()
+    async with site.sessions.begin() as db:
+        folder = Goal(user_id=1, title="French", folder_path="French")
+        empty = Goal(user_id=1, title="No materials")
+        db.add_all([folder, empty, Material(user_id=2, title="French/Book")])
+        card = AnkiCard(user_id=1, chapter_id=bank.chapter_id, front="Python only", back="B",
+                        due_at=now - timedelta(hours=1))
+        db.add_all([card, ReviewSchedule(user_id=1, item_type="chapter", item_id=bank.chapter_id,
+                                         scheduled_date=now),
+                    OutputEvaluation(user_id=1, task_id=bank.task_id, score=20, passed=False,
+                                     gaps=json.dumps(["Python only"]), created_at=now,
+                                     concept_results=[{"concept_id": bank.concept_id}])])
+    async with site.sessions() as db:
+        for goal in (folder, empty):
+            focus = await resolve_learning_focus(db, 1, goal_id=goal.id, now=now)
+            action = focus["primary_focus"]
+            assert action["kind"] == "choose_practice"
+            assert action["route"] == f"/roadmap?view=goal:{goal.id}"
+            assert focus["counts"]["total_due"] == 0
+            assert focus["starter_hooks"] == []
+            assert focus["rolling_brief"]["budget"]["review_minutes"] == 0
+            fresh = await rolling_study_brief(db, 1, primary=action, now=now)
+            assert fresh["budget"]["review_minutes"] == 0
+            for topic in ("接着学", "法语发音"):
+                context = await build_learning_session_context(db, 1, goal_id=goal.id, topic=topic, now=now)
+                assert context["due_reviews"] == {"count": 0, "scope": "goal"}
+                assert context["recommended_next_step"]["kind"] == "choose_practice"
+        with pytest.raises(LearningScopeNotFound):
+            await resolve_learning_focus(db, 2, goal_id=folder.id, now=now)
+        own = await resolve_learning_focus(db, 1, goal_id=bank.goal_id, now=now)
+        assert own["counts"]["total_due"] == 2
+        assert own["rolling_brief"]["budget"]["review_minutes"] == 4
+        assert own["starter_hooks"][0]["concept_id"] == bank.concept_id
+
+    async with site.sessions.begin() as db:
+        for gid in (folder.id, empty.id, bank.goal_id):
+            (await db.get(Goal, gid)).status = "paused"
+    async with site.sessions() as db:
+        account = await resolve_today_primary_action(db, 1, now=now)
+        assert account["counts"]["total_due"] == 2
+        assert account["primary_action"]["route"] == f"/anki?start=1&card_id={card.id}"
+
+
+async def test_folder_scope_counts_only_its_own_matching_materials(site, bank):
+    now = utc_now_db()
+    async with site.sessions.begin() as db:
+        goal = Goal(user_id=1, title="French", folder_path="French")
+        material = Material(user_id=1, title="French/sub/Book")
+        db.add_all([goal, material, Material(user_id=2, title=material.title)])
+        await db.flush()
+        chapter = Chapter(material_id=material.id, title="Python conversion")
+        db.add(chapter)
+        await db.flush()
+        card = AnkiCard(user_id=1, chapter_id=chapter.id, front="French only", back="answer", due_at=now)
+        db.add_all([card, AnkiCard(user_id=1, chapter_id=bank.chapter_id, front="Python only",
+                                  back="answer", due_at=now - timedelta(days=1)),
+                    AnkiCard(user_id=1, front="Unbound", back="answer", due_at=now - timedelta(days=2))])
+    async with site.sessions() as db:
+        focus = await resolve_learning_focus(db, 1, goal_id=goal.id, now=now)
+        assert focus["counts"]["total_due"] == 1
+        assert focus["primary_focus"]["card_id"] == card.id
 
 
 async def test_unbound_handoff_beats_unrelated_first_chapter_everywhere(site):
