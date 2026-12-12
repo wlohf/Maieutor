@@ -24,6 +24,7 @@ from app.services.coach_answer_feedback import (
     COACH_PRACTICE_SOURCES,
     build_open_scope_key,
     resolve_concept_for_open_turn,
+    revisited_exercise,
 )
 from app.services.learning_candidates import goal_material_ids
 from app.services.learning_event_service import CanonicalEventType
@@ -566,6 +567,14 @@ async def teaching_move(
 
     # Determine target concept without leaking prior failures across unrelated concepts.
     target_concept_id: int | None = resolved.concept_id
+    if target_concept_id is None and conversation_id and effective_chapter_id:
+        revisited = await revisited_exercise(db, uid, conversation_id, effective_chapter_id, text, now=now_db)
+        if revisited:
+            prior, _ = revisited
+            if (prior.get('goal_id') in (None, goal_id) and prior.get('task_id') in (None, task_id)
+                    and prior.get('material_id') == effective_material_id
+                    and any(r.attempt_id == prior.get('attempt_id') and not r.revoked for r in l1_records)):
+                target_concept_id = prior['concept_id']
     if target_concept_id is None and (not text or is_resume_request(text)):
         latest_l2_choice = (to_utc(l2_facts[0].observed_at), int(l2_facts[0].concept_id)) if l2_facts else None
         # Compute latest substantive non-revoked L1 concept inside window.

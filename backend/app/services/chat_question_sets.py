@@ -246,6 +246,14 @@ async def blocks_for_messages(
     return blocks
 
 
+async def free_practice_prompts(db, user_id: int, conversation_id: int, message_id: int) -> list[str]:
+    """Only visible, AI-authored exercises. Never replay a bank or scheduled review as chat."""
+    blocks = await blocks_for_messages(db, user_id, conversation_id, [message_id])
+    return ["\n".join([q["text"], *q.get("options", [])])
+            for block in blocks.get(message_id, []) if block.get("kind") == "question_set"
+            for q in block["questions"] if q.get("binding_kind") == "free_ai"]
+
+
 async def create_question_set(db: AsyncSession, user_id: int, conversation_id: int, request: CreateQuestionSet) -> int:
     await lock_user_mutation(db, user_id)
     conversation = await db.scalar(select(ChatConversation).where(
@@ -404,6 +412,7 @@ async def create_coach_question_set(
         "block_id": str(block_id),
         "title": title,
         "question_count": len(prompts),
+        "instruction": "本轮题卡已展示。正文仅简短引导作答，不再复述题目，不增加追问或透露答案。",
     }
 
 

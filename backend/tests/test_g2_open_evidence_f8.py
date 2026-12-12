@@ -718,6 +718,45 @@ class G2OpenEvidenceF8Tests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await triage())["triage"], "normal")
             await self._assert_no_l2_or_fsrs_writes(db)
 
+    async def test_chapter_correction_must_refer_to_a_recent_grounded_exercise(self):
+        from app.services.coach_answer_feedback import chapter_practice_scope
+
+        async with self.sessions() as db:
+            original = '请解释点积的计算方法和几何边界。'
+            first = '点积是把两个向量拼起来，所以结果是更长的向量。'
+            params = dict(question=original, concept_id=self.concept_id, chapter_id=self.chapter_id,
+                          reference_quote='点积是对应分量相乘再求和，结果是一个标量',
+                          reference_answer='对应分量相乘再求和', confidence='high')
+            first_id = await self._add_practice_turn(db, conv_id=self.conv_id, answer=first)
+            initial = await record_coach_practice_result(db, self.uid, self.conv_id, first_id,
+                dict(**params, user_answer=first, verdict='wrong'))
+            self.assertTrue(initial['durable_diagnostic_allowed'])
+            correction = '我改一下：不是拼接，是把对应坐标的乘积加起来，结果是一个数。'
+            scope = await chapter_practice_scope(db, self.uid, self.chapter_id,
+                                                conversation_id=self.conv_id, message=correction)
+            self.assertIn(original, scope)
+            followup = await teaching_move(db, self.uid, goal_id=None, task_id=None, adjustment=None,
+                topic='我还是觉得结果是一个向量。', conversation_id=self.conv_id, now=utc_now_db())
+            self.assertEqual(followup['move'], 'contrastive_examples')
+            self.assertEqual(followup['basis_event_id'], initial['event_id'])
+            switch = await teaching_move(db, self.uid, goal_id=None, task_id=None, adjustment=None,
+                topic='我改一下，换个话题，先讲法语。', conversation_id=self.conv_id, now=utc_now_db())
+            self.assertNotIn('basis_event_id', switch)
+            turn = await self._add_practice_turn(db, conv_id=self.conv_id, prompt='刚才讲完了。', answer=correction)
+            updated = dict(**params, user_answer=correction, verdict='correct', hint_exposure='none')
+            for mismatch in ({'concept_id': None}, {'question': '这是不存在的原题。'}, {'goal_id': self.goal_id}):
+                ignored = await record_coach_practice_result(db, self.uid, self.conv_id, turn, {**updated, **mismatch})
+                self.assertFalse(ignored['recorded'])
+            result = await record_coach_practice_result(db, self.uid, self.conv_id, turn, updated)
+            self.assertTrue(result['durable_diagnostic_allowed'])
+            self.assertEqual(result['hint_exposure'], 'unknown')
+            self.assertNotEqual(initial['event_id'], result['event_id'])
+            await revoke_coach_practice_evidence(db, self.uid, event_id=result['event_id'])
+            scope = await chapter_practice_scope(db, self.uid, self.chapter_id,
+                                                conversation_id=self.conv_id, message=correction)
+            self.assertNotIn(original, scope)
+            await self._assert_no_l2_or_fsrs_writes(db)
+
     async def test_d19_triage_filters_before_loading_history_and_requires_answer_quotes(self):
         scope = f"material:{self.mat_id}"
         async with self.sessions() as db:

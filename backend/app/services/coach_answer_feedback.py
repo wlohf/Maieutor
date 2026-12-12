@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 import hashlib
 import re
 from typing import Any, Literal
@@ -45,7 +45,7 @@ COACH_PRACTICE_INSTRUCTIONS = """
 「✅ 正确」「🟡 部分正确」「❌ 不正确」。再用一两句话指出对错，不正确时给正确答案或关键提示，最后给具体下一步。
 English: Start with "✅ Correct", "🟡 Partly correct", or "❌ Not quite"; explain what was right or wrong, give a correction or key hint when needed, and end with one concrete next step.
 苏格拉底式追问不能替代结论。普通聊天、用户提问、AI自己的例子都不是用户作答。
-仅当本轮可用工具包含record_practice_result且用户实际作答后才调用；question逐字摘自上一轮练习，user_answer逐字摘自本轮用户答案。
+仅当本轮可用工具包含record_practice_result且用户实际作答后才调用；question逐字摘自上一轮练习，user_answer逐字摘自本轮用户答案。若上轮有题卡，讲评和引用以题卡实际代码和选项为准，不把教材的示范当成这道题。若原题自相矛盾，先更正题面，不按错误题面评价学员。工具调用前后合计只输出一次判定；学员已自行纠正时，点明改对之处即可，不立即再考同一点。
 工具不可用或未返回recorded=true时，只反馈对错，不得声称已经记录；撤销后的记录不得重建。
 教材核对提供chapter_id、reference_quote（本章连续原文）、reference_answer（引文中的答案片段）；rubric_points逐项摘录引文作label，source_ref省略或填chapter:章节ID。探索讨论不强套判据；无法核对或信心不足用confidence=low。
 仅当学员自己解释时才填facets，明确attributed_to=learner，evidence_quote逐字摘自user_answer中的理由。例如“逐项相乘再相加，所以只得到一个数”可作mechanism依据；只选B、关键词、照抄原文或教练补出的理由均不填。即使信心高也不宣称已独立通过或掌握。
@@ -725,6 +725,71 @@ async def resolve_concept_for_open_turn(
     return ResolvedOpenConcept(None, None, "unresolved")
 
 
+async def revisited_exercise(db, uid, conversation_id, chapter_id, message, *, before=None, now=None):
+    """Only an explicit continuation of a single recent, grounded attempt can reference an older question."""
+    if not conversation_id or not chapter_id or not re.match(
+            r'^(?:我(?:还是觉得|仍然认为|改一下|更正一下|重新回答|刚才说错了)|更正一下|重新回答)', message):
+        return None
+    if re.search(r'换个话题|改学|先讲|换成|另一个问题|另外一题|[?？]', message):
+        return None
+    moment = to_db_utc(now) if now else utc_now_db()
+    recent = select(ChatMessage.id).where(ChatMessage.conversation_id == conversation_id,
+        ChatMessage.role == 'user', ChatMessage.status == 'completed')
+    if before is not None:
+        recent = recent.where(ChatMessage.id < before)
+    recent = recent.order_by(ChatMessage.id.desc()).limit(2)
+    events = list(await db.scalars(select(LearningEvent).where(
+        LearningEvent.user_id == uid, LearningEvent.source == 'coach_chat',
+        LearningEvent.event_type == 'practice.answered', LearningEvent.chapter_id == chapter_id,
+        LearningEvent.timestamp.between(moment - timedelta(minutes=30), moment),
+        LearningEvent.event_data['conversation_id'].as_integer() == conversation_id,
+        LearningEvent.event_data['user_message_id'].as_integer().in_(recent),
+    ).order_by(LearningEvent.id.desc()).limit(3)))
+    if not events:
+        return None
+    data = events[0].event_data
+    if (data.get('revoked') or not data.get('durable_diagnostic_allowed') or not data.get('concept_id')
+            or not data.get('question') or any(e.event_data.get('concept_id') != data['concept_id'] for e in events)):
+        return None
+    question = await db.scalar(select(ChatMessage).where(ChatMessage.conversation_id == conversation_id,
+        ChatMessage.id == data.get('question_message_id'), ChatMessage.role == 'assistant', ChatMessage.status == 'completed'))
+    if not question:
+        return None
+    if data['question'] not in _text(question.content):
+        from app.services.chat_question_sets import free_practice_prompts
+        if not any(data['question'] in _text(p) for p in await free_practice_prompts(db, uid, conversation_id, question.id)):
+            return None
+    return data, question
+
+
+async def chapter_practice_scope(db: AsyncSession, uid: int, chapter_id: int, *,
+                                 conversation_id=None, message='') -> str:
+    """Expose the chapter's confirmed labels for tool attribution, never infer mastery from a link."""
+    from app.utils.prompt_safety import wrap_untrusted_context
+
+    rows = (await db.execute(select(Concept.id, Concept.name).join(ConceptLink, ConceptLink.concept_id == Concept.id)
+        .join(Chapter, Chapter.id == ConceptLink.target_id).join(Material, Material.id == Chapter.material_id)
+        .where(Material.user_id == uid, Concept.user_id == uid, Concept.review_status == 'confirmed',
+               ConceptLink.user_id == uid, ConceptLink.target_type == 'chapter', Chapter.id == chapter_id)
+        .distinct().order_by(Concept.id).limit(9))).all()
+    if not rows or len(rows) > 8:
+        return ''
+    labels = '\n'.join(f'{cid}: {name[:100]}' for cid, name in rows)
+    revisited = await revisited_exercise(db, uid, conversation_id, chapter_id, message)
+    if revisited and revisited[0]['concept_id'] in {cid for cid, _ in rows}:
+        prior, _ = revisited
+        labels += f"\n上轮练习：{prior['question']}\n此前误解标识：{prior.get('misconception_key') or '无'}"
+        guidance = ('学员正重新作答或纠正之前的解释。若仍是同一题，必须调用 record_practice_result，'
+                    'question 使用下列上轮练习原文，依据当前回答重新判断；同一误解沿用原标识。'
+                    '已讲解过的内容不可记作独立无提示。不同话题不得沿用。')
+    else:
+        guidance = ''
+    return (f'\n登记本章练习时，chapter_id={chapter_id}。仅当本题确实考查下列已确认概念且唯一匹配时，'
+            '用对应编号填写 concept_id；不要根据编号猜测。编号仅供工具使用，勿在正文复述。\n'
+            + guidance
+            + wrap_untrusted_context('本章概念编号与名称', labels, source=f'chapter:{chapter_id}:concepts'))
+
+
 async def _chapter(db: AsyncSession, user_id: int, chapter_id: int | None) -> Chapter | None:
     if chapter_id is None:
         return None
@@ -880,10 +945,29 @@ async def record_coach_practice_result(
     answer, question = _text(body.user_answer), _text(body.question)
     message = _text(current.content)
     if (not question or not answer or answer not in message or _QUESTION.search(message)
-            or message.endswith(("?", "？")) or previous is None
-            or question not in _text(previous.content)
-            or not _EXERCISE.search(previous.content)):
+            or message.endswith(("?", "？")) or previous is None):
         return {"recorded": False, "reason": "not_a_verified_practice_answer"}
+    prompt = _text(previous.content)
+    if question not in prompt or not _EXERCISE.search(previous.content):
+        from app.services.chat_question_sets import free_practice_prompts
+        prompts = await free_practice_prompts(db, user_id, effective_conv_id, previous.id)
+        matching = [p for p in prompts if question in _text(p)]
+        if len(matching) == 1 and len(question) >= 4:
+            prompt = _text(matching[0])
+        else:
+            revisited = await revisited_exercise(db, user_id, effective_conv_id, conv.chapter_id, message,
+                                                   before=current.id)
+            if not revisited:
+                return {"recorded": False, "reason": "not_a_verified_practice_answer"}
+            prior, previous = revisited
+            if (question != prior['question'] or body.concept_id != prior['concept_id']
+                    or body.goal_id != prior.get('goal_id') or body.task_id != prior.get('task_id')
+                    or body.chapter_id not in (None, conv.chapter_id) or body.source_chapter_id not in (None, conv.chapter_id)
+                    or body.source_material_id not in (None, prior.get('material_id'))):
+                return {"recorded": False, "reason": "not_a_verified_practice_answer"}
+            prompt = question
+            if body.hint_exposure == 'none':
+                body.hint_exposure = 'unknown'
 
     # Validate explicit ownership references (strict owner scoping).
     requested_chapter_id = body.chapter_id if body.chapter_id is not None else body.source_chapter_id
@@ -992,7 +1076,6 @@ async def record_coach_practice_result(
         file_extension=body.file_extension,
     )
 
-    prompt = _text(previous.content)
     substantive = _substantive_answer(answer, chapter_text, prompt)
     l1_eval = evaluate_l1_rubric_points(
         point_inputs,
