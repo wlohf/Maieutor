@@ -13,6 +13,8 @@ import {
 import { generateDailyPlan } from '../../services/learningApi'
 import { confirmCoachNudgeDraft, getCoachNudgeDraft } from '../../services/coachApi'
 import { getTodayPrimaryAction, type TodayRollingBrief } from '../../services/todayApi'
+import { listGoals } from '../../services/goalApi'
+import { qk } from '../../app/queryClient'
 import { useAuthStore } from '../../stores/authStore'
 import { getApiErrorMessage } from '../../services/apiClient'
 import { usePageChrome } from '../../app/shell/shellStore'
@@ -84,6 +86,25 @@ export function resolveMatchingRollingBrief(
   const text = (rawText || '').trim()
   if (!text) return null
   return { text, version: brief.version || 'v0', studyDate: studyDate || today }
+}
+
+export function GoalWindows({ budget, goalId }: { budget?: TodayRollingBrief['budget']; goalId: number | null }) {
+  if (!budget || !('shared_free_minutes' in budget) || !('allocated_minutes' in budget)) return null
+  const allocations = goalId == null && Array.isArray(budget.allocations) ? budget.allocations : [budget]
+  return (
+    <div aria-label={tr('今日各目标时间')}>
+      {typeof budget.shared_free_minutes === 'number' && (
+        <small>{trf('扣除已用时间和固定安排后，今日共享 {0} 分钟', [budget.shared_free_minutes])}</small>
+      )}
+      {allocations.map(item => (
+        <p key={item.goal_id}>
+          <strong>{item.goal_title || tr('当前目标')}</strong>
+          {typeof item.allocated_minutes === 'number' ? trf(' · 可另排 {0} 分钟', [item.allocated_minutes]) : ''}
+          {item.next_step ? ` · ${item.next_step}` : ''}
+        </p>
+      ))}
+    </div>
+  )
 }
 
 export function PlansPage() {
@@ -199,7 +220,7 @@ export function PlansPage() {
   // Read-only rolling_brief projection from the shared learning focus decision (G3 · D13).
   // Cached by owner, goal, period scope & key; never queries LLM and never mutates plan text.
   const rollingBriefQuery = useQuery({
-    queryKey: ['plans', 'rolling-brief', userId ?? 'anon', activeGoalId ?? 'auto', scope, activeDocKey],
+    queryKey: ['plans', 'rolling-brief', userId ?? 'anon', activeGoalId ?? 'auto', scope, activeDocKey, serverPlan?.version],
     queryFn: async () => {
       try {
         const res = await getTodayPrimaryAction(
@@ -220,11 +241,38 @@ export function PlansPage() {
     () => resolveMatchingRollingBrief(rollingBriefQuery.data, scope, activeDocKey, today),
     [rollingBriefQuery.data, scope, activeDocKey, today],
   )
+  const activeGoals = useQuery({
+    queryKey: [...qk.goals, 'active', userId],
+    queryFn: () => listGoals('active'),
+    enabled: isCurrentPeriod && !!rollingBriefQuery.data?.budget && 'allocated_minutes' in rollingBriefQuery.data.budget,
+    staleTime: 60_000,
+    retry: false,
+  })
+  const currentBudget = rollingBriefQuery.data?.budget
   const rollingBriefDismissKey = matchingRollingBrief
     ? `${userId ?? 'anon'}:${activeGoalId ?? 'auto'}:${scope}:${activeDocKey}:${matchingRollingBrief.version}`
     : null
   const showRollingBrief = Boolean(
     matchingRollingBrief && rollingBriefDismissKey && !dismissedBriefKeys[rollingBriefDismissKey],
+  )
+  const goalWindows = (
+    <>
+      {activeGoals.data && activeGoals.data.length > 1 && (
+        <label>
+          {tr('建议范围')}
+          <select value={activeGoalId ?? ''} onChange={event => {
+            const p = new URLSearchParams(params)
+            if (event.target.value) p.set('goal_id', event.target.value)
+            else p.delete('goal_id')
+            setParams(p)
+          }}>
+            <option value="">{tr('自动选择')}</option>
+            {activeGoals.data.map(goal => <option key={goal.id} value={goal.id}>{goal.title}</option>)}
+          </select>
+        </label>
+      )}
+      {scope === 'day' && <GoalWindows budget={currentBudget} goalId={activeGoalId} />}
+    </>
   )
 
   const docTarget = useMemo(() => ({ scope, key: activeDocKey }), [scope, activeDocKey])
@@ -769,6 +817,7 @@ export function PlansPage() {
                     <p style={{ margin: 0, fontSize: 'var(--mx-type-ui)', color: 'var(--mx-text)' }}>
                       {matchingRollingBrief.text}
                     </p>
+                    {goalWindows}
                     <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.6rem', flexWrap: 'wrap' }}>
                       <Button
                         size="sm"
@@ -808,6 +857,7 @@ export function PlansPage() {
                   <p style={{ margin: 0 }} data-rolling-brief="expanded">
                     {matchingRollingBrief.text}
                   </p>
+                  {goalWindows}
                   <p style={{ margin: '0.3rem 0 0', fontSize: 'var(--mx-type-caption)', color: 'var(--mx-text-3)' }}>
                     {tr('来自当前学习决策的只读建议，预览或忽略不会写入正文。')}
                   </p>

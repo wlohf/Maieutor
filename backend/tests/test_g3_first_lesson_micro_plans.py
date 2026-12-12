@@ -21,6 +21,7 @@ from app.database import get_db
 from app.main import app
 from app.models.adaptive_schedule import LearningAvailability
 from app.models.anki import AnkiCard
+from app.models.daily_plan import DailyPlan
 from app.models.goal import Goal, Task
 from app.models.material import Chapter, ChapterLearningState, Material
 from app.models.period_plan import PeriodPlan
@@ -57,6 +58,7 @@ from app.services.learning_friction_service import (
 )
 from app.services.rolling_study_service import (
     allocate_shared_goal_windows,
+    compute_lesson_budget,
     rolling_study_brief,
 )
 from app.services.today_primary_action_service import resolve_today_primary_action
@@ -511,6 +513,22 @@ def test_d11_scanned_or_parse_failure_returns_explicit_recovery_without_fabricat
 
 
 @pytest.mark.asyncio
+async def test_d11_no_outline_partial_original_and_scan_recovery(site):
+    async with site.sessions.begin() as db:
+        material = Material(user_id=1, title="教材", file_type="md", content_status="partial",
+                            content="# 前言\n感谢编者\n# 幂等\n重复提交相同操作，得到的业务结果和执行一次相同。")
+        scan = Material(user_id=1, title="原件", file_type="pdf", outline_status="scanned")
+        db.add_all([material, scan])
+    async with site.sessions() as db:
+        entry = await resolve_first_lesson_entry(db, material.id, user_id=1)
+        assert entry["status"] == "partial_ready" and entry["chapter_id"] is None
+        assert entry["excerpt"].startswith("重复提交") and not entry["action"]["auto_send"]
+        scanned = await resolve_first_lesson_entry(db, scan.id, user_id=1)
+        assert scanned["status"] == "recovery_required" and not scanned["excerpt"]
+        assert not await db.scalar(select(Goal.id))
+
+
+@pytest.mark.asyncio
 async def test_d11_resolve_first_lesson_entry_db_wrapper(site):
     async with site.sessions.begin() as db:
         mat = Material(
@@ -571,6 +589,14 @@ async def test_d11_resolve_first_lesson_entry_db_wrapper(site):
         explicit = await resolve_first_lesson_entry(db, mid, user_id=1, requested_chapter_id=ch1_id)
         assert explicit["chapter_id"] == ch1_id
         assert explicit["selection_reason"] == "requested_chapter"
+
+    route = f"/api/materials/{mid}/first-lesson"
+    assert (await site.request("GET", route)).json()["chapter_id"] == ch2_id
+    assert (await site.request("GET", route, user_id=2)).status_code == 404
+    assert (await site.request("GET", f"{route}?chapter_id={ch1_id}")).json()["chapter_id"] == ch1_id
+    assert (await site.request("GET", f"{route}?chapter_id=99999")).status_code == 404
+    today = (await site.request("GET", "/api/today/primary-action")).json()["primary_action"]
+    assert today["meta"]["chapter_id"] == ch2_id
 
 
 # ---------------------------------------------------------------------------
@@ -882,3 +908,50 @@ async def test_d14_allocate_shared_goal_windows_no_double_count_and_unknown_budg
         assert unknown["by_goal"][goal_b.id]["allocated_minutes"] is None
         assert unknown["by_goal"][goal_a.id]["next_step"]
         assert unknown["by_goal"][goal_b.id]["next_step"] == "阅读分布式缓存章节"
+
+
+@pytest.mark.asyncio
+async def test_d14_real_day_plan_windows_locked_primary_and_preload(site, bank, monkeypatch):
+    from app.models.adaptive_schedule import ManualStudyTimeEntry
+    from app.services import rolling_study_service as rolling
+
+    async with site.sessions.begin() as db:
+        other = Goal(user_id=1, title="法语阅读")
+        db.add(other)
+        await db.flush()
+        task = await db.get(Task, bank.task_id)
+        task.estimated_minutes, task.date_locked, task.planned_date = 40, True, TODAY
+        db.add_all([
+            DailyPlan(user_id=1, date=TODAY.isoformat(), content=(
+                f"- [ ] [goal:{bank.goal_id}] 13:00-17:00 阅读\n"
+                f"- [ ] [goal:{other.id}] 16:00-19:00 听写\n"
+                "- [ ] 09:00-13:00 暂无归属\n- [x] 法语阅读 20:00-23:00 已完成")),
+            ManualStudyTimeEntry(user_id=1, goal_id=bank.goal_id, task_id=task.id,
+                                 local_date=TODAY, minutes=10, client_record_id="primary"),
+        ])
+    async with site.sessions() as db:
+        primary = {"kind": "continue_task", "goal_id": bank.goal_id, "task_id": bank.task_id, "counts": {}}
+        snap = await compute_lesson_budget(db, 1, primary=primary, now=NOW)
+        assert snap["capacity_minutes"] == 360 and snap["overlap_minutes"] == 60
+        assert snap["actual_minutes"] == 10 and snap["fixed_minutes"] == 0
+        assert snap["shared_free_minutes"] == 320 and snap["task_remaining_minutes"] == 30
+        assert snap["free_minutes"] == snap["allocated_minutes"] + 30
+        scoped = await rolling_study_brief(db, 1, primary={"goal_id": other.id}, now=NOW)
+        assert scoped["budget"]["fixed_minutes"] == 30
+        assert scoped["budget"]["free_minutes"] + snap["allocated_minutes"] == 320
+        switched = await rolling_study_brief(db, 1, primary={**primary, "task_id": None}, now=NOW, preloaded_budget=snap)
+        assert switched["budget"]["free_minutes"] == snap["allocated_minutes"]
+        assert switched["budget"]["task_remaining_minutes"] is None
+        unrelated = await rolling_study_brief(db, 1, primary={"kind": "explicit_topic", "title": "语音"},
+                                               now=NOW, preloaded_budget=snap)
+        assert not unrelated["month"] and not unrelated["week"] and "next_step" not in unrelated["budget"]
+
+        async def no_recompute(*args, **kwargs):
+            pytest.fail("a preloaded decision must not re-read capacity")
+
+        monkeypatch.setattr(rolling, "compute_lesson_budget", no_recompute)
+        brief = await rolling_study_brief(db, 1, primary=primary, now=NOW, preloaded_budget=snap)
+        assert "法语阅读" not in str(brief) and "review_minutes" not in snap
+        account = await rolling_study_brief(db, 1, primary={**primary, "include_goal_allocations": True},
+                                             now=NOW, preloaded_budget=snap)
+        assert sum(a["allocated_minutes"] for a in account["budget"]["allocations"]) == 320

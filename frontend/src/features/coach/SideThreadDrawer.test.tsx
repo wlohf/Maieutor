@@ -7,6 +7,7 @@ const api = vi.hoisted(() => ({
   askSideThread: vi.fn(),
   askSideThreadStream: vi.fn(),
   settleSideThread: vi.fn(),
+  returnSideThread: vi.fn(),
   patchSideThread: vi.fn(),
   convertSideThreadToAnki: vi.fn(),
   deleteSideThread: vi.fn(),
@@ -65,6 +66,30 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount())
   host.remove()
+})
+
+it('keeps the original parked question and checkpoint, with separate resume and return actions', async () => {
+  const active: SideThreadItem = {
+    ...baseThread, status: 'parked', messages: [], parked_question: '顺便比较一下 SRAM 与 HBM',
+    return_checkpoint: '方差第二步', return_route: '/conversations/2?highlight_msg=6',
+  }
+  const onReturn = vi.fn()
+  api.returnSideThread.mockResolvedValue({ thread: active, return_to_main: { return_route: active.return_route } })
+  api.askSideThreadStream.mockReset()
+  await act(async () => root.render(
+    <TooltipProvider>
+      <SideThreadDrawer open active={active} threads={[active]} onUpdated={vi.fn()} onDeleted={vi.fn()}
+        onSelect={vi.fn()} onClose={vi.fn()} onReturn={onReturn} />
+    </TooltipProvider>,
+  ))
+  expect(host.textContent).toContain('方差第二步')
+  expect(host.textContent).toContain(active.parked_question)
+  const click = (text: string) => [...host.querySelectorAll('button')].find(b => b.textContent === text)!.click()
+  await act(async () => click('返回主线'))
+  expect(onReturn).toHaveBeenCalledWith(active.return_route)
+  expect(api.askSideThreadStream).not.toHaveBeenCalled()
+  await act(async () => click('现在深入'))
+  expect(api.askSideThreadStream).toHaveBeenCalledWith(9, { question: active.parked_question, prefer_fast: true, deepen: true }, expect.anything())
 })
 
 it('settles side thread into summary and converts to an Anki card on click', async () => {

@@ -30,7 +30,7 @@ import { ProjectWorkspace } from './ProjectWorkspace'
 import { SourceReaderPanel, type ReaderSelectionAction } from './SourceReaderPanel'
 import { CoachNotesSplitPanel } from './CoachNotesSplitPanel'
 import { COACH_NOTE_INSERT_EVENT, type ChatDraggableBlock } from '../../lib/chatBlockDrag'
-import { createSideThread, type SideThreadItem } from '../../services/sideThreadsApi'
+import { createSideThread, relevantParkedThread, type SideThreadItem } from '../../services/sideThreadsApi'
 import { useCompanion } from '../companion/companionStore'
 import { displayTitle } from '../materials/materialModel'
 import { WriteDraftDialog } from './WriteDraftDialog'
@@ -79,6 +79,14 @@ export function CoachPage() {
   })
   const chat = useChatController(routeId)
   const user = useAuthStore(st => st.user)
+  const lastTurnId = chat.messages[chat.messages.length - 1]?.id
+  const parked = useQuery({
+    queryKey: ['side-threads', 'relevant', routeId, user?.id, lastTurnId],
+    queryFn: () => relevantParkedThread(routeId!),
+    enabled: !!user && !!routeId && !!lastTurnId && !chat.busy && !chat.loadingConversation,
+    retry: false,
+    staleTime: 60_000,
+  }).data
   const composerRef = useRef<ComposerHandle | null>(null)
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const streamRef = useRef<HTMLDivElement | null>(null)
@@ -118,7 +126,7 @@ export function CoachPage() {
   })
   const [resizingChatWidthPx, setResizingChatWidthPx] = useState<number | null>(null)
   const threadRef = useRef<HTMLElement | null>(null)
-  const launchSideThread = async (term: string, sourceExcerpt?: string, materialId?: number | null) => {
+  const launchSideThread = async (term: string, sourceExcerpt?: string, materialId?: number | null, turnIndex?: number) => {
     const cleanTerm = term.trim().slice(0, 120)
     if (!cleanTerm) return
     try {
@@ -126,6 +134,8 @@ export function CoachPage() {
         term: cleanTerm,
         source_excerpt: sourceExcerpt?.slice(0, 1200),
         conversation_id: routeId,
+        main_question_id: routeId && turnIndex != null && turnIndex >= 0
+          ? chat.messages.slice(0, turnIndex + 1).reverse().find(m => m.role === 'user')?.id : undefined,
         material_id: materialId ?? (readerOpen ? readerMaterialId : null),
         inject_main_context: true,
       })
@@ -1168,7 +1178,7 @@ export function CoachPage() {
                     })}
                     onBranch={chat.busy ? undefined : () => void chat.branchAt(i)}
                     onQuote={() => beginQuote(m.content, chat.messages.slice(0, i).reverse().find(turn => turn.role === 'user')?.content)}
-                    onSideAsk={(term, excerpt) => void launchSideThread(term, excerpt)}
+                    onSideAsk={(term, excerpt) => void launchSideThread(term, excerpt, null, i)}
                     onOpenMaterial={openReaderWithMaterial}
                     onImportRoadmap={() => navigate('/roadmap', { state: { roadmapOutline: m.content } })}
                     onOpenRoadmapDraft={path => navigate(path)}
@@ -1187,6 +1197,14 @@ export function CoachPage() {
               {chat.busy && <CoachTurn content={chat.streaming} streaming context={chat.turn}
                 runId={chat.turn.execution?.runId} conversationId={routeId}
                 drafts={chat.turn.drafts} />}
+              {!chat.busy && parked && (
+                <Button size="sm" variant="ghost" onClick={() => {
+                  qc.setQueryData<SideThreadItem[]>(['side-threads', 'all'], old => [parked, ...(old ?? []).filter(t => t.id !== parked.id)])
+                  useCompanion.getState().openSideThread(parked.id)
+                }}>
+                  {tr('接上相关追问：')}{(parked.parked_question || parked.term).slice(0, 60)}
+                </Button>
+              )}
               {routeId !== null && chat.messages.length >= 2 && !chat.busy && (
                 <SessionSettlementBar
                   conversationId={routeId}
@@ -1200,7 +1218,7 @@ export function CoachPage() {
               <SelectionPopover
                 target={selectionTarget}
                 onComment={(_term, excerpt) => appendReplyQuote(excerpt)}
-                onSideAsk={(term, excerpt) => void launchSideThread(term, excerpt)}
+                onSideAsk={(term, excerpt) => void launchSideThread(term, excerpt, null, selectionTarget?.turnIndex)}
                 onAddToNote={selectedText => {
                   const idx = selectionTarget?.turnIndex
                   const userCtx = typeof idx === 'number' && idx >= 0

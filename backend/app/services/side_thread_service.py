@@ -34,6 +34,7 @@ SIDE_KIND_BLOCKING_PREREQ = "blocking_prereq"
 SIDE_KIND_QUICK_LOOKUP = "quick_lookup"
 SIDE_KIND_PARKED_TANGENT = "parked_tangent"
 _CHECKPOINT_META_ROLE = "checkpoint_meta"
+_DEEPEN_MARKERS = ("现在就", "现在深入", "展开讲", "详细讲", "深入讲", "仔细讲", "现在讲", "深入了解", "explain now", "go deeper", "in detail")
 
 _PARKED_TANGENT_MARKERS = (
     "顺便", "延伸", "拓展", "以后再", "回头再", "先记", "暂存", "放一边",
@@ -65,7 +66,9 @@ _STOP_TOKENS = frozenset({
     "what", "does", "this", "that", "with", "from", "about", "into", "have",
     "how", "why", "when", "where", "which", "their", "there", "these", "those",
     "什么", "怎么", "为什么", "这个", "那个", "可以", "一下", "关于", "区别",
-    "关系", "问题", "概念", "学习", "理解", "意思", "这里", "那里",
+    "关系", "问题", "概念", "学习", "理解", "意思", "这里", "那里", "顺便", "解释", "请问",
+    "一下子", "以后", "如何", "继续", "现在", "再看", "为什", "能否", "the", "and", "you",
+    "are", "for", "explain", "please", "can", "could", "would", "later", "save", "way", "by", "to", "me",
 })
 
 
@@ -99,6 +102,8 @@ def classify_side_question(question: str, *, main_context: str = "") -> str:
         return SIDE_KIND_QUICK_LOOKUP
     lowered = cleaned.lower()
 
+    if any(marker in lowered for marker in _DEEPEN_MARKERS) or "卡住" in lowered:
+        return SIDE_KIND_BLOCKING_PREREQ
     if any(marker in lowered for marker in _PARKED_TANGENT_MARKERS):
         return SIDE_KIND_PARKED_TANGENT
     if any(marker in lowered for marker in _BLOCKING_PREREQ_MARKERS):
@@ -145,6 +150,7 @@ def attach_return_checkpoint(
     main_question_id: str | int | None = None,
     return_checkpoint: str | None = None,
     side_kind: str | None = None,
+    parked_question: str | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Persist main-problem return checkpoint metadata on a side thread without polluting messages."""
@@ -166,6 +172,7 @@ def attach_return_checkpoint(
         **existing_meta,
         "role": _CHECKPOINT_META_ROLE,
         "side_kind": kind,
+        "parked_question": parked_question or existing_meta.get("parked_question"),
         "main_question_id": (
             str(main_question_id)
             if main_question_id is not None
@@ -184,13 +191,24 @@ def extract_return_checkpoint(thread: ChatSideThread) -> dict[str, Any]:
     side_kind = meta.get("side_kind") or classify_side_question(
         thread.term, main_context=thread.source_excerpt or ""
     )
+    anchor = str(meta.get("main_question_id") or "")
+    route = None
+    if thread.conversation_id:
+        route = f"/conversations/{thread.conversation_id}"
+        if anchor.isdigit():
+            route += f"?highlight_msg={anchor}"
+    elif thread.material_id:
+        route = f"/materials?id={thread.material_id}"
+        if re.fullmatch(r"chapter:\d+", anchor):
+            route += f"&chapter={anchor.split(':')[1]}"
     return {
         "thread_id": thread.id,
         "conversation_id": thread.conversation_id,
         "material_id": thread.material_id,
         "main_question_id": meta.get("main_question_id"),
         "return_checkpoint": meta.get("return_checkpoint") or thread.source_excerpt,
-        "return_route": f"/conversations/{thread.conversation_id}" if thread.conversation_id else None,
+        "return_route": route,
+        "parked_question": meta.get("parked_question") or (thread.term if thread.status == "parked" else None),
         "side_kind": side_kind,
         "status": thread.status,
     }
@@ -234,6 +252,7 @@ def serialize_side_thread(row: ChatSideThread) -> dict[str, Any]:
         "main_question_id": checkpoint["main_question_id"],
         "return_checkpoint": checkpoint["return_checkpoint"],
         "return_route": checkpoint["return_route"],
+        "parked_question": checkpoint["parked_question"],
         "confusion_point": row.confusion_point,
         "resolution_summary": row.resolution_summary,
         "review_prompt": row.review_prompt,
@@ -315,12 +334,16 @@ async def _prepare_side_reply_context(
             wrap_untrusted_context("原段摘录", thread.source_excerpt[:1200], source="side_thread_excerpt")
         )
     side_kind = classify_side_question(question, main_context=thread.source_excerpt or thread.term or "")
-    if side_kind == SIDE_KIND_BLOCKING_PREREQ:
+    if getattr(thread, "status", None) == "parked":
+        parked = _checkpoint_meta(thread.messages_json).get("parked_question") or thread.term
+        context_lines.append(wrap_untrusted_context("暂存的原问题", parked, source="side_thread_parked"))
+        context_lines.append("学习者主动接上暂存的问题，请现在直接回答，并按要求深入解释。")
+    elif side_kind == SIDE_KIND_BLOCKING_PREREQ:
         context_lines.append("处理策略：这是阻塞当前理解的前置知识，请立即讲清核心原理与因果，帮用户回到主问题。")
     elif side_kind == SIDE_KIND_QUICK_LOOKUP:
         context_lines.append("处理策略：这是快速查词/符号确认，请用最简短的一两句答完，方便立即回到主线。")
     else:
-        context_lines.append("处理策略：这是非必要延伸旁支，请简短记录要点，不偏离原主问题，也不要新建待办。")
+        context_lines.append("用户主动深入，请直接讲清这个问题。")
     system_prompt = SIDE_SYSTEM_PROMPT + "\n\n" + "\n".join(context_lines)
 
     history = _chat_messages(thread.messages_json)
@@ -542,13 +565,14 @@ async def park_side_question(
     return_checkpoint: str | None = None,
     now: datetime | None = None,
     force_park: bool = False,
+    thread: ChatSideThread | None = None,
 ) -> dict[str, Any]:
     """Cognitive Parking Lot entry point (C19).
 
     Classifies the side question; parked tangents are stored linked to the main
     conversation/question & return checkpoint without EVER creating a to-do task.
     """
-    cleaned = " ".join(str(question or "").strip().split())
+    cleaned = str(question or "").strip()
     if not cleaned:
         raise ValueError("追问内容不能为空")
     moment = to_db_utc(now) if now is not None else utc_now_db()
@@ -577,7 +601,9 @@ async def park_side_question(
             },
         }
 
-    row = ChatSideThread(
+    if thread is not None and thread.user_id != user_id:
+        raise ValueError("追问不存在")
+    row = thread or ChatSideThread(
         user_id=user_id,
         conversation_id=conversation_id,
         material_id=material_id,
@@ -589,17 +615,21 @@ async def park_side_question(
         created_at=moment,
         updated_at=moment,
     )
+    row.status = "parked"
+    row.updated_at = moment
+    row.inject_main_context = False
     attach_return_checkpoint(
         row,
         main_question_id=main_question_id,
         return_checkpoint=checkpoint_text,
-        side_kind=SIDE_KIND_PARKED_TANGENT if side_kind == SIDE_KIND_PARKED_TANGENT else side_kind,
+        side_kind=SIDE_KIND_PARKED_TANGENT,
+        parked_question=cleaned[:2000],
         now=moment,
     )
     db.add(row)
     await db.flush()
     return {
-        "side_kind": side_kind,
+        "side_kind": SIDE_KIND_PARKED_TANGENT,
         "action": "parked",
         "parked": True,
         "creates_todo": False,
@@ -632,9 +662,9 @@ async def list_relevant_parked_tangents(
     matched: list[dict[str, Any]] = []
     for row in rows:
         same_conv = conversation_id is not None and row.conversation_id == conversation_id
-        row_tokens = _topic_tokens(f"{row.term or ''} {row.source_excerpt or ''}")
+        row_tokens = _topic_tokens(_checkpoint_meta(row.messages_json).get("parked_question") or row.term)
         topic_match = bool(topic_tokens and row_tokens and not topic_tokens.isdisjoint(row_tokens))
-        if same_conv or topic_match:
+        if topic_match or (same_conv and not current_topic.strip()):
             matched.append(serialize_side_thread(row))
             if len(matched) >= max(1, int(limit)):
                 break
@@ -661,7 +691,7 @@ async def close_and_return_to_main(
         return_checkpoint=return_checkpoint,
         now=moment,
     )
-    if requested_status in ("resolved", "needs_review", "parked", "dismissed"):
+    if requested_status in ("open", "resolved", "needs_review", "parked", "dismissed"):
         thread.status = requested_status
     else:
         thread.status = "resolved"

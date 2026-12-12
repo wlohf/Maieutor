@@ -1,12 +1,12 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, useLocation } from 'react-router-dom'
 import { TooltipProvider } from '@radix-ui/react-tooltip'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { MaterialItem } from '../../services/materialApi'
 import { useShell } from '../../app/shell/shellStore'
 
-const data = vi.hoisted(() => ({ materials: new Map<number, MaterialItem>() }))
+const data = vi.hoisted(() => ({ materials: new Map<number, MaterialItem>(), lesson: null as unknown }))
 vi.mock('./useMaterials', () => ({
   useMaterialDetail: (id: number) => ({
     detail: { data: data.materials.get(id), isLoading: false, isError: false },
@@ -14,7 +14,9 @@ vi.mock('./useMaterials', () => ({
   }),
 }))
 vi.mock('@tanstack/react-query', async original => ({
-  ...(await original<object>()), useQuery: () => ({ data: null }),
+  ...(await original<object>()), useQuery: ({ queryKey }: { queryKey: string[] }) => ({
+    data: queryKey[0] === 'material-first-lesson' ? data.lesson : null,
+  }),
 }))
 vi.mock('./PdfCanvasViewer', () => ({
   PdfCanvasViewer: ({ materialId, embedded }: { materialId: number; embedded?: boolean }) =>
@@ -44,6 +46,10 @@ const callbacks = {
 function material(id: number, file_type = 'pdf', content = ''): MaterialItem {
   return { id, title: `资料 ${id}`, file_type, content, content_status: content ? 'ready' : 'failed', created_at: '2026-11-01', updated_at: '2026-11-01' }
 }
+function CurrentRoute() {
+  const location = useLocation()
+  return <span data-route={location.pathname + location.search} />
+}
 async function show(
   item: MaterialItem,
   route = '/materials',
@@ -52,6 +58,7 @@ async function show(
   data.materials.set(item.id, item)
   await act(async () => root.render(
     <MemoryRouter initialEntries={[route]}>
+      <CurrentRoute />
       <TooltipProvider>
         <MaterialReader material={item} projects={[]} semanticAvailable={false} {...callbacks} {...extra} />
       </TooltipProvider>
@@ -66,6 +73,7 @@ function click(text: string) {
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
   data.materials.clear()
+  data.lesson = null
   scrolled = vi.fn()
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { callback(0); return 1 })
@@ -241,6 +249,19 @@ it('streamlines visible material actions to core learning, quiz, and close-read 
   expect(labels).not.toContain('排学习计划')
   expect(labels).not.toContain('出题考我')
   expect(host.querySelector('button[aria-label="更多学习方式"]')).toBeTruthy()
+})
+
+it('starts the located lesson with its source, without creating a proposal or sending a question', async () => {
+  data.lesson = {
+    chapter_id: 19, chapter_title: '复制与日志', source_position: { page_start: 6 },
+    excerpt: '状态机按相同顺序执行操作。', action: { kind: 'start_first_lesson', prompt_preview: '为什么顺序重要？' },
+  }
+  await show(material(12, 'md', '# 前言\n\n致谢'))
+  expect(host.textContent).toContain('复制与日志 · 第 6 页')
+  expect(host.textContent).toContain('状态机按相同顺序执行操作。')
+  await act(async () => click('开始学这份资料'))
+  expect(host.querySelector('[data-route]')?.getAttribute('data-route')).toBe('/?material_id=12&chapter_id=19')
+  expect(callbacks.onStartLearning).not.toHaveBeenCalled()
 })
 
 it('uses a segmented control for PDF reading mode toggle', async () => {

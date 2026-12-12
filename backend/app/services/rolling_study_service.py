@@ -9,7 +9,6 @@ from collections import defaultdict
 from datetime import date, datetime, time, timedelta
 import re
 from typing import Any, Sequence
-import unicodedata
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import or_, select
@@ -19,10 +18,10 @@ from app.i18n import user_locale
 from app.models.adaptive_schedule import LearningAvailability, LearningDayOverride, ManualStudyTimeEntry
 from app.models.goal import Goal, Task
 from app.models.pomodoro import Pomodoro
-from app.services.adaptive_schedule_service import MIN_BLOCK_MINUTES, _sha256, rolling_capacity
+from app.services.adaptive_schedule_service import MIN_BLOCK_MINUTES, _remaining_for_task, _sha256, rolling_capacity
 from app.services.behavior_evidence_service import resolve_analysis_time_zone
 from app.services.coach_time_service import local_day_utc_bounds, resolve_coach_time_zone
-from app.services.hierarchical_plan_service import rolling_period_priorities
+from app.services.hierarchical_plan_service import rolling_period_priorities, shared_plan_inputs
 from app.services.learning_availability_service import (
     DEFAULT_DAILY_MINUTES,
     MAX_DAILY_MINUTES,
@@ -55,7 +54,8 @@ async def _scope(db, uid, primary):
     if goal_id is not None:
         stmt = stmt.where(Goal.id == goal_id)
     if task_id is not None:
-        stmt = stmt.join(Task, Task.goal_id == Goal.id).where(Task.id == task_id)
+        stmt = stmt.add_columns(Task.planned_date, Task.date_locked, Task.planner_origin).join(
+            Task, Task.goal_id == Goal.id).where(Task.id == task_id)
         if primary.get("kind") in ("continue_task", "prepare_task", "complete_remediation"):
             stmt = stmt.where(Task.status.in_(("pending", "in_progress")))
     goal = (await db.execute(stmt)).one_or_none()
@@ -69,7 +69,7 @@ async def _review_reserve(db, uid, goal, primary, now):
     # Same live eligibility as the decision. The caller can pass its counts
     # alongside the primary to avoid a second read; never pick another action.
     if primary.get("kind") in {
-        "review_due", "take_retest", "review_failed_retest",
+        "review_due", "repair_concept", "take_retest", "review_failed_retest",
         "direct_answer", "answer_question", "answer_directly",
         "explicit_topic", "pause", "micro_action",
     }:
@@ -83,7 +83,7 @@ async def _review_reserve(db, uid, goal, primary, now):
         _, counts = await due_candidate(db, uid, now, materials)
     # Reserve a short review window, not the entire overdue queue. These are
     # time estimates only, never FSRS writes or evidence of a completed review.
-    return min(15, (counts.get("due_reviews", 0) + counts.get("due_retests", 0)) * 3 + counts.get("due_anki", 0))
+    return min(15, counts.get("due_reviews", 0) * 3 + counts.get("due_anki", 0))
 
 
 def _lesson(primary, minutes, en):
@@ -122,41 +122,106 @@ def _lesson(primary, minutes, en):
             f"用 {minutes} 分钟推进「{title}」的一步，到下一个断点就可以停。")
 
 
-async def rolling_study_brief(db: AsyncSession, user_id: int, *, primary: dict, now: datetime,
-                              available_minutes: int | None = None,
-                              preloaded_zone: str | None = None) -> dict:
-    """Project one current lesson. ``available_minutes`` limits this turn only."""
+async def compute_lesson_budget(db: AsyncSession, user_id: int, *, primary: dict, now: datetime,
+                                preloaded_zone: str | None = None) -> dict:
+    """Request-local capacity snapshot before action selection and review reservation."""
     now = to_db_utc(now)
     with db.no_autoflush:
         goal = await _scope(db, user_id, primary)
+        goals = (await db.execute(select(Goal.id, Goal.title).where(
+            Goal.user_id == user_id, Goal.status == "active").order_by(Goal.id))).all() if goal else []
         if preloaded_zone is not None:
             zone, source = preloaded_zone, "preloaded"
         else:
             zone, source = await resolve_analysis_time_zone(db, user_id)
-        if source != "coach_preference" and goal and goal.time_zone:
+        if source != "coach_preference" and len(goals) == 1 and goal.time_zone:
             zone, _ = resolve_coach_time_zone(preference=goal.time_zone)
         today, _, expires = local_day_utc_bounds(now, time_zone=zone)
         en = (await user_locale(db, user_id)).startswith("en")
         priorities = {}
         budget = {"capacity_minutes": DEFAULT_DAILY_MINUTES, "actual_minutes": 0,
                   "fixed_minutes": 0, "free_minutes": DEFAULT_DAILY_MINUTES,
-                  "task_remaining_minutes": None, "week_free_minutes": None}
-        if goal:
+                  "task_remaining_minutes": None, "week_free_minutes": None,
+                  "total_budget_known": False, "shared_free_minutes": None}
+        if len(goals) > 1:
+            shared = await allocate_shared_goal_windows(
+                db, user_id, goals, today=today, now=now, time_zone=zone,
+                goal_windows=primary.get("goal_windows"), total_budget_minutes=primary.get("total_budget_minutes"),
+                primary_task_id=primary.get("task_id"),
+            )
+            allocation = shared["by_goal"][goal.id]
+            priorities = allocation["priorities"]
+            minutes = allocation["allocated_minutes"]
+            # A locked primary already owns its slot. Do not reserve it a second time.
+            reserved = allocation["primary_reserved_minutes"]
+            budget["_reserved_minutes"] = reserved
+            budget.update(
+                capacity_minutes=shared["total_capacity_minutes"], actual_minutes=shared["actual_minutes"],
+                fixed_minutes=shared["fixed_minutes"] - reserved,
+                free_minutes=minutes + reserved if minutes is not None else MIN_BLOCK_MINUTES,
+                task_remaining_minutes=allocation["task_remaining_minutes"],
+                total_budget_known=shared["total_budget_known"], shared_free_minutes=shared["shared_free_minutes"],
+                overlap_minutes=shared["overlap_minutes"], allocated_minutes=minutes,
+                next_step=allocation["next_step"], goal_id=goal.id, goal_title=allocation["goal_title"],
+            )
+            budget["_allocations"] = [
+                {key: entry[key] for key in ("goal_id", "goal_title", "allocated_minutes", "next_step")}
+                for entry in shared["allocations"]
+            ]
+        elif goal:
             availability = {"time_zone": zone, "weekday_minutes": goal.weekday_minutes,
                             "default_minutes": goal.default_minutes if goal.default_minutes is not None
                             else DEFAULT_DAILY_MINUTES}
             budget = await rolling_capacity(db, user_id, goal.id, task_id=primary.get("task_id"),
                                             availability=availability, today=today, now=now)
-            other = await db.scalar(select(Goal.id).where(Goal.user_id == user_id,
-                                    Goal.status == "active", Goal.id != goal.id).limit(1))
-            if other is None:
-                priorities = await rolling_period_priorities(db, user_id, today)
-            else:
-                priorities = await rolling_period_priorities(
-                    db, user_id, today, goal_id=goal.id, goal_title=goal.title,
-                )
+            budget.update(total_budget_known=goal.default_minutes is not None or budget["capacity_minutes"] != DEFAULT_DAILY_MINUTES,
+                          shared_free_minutes=None)
+            priorities = await rolling_period_priorities(db, user_id, today)
+        if len(goals) == 1 and primary.get("task_id") is not None:
+            if goal.planned_date != today or (not goal.date_locked and goal.planner_origin == "roadmap"):
+                budget["_reserved_minutes"] = 0
+        return {**budget, "expires_at": to_utc_iso(expires), "_goal": goal, "_today": today, "_en": en,
+                "_priorities": priorities, "_user_id": user_id, "_task_id": primary.get("task_id")}
+
+
+async def rolling_study_brief(db: AsyncSession, user_id: int, *, primary: dict, now: datetime,
+                              available_minutes: int | None = None,
+                              preloaded_zone: str | None = None,
+                              preloaded_budget: dict | None = None) -> dict:
+    """Project one current lesson. ``available_minutes`` limits this turn only."""
+    now = to_db_utc(now)
+    snapshot = preloaded_budget
+    if (snapshot is not None and snapshot["_goal"] is not None and primary.get("goal_id") is None
+            and primary.get("kind") in {"answer_directly", "explicit_topic", "answer_question"}):
+        # The kernel can detach a current-turn topic from the previously active goal.
+        snapshot = {**snapshot, "_goal": None, "_task_id": None, "_priorities": {},
+                    "task_remaining_minutes": None}
+        for key in ("goal_id", "goal_title", "next_step", "_allocations", "allocated_minutes"):
+            snapshot.pop(key, None)
+    if (snapshot is not None and primary.get("task_id") is None and snapshot["_task_id"] is not None
+            and "_reserved_minutes" in snapshot):
+        # A review or a handoff can replace an unlocked task. That changes no
+        # capacity. A fixed slot, conversely, must be restored to other work.
+        reserved = snapshot["_reserved_minutes"]
+        snapshot = {**snapshot, "_task_id": None, "task_remaining_minutes": None,
+                    "fixed_minutes": snapshot["fixed_minutes"] + reserved,
+                    "free_minutes": snapshot["free_minutes"] - reserved}
+    if snapshot is None or primary.get("task_id") != snapshot["_task_id"]:
+        snapshot = await compute_lesson_budget(db, user_id, primary=primary, now=now, preloaded_zone=preloaded_zone)
+    goal = snapshot["_goal"]
+    if snapshot["_user_id"] != user_id or primary.get("goal_id") not in (None, goal.id if goal else None):
+        from app.services.learning_session_context import LearningScopeNotFound
+        raise LearningScopeNotFound
+    today, en = snapshot["_today"], snapshot["_en"]
+    priorities = snapshot["_priorities"]
+    budget = {k: v for k, v in snapshot.items() if not k.startswith("_")}
+    if primary.get("include_goal_allocations") and snapshot.get("_allocations"):
+        budget["allocations"] = snapshot["_allocations"]
+    with db.no_autoflush:
         reserve = await _review_reserve(db, user_id, goal, primary, now)
 
+    # Reviews are a soft reservation. Keep the final minute usable for a short step.
+    reserve = min(reserve, max(0, budget["free_minutes"] - 1))
     free = max(0, budget["free_minutes"] - reserve)
     limit = None if available_minutes is None else max(0, min(MAX_DAILY_MINUTES, available_minutes))
     window = min(free, limit) if limit is not None else free
@@ -183,8 +248,10 @@ async def rolling_study_brief(db: AsyncSession, user_id: int, *, primary: dict, 
         target = redact_sensitive_text(goal.title, max_chars=56)
         month = priorities.get("month") or target
         topic = priorities.get("week") or month
-        week_minutes = max(0, budget["week_free_minutes"] - reserve)
-        if week_minutes:
+        week_minutes = max(0, (budget["week_free_minutes"] or 0) - reserve)
+        if budget["week_free_minutes"] is None:
+            week = priorities.get("week") or budget.get("next_step") or topic
+        elif week_minutes:
             week = (f"{topic} · split about {week_minutes} min into short blocks this week" if en else
                     f"{topic} · 本周扣除固定安排和复习后约余 {week_minutes} 分钟，分小段推进")
         else:
@@ -194,7 +261,7 @@ async def rolling_study_brief(db: AsyncSession, user_id: int, *, primary: dict, 
     if budget["fixed_minutes"] or reserve:
         day = (f"Other fixed work: {budget['fixed_minutes']} min; review: {reserve} min. " if en else
                f"今日另留固定安排 {budget['fixed_minutes']} 分钟、复习 {reserve} 分钟。") + focus
-    result = {"study_date": today.isoformat(), "expires_at": to_utc_iso(expires),
+    result = {"study_date": today.isoformat(), "expires_at": budget.pop("expires_at"),
               "estimated_minutes": minutes, "focus": focus, "month": month, "week": week,
               "day": day, "budget": budget, "deferred": minutes == 0}
     result["version"] = "rolling-" + _sha256([user_id, goal.id if goal else None, primary.get("action_id"),
@@ -373,6 +440,7 @@ async def allocate_shared_goal_windows(
     goal_windows: dict[int, Sequence[Any]] | None = None,
     total_budget_minutes: int | None = None,
     time_zone: str | None = None,
+    primary_task_id: int | None = None,
 ) -> dict[str, Any]:
     """Compute shared available capacity ONCE across overlapping windows + locked tasks (G3 · D14).
 
@@ -451,6 +519,12 @@ async def allocate_shared_goal_windows(
 
     goal_ids = [gid for gid, _, _, _ in ordered_specs]
     all_goal_pairs = [(gid, title) for gid, title, _, _ in ordered_specs]
+    priorities_by_goal, plan_windows = await shared_plan_inputs(db, user_id, today, all_goal_pairs)
+    ordered_specs = [
+        (gid, title, wins or merge_time_windows([slot for raw in plan_windows[gid]
+                                                 if (slot := parse_time_window(raw))]), step)
+        for gid, title, wins, step in ordered_specs
+    ]
 
     # 1. Read availability configs & single-day overrides per goal.
     avail_rows = {
@@ -468,23 +542,35 @@ async def allocate_shared_goal_windows(
         LearningDayOverride.local_date == today,
     ))).all())
 
-    # 2. Read actual recorded study time today ONCE across all owned goals.
+    # 2. Include earlier work on fixed tasks when estimating their outstanding cost.
+    all_open_tasks = (await db.execute(select(
+        Task.id, Task.goal_id, Task.title, Task.status, Task.planned_date, Task.date_locked,
+        Task.planner_origin, Task.estimated_minutes,
+    ).where(Task.goal_id.in_(goal_ids), Task.status.in_(("pending", "in_progress")))
+        .order_by((Task.status != "in_progress"), Task.planned_date.is_(None), Task.planned_date, Task.id))).all()
+    fixed_ids = {task.id for task in all_open_tasks if task.planned_date == today
+                 and (task.date_locked or task.planner_origin != "roadmap")}
+    tracked_ids = fixed_ids | {task.id for task in all_open_tasks if task.id == primary_task_id}
+    spent: dict[int, float] = defaultdict(float)
     day_start_utc = to_db_utc(datetime.combine(today, time.min, tzinfo=tz))
     actual_by_goal: dict[int, float] = defaultdict(float)
     total_actual = 0.0
 
     pom_rows = (await db.execute(select(
-        Pomodoro.id, Task.goal_id, Pomodoro.ended_at, Pomodoro.started_at,
+        Pomodoro.id, Pomodoro.task_id, Task.goal_id, Pomodoro.ended_at, Pomodoro.started_at,
         Pomodoro.actual_duration, Pomodoro.record_origin, Pomodoro.time_basis,
     ).outerjoin(Task, Task.id == Pomodoro.task_id).where(
         Pomodoro.user_id == user_id,
         Pomodoro.ended_at <= moment,
-        Pomodoro.ended_at >= day_start_utc,
+        or_(Pomodoro.ended_at >= day_start_utc, Pomodoro.task_id.in_(tracked_ids)),
         Pomodoro.record_origin == "recorded",
         Pomodoro.time_basis == "utc",
     ))).all()
     for row in pom_rows:
         if not reliable_pomodoro(row):
+            continue
+        spent[row.task_id] += row.actual_duration
+        if row.ended_at < day_start_utc:
             continue
         mins = float(_split_minutes(
             started_at=row.started_at,
@@ -499,17 +585,19 @@ async def allocate_shared_goal_windows(
             actual_by_goal[int(row.goal_id)] += mins
 
     manual_rows = (await db.execute(select(
-        ManualStudyTimeEntry.goal_id, ManualStudyTimeEntry.local_date,
+        ManualStudyTimeEntry.goal_id, ManualStudyTimeEntry.task_id, ManualStudyTimeEntry.local_date,
         ManualStudyTimeEntry.started_at, ManualStudyTimeEntry.ended_at,
         ManualStudyTimeEntry.minutes,
     ).where(
         ManualStudyTimeEntry.user_id == user_id,
         ManualStudyTimeEntry.voided_at.is_(None),
         ManualStudyTimeEntry.local_date <= today,
-        ManualStudyTimeEntry.local_date >= today - timedelta(days=1),
+        or_(ManualStudyTimeEntry.local_date >= today - timedelta(days=1),
+            ManualStudyTimeEntry.task_id.in_(tracked_ids)),
         or_(ManualStudyTimeEntry.ended_at.is_(None), ManualStudyTimeEntry.ended_at <= moment),
     ))).all()
     for row in manual_rows:
+        spent[row.task_id] += row.minutes
         if row.ended_at:
             mins = float(_split_minutes(
                 started_at=row.started_at,
@@ -527,32 +615,23 @@ async def allocate_shared_goal_windows(
         if row.goal_id is not None and int(row.goal_id) in owned_rows:
             actual_by_goal[int(row.goal_id)] += mins
 
-    # 3. Read pending/in_progress tasks & locked tasks today ONCE across goals.
-    all_open_tasks = list((await db.scalars(select(Task).where(
-        Task.goal_id.in_(goal_ids),
-        Task.status.in_(("pending", "in_progress")),
-    ).order_by((Task.status != "in_progress"), Task.planned_date.is_(None), Task.planned_date, Task.id))).all())
-
+    # 3. Reserve only remaining fixed minutes, independent of which goal is being viewed.
     fixed_by_goal: dict[int, int] = defaultdict(int)
     next_task_by_goal: dict[int, str] = {}
+    primary_remaining = None
+    primary_fixed = 0
+    primary_gid = None
     for task in all_open_tasks:
         gid = int(task.goal_id)
         next_task_by_goal.setdefault(gid, task.title)
-        is_locked_today = (
-            task.planned_date == today
-            and (bool(task.date_locked) or task.planner_origin is None or task.planner_origin != "roadmap")
-        )
-        if is_locked_today:
-            est = int(task.estimated_minutes) if task.estimated_minutes and task.estimated_minutes > 0 else MIN_BLOCK_MINUTES
-            fixed_by_goal[gid] += est
+        remaining, _ = _remaining_for_task(task, spent[task.id])
+        if task.id in fixed_ids:
+            fixed_by_goal[gid] += remaining or MIN_BLOCK_MINUTES
+        if task.id == primary_task_id:
+            primary_gid, primary_remaining = gid, remaining
+            if task.id in fixed_ids:
+                primary_fixed = remaining or MIN_BLOCK_MINUTES
     total_fixed = sum(fixed_by_goal.values())
-
-    # 4. Read unambiguous goal-attributed month/week priorities per goal.
-    priorities_by_goal: dict[int, dict[str, str]] = {}
-    for gid, title, _, _ in ordered_specs:
-        priorities_by_goal[gid] = await rolling_period_priorities(
-            db, user_id, today, goal_id=gid, goal_title=title, all_goals=all_goal_pairs,
-        )
 
     # 5. Compute shared window union & capacities without double-counting overlapping hours.
     windows_by_goal = {gid: wins for gid, _, wins, _ in ordered_specs}
@@ -692,6 +771,13 @@ async def allocate_shared_goal_windows(
             or redact_sensitive_text(title, max_chars=56)
         )
         alloc_min = allocated_by_goal[gid]
+        reserved = 0
+        if gid == primary_gid and primary_fixed and total_capacity_minutes is not None:
+            room = total_capacity_minutes - round(total_actual) - total_fixed + primary_fixed
+            for cap in (avail_cap_by_goal[gid], partition["window_minutes_by_goal"][gid] if has_explicit_windows else None):
+                if cap is not None:
+                    room = min(room, cap - round(actual_by_goal[gid]) - fixed_by_goal[gid] + primary_fixed)
+            reserved = max(0, min(primary_fixed, room))
         entry = {
             "goal_id": gid,
             "goal_title": redact_sensitive_text(title, max_chars=56),
@@ -699,10 +785,12 @@ async def allocate_shared_goal_windows(
             "window_minutes": partition["window_minutes_by_goal"][gid] if has_explicit_windows else None,
             "exclusive_minutes": partition["exclusive_by_goal"][gid] if has_explicit_windows else None,
             "fixed_minutes": fixed_by_goal[gid],
+            "primary_reserved_minutes": reserved,
+            "task_remaining_minutes": primary_remaining if gid == primary_gid else None,
             "actual_minutes": round(actual_by_goal[gid], 2),
             "allocated_minutes": alloc_min,
             "deferred": (alloc_min == 0) if alloc_min is not None else False,
-            "next_step": next_step,
+            "next_step": redact_sensitive_text(next_step, max_chars=80),
             "priorities": goal_prios,
         }
         allocations.append(entry)

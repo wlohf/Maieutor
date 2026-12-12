@@ -8,7 +8,7 @@ import { setApiSessionUser } from '../../services/sessionScope'
 import { ApiRequestError } from '../../services/apiClient'
 import type { PeriodOverviewResponse } from '../../services/planApi'
 import type { OfflineGoalTaskItem } from '../../hooks/useOfflineGoalTasks'
-import { PlansPage } from './PlansPage'
+import { GoalWindows, PlansPage } from './PlansPage'
 
 const mocks = vi.hoisted(() => ({
   getPeriodOverview: vi.fn(),
@@ -225,6 +225,21 @@ afterEach(async () => {
   host.remove()
   client.clear()
   setApiSessionUser(null)
+})
+
+it('shows only scoped next steps for unknown budgets and counts shared minutes once', async () => {
+  const budget = {
+    shared_free_minutes: null, allocated_minutes: null, next_step: '拆解日志',
+    allocations: [{ goal_id: 1, goal_title: '系统', next_step: '拆解日志', allocated_minutes: null },
+      { goal_id: 2, goal_title: '法语', next_step: '听写', allocated_minutes: null }],
+  }
+  await act(async () => root.render(<GoalWindows budget={budget} goalId={null} />))
+  expect(host.textContent).toContain('听写')
+  expect(host.textContent).not.toContain('分钟')
+  await act(async () => root.render(<GoalWindows budget={{ ...budget, allocated_minutes: 15, shared_free_minutes: 30 }} goalId={1} />))
+  expect(host.textContent).toContain('共享 30 分钟')
+  expect(host.textContent).toContain('可另排 15 分钟')
+  expect(host.textContent).not.toContain('听写')
 })
 
 it('removes redundant top date nav, probe/coach buttons, and empty task/memo card', async () => {

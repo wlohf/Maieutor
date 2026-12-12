@@ -62,7 +62,7 @@ import { replaceMindmapBlockInMarkdown, sliceMarkdownSafely } from '../../lib/ma
 import { PdfCanvasViewer } from './PdfCanvasViewer'
 import { materialAssetUrl, materialFileUrl, updateMaterialDocRole, type MaterialChapter, type MaterialDocRole, type MaterialItem } from '../../services/materialApi'
 import type { ChatProject } from '../../services/conversationApi'
-import { getApiErrorMessage } from '../../services/apiClient'
+import { apiFetch, getApiErrorMessage } from '../../services/apiClient'
 import type { ChapterProgressSnapshot, LearningAnalysisResponse } from '../../services/learningApi'
 import { ConceptDotsMini, useSinceLastVisit } from '../../ui/ConceptProgress'
 import { useAuthStore } from '../../stores/authStore'
@@ -81,6 +81,14 @@ const MarkdownLiveEditor = lazy(() =>
 
 /** Longest text rendered at once; beyond this the reader offers to show more. */
 const RENDER_CHUNK = 60_000
+
+interface LessonEntry {
+  chapter_id: number | null
+  chapter_title: string | null
+  excerpt: string
+  source_position: { page_start?: number | null } | null
+  action: { kind: string; prompt_preview: string } | null
+}
 
 function normalizeMatchText(value: string): string {
   return value.toLocaleLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
@@ -252,7 +260,7 @@ export const MaterialReader = memo(function MaterialReader({
   const navigate = useNavigate()
   const [routeParams] = useSearchParams()
   const linkedTaskId = Number(routeParams.get('task'))
-  const linkedChapterId = Number(routeParams.get('chapter'))
+  const linkedChapterId = Number(routeParams.get('chapter') ?? routeParams.get('chapter_id'))
   const validLinkedTask = Number.isSafeInteger(linkedTaskId) && linkedTaskId > 0
   const validLinkedChapter = Number.isSafeInteger(linkedChapterId) && linkedChapterId > 0
   const { detail, chapters } = useMaterialDetail(material.id)
@@ -306,6 +314,14 @@ export const MaterialReader = memo(function MaterialReader({
   }
 
   const kind = kindOf(material)
+  const owner = useAuthStore(state => state.user?.id)
+  const requestedChapter = validLinkedChapter ? linkedChapterId : null
+  const lesson = useQuery({
+    queryKey: ['material-first-lesson', owner, material.id, requestedChapter, material.updated_at],
+    queryFn: () => apiFetch<LessonEntry>(`/api/materials/${material.id}/first-lesson${requestedChapter ? `?chapter_id=${requestedChapter}` : ''}`),
+    enabled: kind !== 'image',
+    retry: false,
+  })
   const parsedPath = useMemo(() => parseMaterialPath(material.title), [material.title])
   const leafTitle = displayTitle(parsedPath.name)
   const title = displayTitle(material.title)
@@ -907,7 +923,10 @@ export const MaterialReader = memo(function MaterialReader({
         term: term.slice(0, 80),
         source_excerpt: excerpt.slice(0, 1200),
         material_id: material.id,
+        chapter_id: readingChapterId ?? requestedChapter,
       })
+      queryClient.setQueryData(['side-threads', 'all'], (old: typeof created[] | undefined) => [created, ...(old ?? [])])
+      void queryClient.invalidateQueries({ queryKey: ['side-threads'] })
       useCompanion.getState().openSideThread(created.id)
     } catch (error) {
       toast.error(getApiErrorMessage(error, '打开临时追问失败，请稍后重试'))
@@ -1235,12 +1254,16 @@ export const MaterialReader = memo(function MaterialReader({
                         tone="ink"
                         accent="live"
                         icon={<GraduationCap strokeWidth={1.6} />}
-                        loading={learning}
-                        label={alreadyPlanned ? '继续学习' : savedProposalId ? '查看学习方案' : '开始学这份资料'}
-                        onClick={() => void learn()}
+                        loading={learning || lesson.isLoading}
+                        label={lesson.data?.action?.kind === 'resume_chapter' ? '继续学习' : lesson.data && !lesson.data.action ? '直接提问' : '开始学这份资料'}
+                        onClick={() => {
+                          const cid = lesson.data?.action && lesson.data.chapter_id
+                          navigate(cid ? `/?material_id=${material.id}&chapter_id=${cid}` : `/?material_id=${material.id}&reader=1`)
+                        }}
                         menu={{
                           ariaLabel: '更多学习方式',
                           items: [
+                            { key: 'proposal', label: alreadyPlanned ? '查看学习任务' : savedProposalId ? '查看学习方案' : '分析整书并拟定方案', icon: <GraduationCap />, onSelect: () => void learn() },
                             { key: 'plan', label: '排学习计划', icon: <CalendarDays strokeWidth={1.5} />, onSelect: discussPlan },
                             { key: 'note', label: '写一篇读书笔记', icon: <NotebookPen strokeWidth={1.5} />, onSelect: () => navigate('/notes?new=1') },
                           ],
@@ -1267,6 +1290,21 @@ export const MaterialReader = memo(function MaterialReader({
                 </div>
               )}
 
+              {!editing && kind !== 'image' && lesson.data?.action && (
+                <section aria-label={tr('本次学习起点')}>
+                  <strong>{lesson.data.chapter_title}{lesson.data.source_position?.page_start ? ` · 第 ${lesson.data.source_position.page_start} 页` : ''}</strong>
+                  <p>{lesson.data.excerpt}</p>
+                  <small>{lesson.data.action.prompt_preview}</small>
+                </section>
+              )}
+              {!editing && kind !== 'image' && (lesson.isError || (lesson.data && !lesson.data.action)) && (
+                <Notice tone="ink" title={tr('暂未定位到可读章节')} actions={
+                  <Button size="sm" variant="secondary" loading={lesson.isFetching} onClick={() => void lesson.refetch()}>{tr('重试定位')}</Button>
+                }>
+                  {tr('可在原文中选段追问、识别扫描页，或直接向教练提问。')}
+                  <Button size="sm" variant="ghost" onClick={() => { setReaderView('read'); if (kind === 'pdf') setPdfViewMode('pdf') }}>{tr('查看原文选段')}</Button>
+                </Notice>
+              )}
               {!editing && (kind !== 'image' || hasInlineProjects) && (
                 <div className={s.headFoot}>
                   {kind !== 'image' && (
@@ -1419,7 +1457,7 @@ export const MaterialReader = memo(function MaterialReader({
                 setActiveOutlineIdx(idx)
                 handleOutlineJump(entry)
               }}
-              onStudyChapter={chapterId => navigate(`/coach?material_id=${material.id}&chapter_id=${chapterId}`)}
+              onStudyChapter={chapterId => navigate(`/?material_id=${material.id}&chapter_id=${chapterId}`)}
               onReadingChapterChange={setReadingChapterId}
             />
           )}

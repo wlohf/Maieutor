@@ -93,8 +93,9 @@ def attribute_period_entry_to_goal(
             gid = int(match.group(1))
         except (TypeError, ValueError):
             continue
-        if gid in known_ids:
-            explicit_ids.add(gid)
+        if gid not in known_ids:
+            return None
+        explicit_ids.add(gid)
     if len(explicit_ids) > 1:
         return None
 
@@ -151,6 +152,37 @@ def partition_period_priorities_by_goal(
     return {"by_goal": by_goal, "global": global_entries}
 
 
+async def _current_period_rows(db: AsyncSession, user_id: int, day: date):
+    keys = {"month": month_key_for_date(day), "week": week_key_for_date(day)}
+    return (await db.execute(select(PeriodPlan.period_type, PeriodPlan.content).where(
+        PeriodPlan.user_id == user_id,
+        or_(*(and_(PeriodPlan.period_type == kind, PeriodPlan.period_key == key)
+              for kind, key in keys.items())),
+    ))).all()
+
+
+async def shared_plan_inputs(db: AsyncSession, user_id: int, day: date,
+                             goals: Sequence[tuple[int, str]]) -> tuple[dict, dict]:
+    """Read account-wide plans once. Only today's explicitly scoped slots bind time."""
+    priorities = {gid: {} for gid, _ in goals}
+    for kind, content in await _current_period_rows(db, user_id, day):
+        for gid, entries in partition_period_priorities_by_goal(content, goals)["by_goal"].items():
+            if entries:
+                priorities[gid][kind] = redact_sensitive_text(entries[0], max_chars=56)
+    daily = await db.scalar(select(DailyPlan.content).where(
+        DailyPlan.user_id == user_id, DailyPlan.date == day.isoformat()))
+    windows = {gid: [] for gid, _ in goals}
+    for gid, entries in partition_period_priorities_by_goal(daily or "", goals)["by_goal"].items():
+        for entry in entries:
+            ranges = re.findall(r"(?<!\d)\d{1,2}:\d\d\s*[-~–—]\s*\d{1,2}:\d\d(?!\d)", entry)
+            if ranges:
+                windows[gid].extend(ranges)
+            else:
+                windows[gid].extend(re.findall(
+                    r"上午|下午|白天|晚间|晚上|\b(?:morning|afternoon|daytime|evening)\b", entry, re.I))
+    return priorities, windows
+
+
 async def rolling_period_priorities(
     db: AsyncSession,
     user_id: int,
@@ -166,12 +198,7 @@ async def rolling_period_priorities(
     provided, ONLY entries with unambiguous attribution to that goal are projected
     into the goal scope; ambiguous entries stay global and never leak across goals.
     """
-    keys = {"month": month_key_for_date(day), "week": week_key_for_date(day)}
-    rows = (await db.execute(select(PeriodPlan.period_type, PeriodPlan.content).where(
-        PeriodPlan.user_id == user_id,
-        or_(*(and_(PeriodPlan.period_type == kind, PeriodPlan.period_key == key)
-              for kind, key in keys.items())),
-    ))).all()
+    rows = await _current_period_rows(db, user_id, day)
     if not rows:
         return {}
 

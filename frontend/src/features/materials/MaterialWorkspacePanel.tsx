@@ -153,7 +153,7 @@ export function MaterialWorkspacePanel({
   }
 
   const openChapterCoach = (chapterId: number) => {
-    navigate(`/coach?material_id=${materialId}&chapter_id=${chapterId}`)
+    navigate(`/?material_id=${materialId}&chapter_id=${chapterId}`)
   }
 
   if (workspaceQuery.isLoading) {

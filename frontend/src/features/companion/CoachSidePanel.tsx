@@ -1,5 +1,6 @@
 import { type CSSProperties } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { SlidersHorizontal, X } from 'lucide-react'
 import { IconButton, toast } from '../../ui'
 import { useShell } from '../../app/shell/shellStore'
@@ -24,6 +25,8 @@ export function CoachSidePanel({
   onClose: () => void
 }) {
   const qc = useQueryClient()
+  const navigate = useNavigate()
+  const location = useLocation()
   const sideThreadId = useCompanion(st => st.sideThreadId)
   const setSideThreadId = useCompanion(st => st.setSideThreadId)
   const orbName = useCompanion(st => st.orbName)
@@ -45,7 +48,7 @@ export function CoachSidePanel({
     : allThreads
   const active =
     (sideThreadId != null ? threads.find(t => t.id === sideThreadId) ?? null : null) ??
-    threads[0] ??
+    threads.find(t => t.status !== 'parked') ??
     null
 
   const createQuick = async (term: string) => {
@@ -128,6 +131,21 @@ export function CoachSidePanel({
         open
         embedded
         active={active}
+        onReturn={route => {
+          onClose()
+          setSideThreadId(null)
+          if (!route) return
+          const dest = new URL(route, window.location.origin)
+          if (dest.pathname === location.pathname) {
+            if (dest.pathname === '/materials' && new URLSearchParams(location.search).get('id') === dest.searchParams.get('id')) return
+            if (dest.pathname.startsWith('/conversations/')) {
+              const id = Number(dest.searchParams.get('highlight_msg'))
+              if (id) document.querySelector(`[data-message-id="${id}"]`)?.scrollIntoView({ block: 'center' })
+              return
+            }
+          }
+          navigate(route)
+        }}
         threads={threads}
         onSelect={thread => setSideThreadId(thread.id)}
         onCreateQuick={createQuick}

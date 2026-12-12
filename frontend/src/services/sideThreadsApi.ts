@@ -22,7 +22,12 @@ export interface SideThreadItem {
   review_prompt: string | null
   review_answer: string | null
   distill_model: string | null
-  status: 'open' | 'resolved' | 'needs_review' | 'dismissed'
+  status: 'open' | 'resolved' | 'needs_review' | 'dismissed' | 'parked'
+  side_kind?: 'quick_lookup' | 'blocking_prereq' | 'parked_tangent'
+  main_question_id?: string | null
+  return_checkpoint?: string | null
+  return_route?: string | null
+  parked_question?: string | null
   inject_main_context: boolean
   anki_card_id: number | null
   anki_dismissed: boolean
@@ -63,12 +68,26 @@ export function createSideThread(body: {
   source_excerpt?: string
   conversation_id?: number | null
   material_id?: number | null
+  chapter_id?: number | null
+  main_question_id?: number | null
+  return_checkpoint?: string
   inject_main_context?: boolean
 }): Promise<SideThreadItem> {
   return apiFetch<SideThreadItem>('/api/side-threads', {
     method: 'POST',
     body: JSON.stringify(body),
   })
+}
+
+export async function relevantParkedThread(conversationId: number): Promise<SideThreadItem | null> {
+  const result = await apiFetch<{ items: SideThreadItem[] }>(`/api/side-threads/relevant?conversation_id=${conversationId}`)
+  return result.items[0] ?? null
+}
+
+export function returnSideThread(threadId: number, body: { park: boolean; question?: string }) {
+  return apiFetch<{ thread: SideThreadItem; return_to_main: { return_route: string | null } }>(
+    `/api/side-threads/${threadId}/return`, { method: 'POST', body: JSON.stringify(body) },
+  )
 }
 
 export function askSideThread(
@@ -91,7 +110,7 @@ export interface AskSideThreadStreamCallbacks {
 
 export async function askSideThreadStream(
   threadId: number,
-  body: { question: string; prefer_fast?: boolean },
+  body: { question: string; prefer_fast?: boolean; deepen?: boolean },
   callbacks: AskSideThreadStreamCallbacks,
 ): Promise<void> {
   const { signal, onChunk, onThread, onDone, onError } = callbacks

@@ -8,7 +8,7 @@ import tempfile
 import zipfile
 
 logger = logging.getLogger(__name__)
-from fastapi import APIRouter, Depends, Request, UploadFile, File, Form, HTTPException
+from fastapi import APIRouter, Depends, Query, Request, UploadFile, File, Form, HTTPException
 from fastapi.responses import FileResponse, Response
 from sqlalchemy import or_
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -1152,6 +1152,22 @@ async def search_materials(
         )
         for hit in hits
     ]
+
+
+@router.get("/{material_id}/first-lesson")
+async def material_first_lesson(
+    material_id: int,
+    chapter_id: int | None = Query(default=None, ge=1),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    from app.services.chapter_prep_service import resolve_first_lesson_entry
+
+    try:
+        return await resolve_first_lesson_entry(db, material_id, user_id=current_user.id,
+                                                requested_chapter_id=chapter_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="资料或章节不存在") from exc
 
 
 @router.get("/{material_id}/chapters", response_model=List[MaterialChapterResponse])

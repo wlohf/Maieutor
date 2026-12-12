@@ -71,6 +71,7 @@ vi.mock('../../services/studySessionApi', () => ({
 }))
 vi.mock('../../services/sideThreadsApi', () => ({
   createSideThread: vi.fn(),
+  relevantParkedThread: vi.fn(async () => null),
 }))
 vi.mock('./CoachPersona', () => ({
   CoachPersonaGreeting: () => <span>你好</span>,

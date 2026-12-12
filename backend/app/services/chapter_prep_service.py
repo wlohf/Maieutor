@@ -9,7 +9,7 @@ import re
 from typing import Any, Sequence
 import weakref
 
-from sqlalchemy import select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.material import Chapter, ChapterLearningState, ChapterPrepJob, Material
@@ -288,9 +288,11 @@ def _classify_section_role(title: str, content: str) -> str:
     clean_title = " ".join((title or "").split()).strip()
     if _is_copyright_or_title_page(clean_title, content):
         return "copyright"
-    if _PREFACE_TOC_RE.search(clean_title) or _is_pure_toc_content(content):
+    if _PREFACE_TOC_RE.search(clean_title) or _is_pure_toc_content(content) or re.match(
+        r"^(?:第[一二三四五六七八九十\d]+版|新版|原书|译者)?(?:前言|序言|自序|致谢|目录)", clean_title,
+    ):
         return "preface"
-    if _APPENDIX_RE.search(clean_title):
+    if _APPENDIX_RE.search(clean_title) or clean_title.startswith(("附录", "参考文献")):
         return "appendix"
     return "body"
 
@@ -379,7 +381,7 @@ def select_first_lesson_entry(
     1. Explicit ``requested_chapter_id`` (learner-selected chapter).
     2. Existing progress ``existing_chapter_id``.
     3. First chapter with substantive body text, skipping empty chapters,
-       copyright/title pages, and pure preface/TOC/appendix when body chapters exist.
+       copyright/title pages, and pure preface/TOC/appendix.
 
     On scanned/parse failure with no readable text, returns explicit recovery options
     (``retry_parse``, ``select_excerpt``, ``ask_directly``) without fabricating content.
@@ -434,8 +436,6 @@ def select_first_lesson_entry(
 
     # 3. Scan for first substantive body chapter (skipping empty, copyright, preface/TOC, appendix).
     if chosen is None:
-        body_candidates = []
-        other_readable = []
         for ch in ordered:
             if not _has_readable_text(ch, strict_substantive=True):
                 continue
@@ -443,15 +443,9 @@ def select_first_lesson_entry(
             content = str(_chapter_field(ch, "content", "") or "")
             role = _classify_section_role(title, content)
             if role == "body":
-                body_candidates.append(ch)
-            elif role in {"preface", "appendix"}:
-                other_readable.append(ch)
-        if body_candidates:
-            chosen = body_candidates[0]
-            selection_reason = "first_substantive_body"
-        elif other_readable and norm_status not in {"scanned", "failed", "error"}:
-            chosen = other_readable[0]
-            selection_reason = "first_readable_fallback"
+                chosen = ch
+                selection_reason = "first_substantive_body"
+                break
 
     if chosen is None:
         effective_status = norm_status if norm_status in {"scanned", "failed", "error", "unreadable"} else "unreadable"
@@ -521,6 +515,31 @@ def select_first_lesson_entry(
     }
 
 
+def _unchaptered_lesson(content: str, material_id: int, title: str, parse_status: str) -> dict | None:
+    """Start from a text excerpt while outline extraction is pending, without inventing a chapter."""
+    headings = list(re.finditer(
+        r"(?im)^(?:#{1,6}[ \t]+|(?=(?:前言|序言|目录|版权页|附录|第[ \t]*[一二三四五六七八九十\d]+[ \t]*[章节]|chapter\s+\d+)))"
+        r"([^\n]{1,120})\n", content))
+    candidates = [(heading[1], content[heading.end():headings[i + 1].start() if i + 1 < len(headings) else None],
+                   heading.end()) for i, heading in enumerate(headings)] or [(title, content, 0)]
+    for heading, body, offset in candidates:
+        if _classify_section_role(heading, body) != "body" or not _has_readable_text({"content": body}):
+            continue
+        excerpt = _normalize_excerpt(body)
+        return {
+            "status": "partial_ready", "parse_status": parse_status, "selection_reason": "first_readable_excerpt",
+            "chapter_id": None, "chapter_title": heading, "section_role": "body", "excerpt": excerpt,
+            "source_position": {"material_id": material_id, "material_title": title, "chapter_id": None,
+                                "source_start": offset, "source_end": offset + len(body)},
+            "action": {"kind": "start_first_lesson", "label": "进入首课", "material_id": material_id,
+                       "route": f"/?material_id={material_id}&reader=1", "auto_send": False,
+                       "prompt_preview": f"先用一个例子讲清「{heading[:80]}」的核心问题。"},
+            "requires_goal": False, "requires_whole_book_plan": False, "auto_send_prompt": False,
+            "recovery_options": [],
+        }
+    return None
+
+
 async def resolve_first_lesson_entry(
     db: AsyncSession,
     material_id: int,
@@ -528,31 +547,52 @@ async def resolve_first_lesson_entry(
     user_id: int,
     requested_chapter_id: int | None = None,
     goal_title: str | None = None,
+    progress_checked: bool = False,
 ) -> dict[str, Any]:
     """Read-only DB wrapper for first-lesson entry selection (zero LLM calls, zero plan writes)."""
-    material = await db.scalar(select(Material).where(
+    from app.models.chat import ChatConversation
+
+    material = (await db.execute(select(
+        Material.id, Material.title, Material.outline_status, Material.content_status, Material.dynamic_roadmap_json,
+    ).where(
         Material.id == int(material_id),
         Material.user_id == int(user_id),
-    ))
+    ))).one_or_none()
     if material is None:
         raise ValueError("资料不存在")
 
-    chapters = list((await db.scalars(select(Chapter).where(
+    chapters = (await db.execute(select(
+        Chapter.id, Chapter.material_id, Chapter.order_index, Chapter.title, Chapter.content_status,
+        Chapter.source_start, Chapter.source_end, Chapter.page_start, Chapter.page_end,
+        func.substr(Chapter.content, 1, 1600).label("content"),
+    ).where(
         Chapter.material_id == int(material_id),
-    ).order_by(Chapter.order_index, Chapter.id))).all())
+    ).order_by(Chapter.order_index, Chapter.id))).all()
 
     existing_chapter_id: int | None = None
     chapter_ids = [int(ch.id) for ch in chapters]
-    if chapter_ids:
+    if requested_chapter_id is not None and requested_chapter_id not in chapter_ids:
+        raise ValueError("章节不存在")
+    if chapter_ids and requested_chapter_id is None and not progress_checked:
         existing_chapter_id = await db.scalar(
             select(ChapterLearningState.chapter_id)
             .where(
                 ChapterLearningState.user_id == int(user_id),
                 ChapterLearningState.chapter_id.in_(chapter_ids),
+                or_(ChapterLearningState.last_conversation_id.is_(None), select(ChatConversation.id).where(
+                    ChatConversation.user_id == user_id, ChatConversation.is_archived.is_(False),
+                    ChatConversation.id == ChapterLearningState.last_conversation_id,
+                    ChatConversation.chapter_id == ChapterLearningState.chapter_id,
+                ).exists()),
             )
             .order_by(ChapterLearningState.updated_at.desc(), ChapterLearningState.id.desc())
             .limit(1)
         )
+        if existing_chapter_id is None:
+            existing_chapter_id = await db.scalar(select(ChatConversation.chapter_id).where(
+                ChatConversation.user_id == user_id, ChatConversation.is_archived.is_(False),
+                ChatConversation.chapter_id.in_(chapter_ids),
+            ).order_by(ChatConversation.updated_at.desc(), ChatConversation.id.desc()).limit(1))
 
     outline_status = str(material.outline_status or "").strip().casefold()
     content_status = str(material.content_status or "").strip().casefold()
@@ -565,7 +605,30 @@ async def resolve_first_lesson_entry(
     else:
         parse_status = "ready"
 
-    return select_first_lesson_entry(
+    if not chapters and parse_status not in ("scanned", "failed"):
+        prefix = await db.scalar(select(func.substr(Material.content, 1, 16_000)).where(
+            Material.id == material_id, Material.user_id == user_id))
+        entry = _unchaptered_lesson(prefix or "", material.id, material.title, parse_status)
+        if entry:
+            return entry
+
+    # A saved roadmap may reorder readable body chapters, never front matter.
+    roadmap_reason = None
+    if not existing_chapter_id and not requested_chapter_id and material.dynamic_roadmap_json:
+        try:
+            data = json.loads(material.dynamic_roadmap_json)
+        except (TypeError, ValueError):
+            data = None
+        steps = data.get("steps") if isinstance(data, dict) else None
+        by_id = {ch.id: ch for ch in chapters}
+        for step in steps if isinstance(steps, list) else ():
+            cid = step.get("chapter_id") if isinstance(step, dict) else None
+            ch = by_id.get(cid) if type(cid) is int else None
+            if ch and _has_readable_text(ch, strict_substantive=False) and _classify_section_role(ch.title, ch.content) == "body":
+                requested_chapter_id = ch.id
+                roadmap_reason = str(step.get("reason") or "按推荐顺序从这一节开始。")
+                break
+    entry = select_first_lesson_entry(
         chapters,
         existing_chapter_id=int(existing_chapter_id) if existing_chapter_id is not None else None,
         requested_chapter_id=int(requested_chapter_id) if requested_chapter_id is not None else None,
@@ -574,3 +637,6 @@ async def resolve_first_lesson_entry(
         material_title=material.title,
         goal_title=goal_title,
     )
+    if roadmap_reason:
+        entry.update(selection_reason="saved_roadmap", roadmap_reason=roadmap_reason)
+    return entry

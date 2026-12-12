@@ -183,6 +183,49 @@ class SideThreadTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(settled.json()["distill_model"], "rules_fallback")
         self.assertIn("FlashAttention", settled.json()["review_prompt"])
 
+    async def test_real_side_stream_parks_returns_and_resumes_only_when_relevant(self):
+        from app.models.goal import Task
+        async with self.factory.begin() as db:
+            main = ChatMessage(conversation_id=self.c1_id, role="user", content="注意力梯度怎么计算？")
+            db.add(main)
+        base = "/api/side-threads"
+        invalid = await self.client.post(base, json={"term": "符号", "conversation_id": self.c2_id,
+                                                     "main_question_id": main.id})
+        self.assertEqual(invalid.status_code, 404)
+        created = (await self.client.post(base, json={"term": "softmax", "conversation_id": self.c1_id,
+                                                     "return_checkpoint": "方差展开第二步"})).json()
+        self.assertEqual(created["main_question_id"], str(main.id))
+        tid = created["id"]
+        tangent = "顺便先记一下：" + "设备" * 120 + " FlashAttention SRAM"
+        with patch("app.services.side_thread_service.AIProviderFactory.create_provider") as factory:
+            resp = await self.client.post(f"{base}/{tid}/messages/stream", json={"question": tangent})
+            factory.assert_not_called()
+        self.assertIn("data: [DONE]", resp.text)
+        returned = (await self.client.post(f"{base}/{tid}/return", json={})).json()
+        self.assertEqual(returned["thread"]["status"], "parked")
+        self.assertEqual(returned["thread"]["parked_question"], tangent)
+        self.assertEqual(returned["thread"]["messages"], [])
+        self.assertEqual(returned["return_to_main"]["return_checkpoint"], "方差展开第二步")
+        self.assertEqual(returned["return_to_main"]["return_route"], f"/conversations/{self.c1_id}?highlight_msg={main.id}")
+        relevant = f"{base}/relevant?conversation_id={self.c1_id}"
+        self.assertEqual((await self.client.get(relevant)).json()["items"], [])
+        async with self.factory.begin() as db:
+            self.assertEqual(await db.scalar(select(func.count(Task.id))), 0)
+            self.assertEqual(await db.scalar(select(func.count(ChatMessage.id))), 1)
+            db.add(ChatMessage(conversation_id=self.c1_id, role="user", content="FlashAttention 怎么分块？"))
+        self.assertEqual((await self.client.get(relevant)).json()["items"][0]["id"], tid)
+        self.uid = self.u2_id
+        self.assertEqual((await self.client.get(relevant)).status_code, 404)
+        self.assertEqual((await self.client.post(f"{base}/{tid}/return", json={})).status_code, 404)
+        self.uid = self.u1_id
+        provider = FakeProvider(["分块计算。"])
+        with patch("app.services.side_thread_service.AIProviderFactory.create_provider", new=AsyncMock(return_value=provider)):
+            answer = await self.client.post(f"{base}/{tid}/messages", json={"question": tangent, "deepen": True})
+        self.assertEqual(answer.json()["status"], "open")
+        self.assertEqual(answer.json()["messages"][0]["content"], tangent)
+        self.assertIn("主动接上", provider.calls[0]["system_prompt"])
+        self.assertEqual((await self.client.get(relevant)).json()["items"], [])
+
     async def test_followup_question_reopens_settled_side_thread(self):
         self.uid = self.u1_id
         created = await self.client.post("/api/side-threads", json={"term": "RoPE"})

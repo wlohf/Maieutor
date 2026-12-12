@@ -1,7 +1,6 @@
 """Read-only, owner-scoped alternatives for the shared focus decision."""
 from __future__ import annotations
 
-import json
 from sqlalchemy import and_, func, or_, select
 
 from app.models.anki import AnkiCard
@@ -70,6 +69,7 @@ async def due_candidate(db, uid, now, material_ids=None):
     if card and (not first or card.due_at < first.scheduled_date):
         topic = redact_sensitive_text(card.front, max_chars=32, fallback="记忆卡")
         return {"kind": "review_due", "card_id": card.id, "title": f"复习「{topic}」",
+                "concept_id": card.concept_id, "material_id": card.material_id,
                 "label": "复习这张卡", "reason": "先试着回忆，再对照答案。", "evidence_label": "到期记忆卡",
                 "route": f"/anki?start=1&card_id={card.id}",
                 **await due_group(db, uid, now, card.material_id, card.concept_id, card_id=card.id)}, counts
@@ -79,6 +79,7 @@ async def due_candidate(db, uid, now, material_ids=None):
             ChapterLearningState.user_id == uid, ChapterLearningState.chapter_id == first.chapter_id))
         why = f"上次停在「{redact_sensitive_text(stop, max_chars=80)}」。" if stop else ""
         return {"kind": "review_due", "review_id": first.id, "chapter_id": first.chapter_id,
+                "concept_id": first.concept_id, "material_id": first.material_id,
                 "title": f"复习「{topic}」", "label": "用 3 分钟完成复测", "evidence_label": "到期复习",
                 "reason": why + "先回想知识脉络，再试一道换情境练习。",
                 "route": f"/review?start=1&task_id={first.id}",
@@ -133,28 +134,26 @@ async def chapter_candidate(db, uid, material_ids=None, *, newer_than=None):
 
 
 async def _new_chapter(db, uid, owned):
-    materials = await db.execute(select(Material.id, Material.dynamic_roadmap_json).where(
-        *owned, Material.dynamic_roadmap_json.is_not(None)).order_by(Material.updated_at.desc(), Material.id.desc()))
-    def action(mid, cid, title, reason):
+    from app.services.chapter_prep_service import resolve_first_lesson_entry
+
+    materials = await db.scalars(select(Material.id).where(
+        *owned, or_(Material.content.is_not(None), Material.outline_status == "scanned", Material.content_status == "failed",
+                    select(Chapter.id).where(Chapter.material_id == Material.id).exists()),
+    ).order_by(Material.dynamic_roadmap_json.is_(None), Material.updated_at.desc(), Material.id.desc()))
+    recovery = None
+    for mid in materials:
+        entry = await resolve_first_lesson_entry(db, mid, user_id=uid, progress_checked=True)
+        if entry["action"] is None:
+            recovery = recovery or mid
+            continue
+        cid, title = entry["chapter_id"], entry["chapter_title"]
+        reason = entry.get("roadmap_reason") or entry["action"]["prompt_preview"]
         return {"kind": "next_roadmap_step", "chapter_id": cid, "material_id": mid,
                 "title": f"开始学习「{title[:32]}」", "reason": redact_sensitive_text(reason, max_chars=130),
-                "route": f"/?material_id={mid}&chapter_id={cid}", "label": "开始学这一节", "evidence_label": "路线下一节"}
-    for mid, raw in materials:
-        try:
-            data = json.loads(raw)
-        except (TypeError, ValueError):
-            continue
-        if not isinstance(data, dict) or not isinstance(data.get("steps"), list):
-            continue
-        steps = {s["chapter_id"]: s for s in data["steps"] if isinstance(s, dict) and isinstance(s.get("chapter_id"), int)}
-        chapters = dict((await db.execute(select(Chapter.id, Chapter.title).where(
-            Chapter.material_id == mid, Chapter.id.in_(list(steps)),
-            ~select(ChapterLearningState.id).where(ChapterLearningState.user_id == uid,
-                                                   ChapterLearningState.chapter_id == Chapter.id).exists()))).all())
-        for cid, step in steps.items():
-            if cid in chapters:
-                return action(mid, cid, chapters[cid], str(step.get("reason") or "按推荐顺序从这一节开始。"))
-    first = (await db.execute(select(Material.id, Chapter.id, Chapter.title).select_from(Chapter)
-        .join(Material, Material.id == Chapter.material_id).where(*owned)
-        .order_by(Material.updated_at.desc(), Chapter.order_index, Chapter.id).limit(1))).first()
-    return action(*first, "从资料的第一节开始，也可以直接向教练提问。") if first else None
+                "route": f"/?material_id={mid}&chapter_id={cid}" if cid else entry["action"]["route"],
+                "label": "开始学这一节", "evidence_label": "路线下一节" if entry.get("roadmap_reason") else "资料首课"}
+    if recovery:
+        return {"kind": "clarify_goal", "material_id": recovery, "title": "选一段可读原文开始",
+                "reason": "暂未找到可读正文，可以识别扫描页、选择原文或直接提问。",
+                "route": f"/materials?id={recovery}", "label": "打开资料", "evidence_label": "资料待识别"}
+    return None

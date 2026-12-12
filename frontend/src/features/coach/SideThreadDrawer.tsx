@@ -5,6 +5,7 @@ import {
   askSideThreadStream,
   convertSideThreadToAnki,
   deleteSideThread,
+  returnSideThread,
   settleSideThread,
   type SideThreadItem,
 } from '../../services/sideThreadsApi'
@@ -22,6 +23,7 @@ interface SideThreadDrawerProps {
   onUpdated: (thread: SideThreadItem) => void
   onDeleted: (threadId: number) => void
   onClose: () => void
+  onReturn?: (route: string | null) => void
   onAnkiCreated?: () => void
   embedded?: boolean
   onCreateQuick?: (term: string) => Promise<void>
@@ -41,11 +43,16 @@ export function SideThreadDrawer({
   onUpdated,
   onDeleted,
   onClose,
+  onReturn,
   onAnkiCreated,
   embedded = false,
   onCreateQuick,
 }: SideThreadDrawerProps) {
-  const [question, setQuestion] = useState('')
+  const [drafts, setDrafts] = useState<Record<number, string>>({})
+  const question = active ? drafts[active.id] ?? '' : ''
+  const setQuestion = (value: string) => {
+    if (active) setDrafts(prev => ({ ...prev, [active.id]: value }))
+  }
   const [newTerm, setNewTerm] = useState('')
   const [creating, setCreating] = useState(false)
   const [creatingNew, setCreatingNew] = useState(false)
@@ -100,7 +107,7 @@ export function SideThreadDrawer({
 
   if (!open) return null
 
-  const sendQuestion = async (raw?: string) => {
+  const sendQuestion = async (raw?: string, deepen = false) => {
     if (!active || sending) return
     const text = (raw ?? question).trim()
     if (!text) return
@@ -134,7 +141,7 @@ export function SideThreadDrawer({
     try {
       await askSideThreadStream(
         active.id,
-        { question: text, prefer_fast: true },
+        { question: text, prefer_fast: true, ...(deepen || active.status === 'parked' ? { deepen: true } : {}) },
         {
           signal: controller.signal,
           onChunk: chunk => {
@@ -150,7 +157,7 @@ export function SideThreadDrawer({
             // Flush buffered smoother chunks before marking settled so no tail text is dropped.
             smoother.flush()
             settled = true
-            if (persistedThread) {
+            if (persistedThread && !controller.signal.aborted) {
               onUpdated(persistedThread)
             }
             cleanupIfCurrent()
@@ -175,6 +182,22 @@ export function SideThreadDrawer({
       if (!raw && !acc) setQuestion(text)
       toast.error(getApiErrorMessage(error, '临时追问未能得到回复，请检查模型设置'))
       cleanupIfCurrent()
+    }
+  }
+
+  const returnToMain = async (park: boolean) => {
+    if (!active || settling || sending) return
+    setSettling(true)
+    try {
+      const result = await returnSideThread(active.id, { park, ...(park && question.trim() ? { question: question.trim() } : {}) })
+      onUpdated(result.thread)
+      if (park) setQuestion('')
+      if (onReturn) onReturn(result.return_to_main.return_route)
+      else onClose()
+    } catch (error) {
+      toast.error(getApiErrorMessage(error, '未能返回主线，请重试'))
+    } finally {
+      setSettling(false)
     }
   }
 
@@ -262,7 +285,7 @@ export function SideThreadDrawer({
               <Plus size={12} aria-hidden /> {tr('新追问')}
             </button>
           )}
-          {threads.length > 1 && (
+          {(threads.length > 1 || (!active && threads.length > 0)) && (
             <button
               type="button"
               className={s.listToggle}
@@ -303,7 +326,7 @@ export function SideThreadDrawer({
               <div className={s.listRowTop}>
                 <strong>{item.term}</strong>
                 <Badge tone={item.status === 'needs_review' ? 'warning' : item.status === 'resolved' ? 'success' : 'neutral'}>
-                  {item.status === 'needs_review' ? tr('待巩固') : item.status === 'resolved' ? tr('已理清') : tr('追问中')}
+                  {item.status === 'parked' ? tr('已暂存') : item.status === 'needs_review' ? tr('待巩固') : item.status === 'resolved' ? tr('已理清') : tr('追问中')}
                 </Badge>
               </div>
               {item.resolution_summary && <p>{item.resolution_summary}</p>}
@@ -348,15 +371,15 @@ export function SideThreadDrawer({
         </div>
       ) : (
         <>
-          {active.source_excerpt && (
+          {(active.return_checkpoint || active.source_excerpt) && (
             <div className={s.excerpt}>
-              <span>{tr('原文背景')}</span>
-              <p>{active.source_excerpt}</p>
+              <span>{tr('主线断点')}</span>
+              <p>{active.return_checkpoint || active.source_excerpt}</p>
             </div>
           )}
 
           <div className={s.body} ref={scrollRef}>
-            {active.messages.length === 0 && !sending && !pendingQuestion && (
+            {active.messages.length === 0 && active.status !== 'parked' && !sending && !pendingQuestion && (
               <div className={s.starters}>
                 <p>{tr('选一个快捷追问，或直接输入你卡住的点：')}</p>
                 <div className={s.starterList}>
@@ -365,7 +388,7 @@ export function SideThreadDrawer({
                       key={prompt}
                       type="button"
                       className={s.starterBtn}
-                      onClick={() => void sendQuestion(`${prompt}（关于「${active.term}」）`)}
+                      onClick={() => void sendQuestion(`${prompt}（关于「${active.term}」）`, true)}
                     >
                       {tr(prompt)}
                     </button>
@@ -379,6 +402,15 @@ export function SideThreadDrawer({
                 {m.role === 'user' ? <p>{m.content}</p> : <Prose>{m.content}</Prose>}
               </div>
             ))}
+
+            {active.status === 'parked' && !sending && (
+              <div className={s.starters}>
+                <p>{tr('已暂存：')}{active.parked_question || active.term}</p>
+                <Button size="sm" variant="secondary" onClick={() => void sendQuestion(active.parked_question || active.term, true)}>
+                  {tr('现在深入')}
+                </Button>
+              </div>
+            )}
 
             {pendingQuestion && (
               <div className={s.msgUser}>
@@ -448,6 +480,16 @@ export function SideThreadDrawer({
           </div>
 
           <footer className={s.foot}>
+            <div className={s.settleBar}>
+              {(active.status !== 'parked' || !!question.trim()) && (
+                <Button size="sm" variant="ghost" disabled={sending || settling} onClick={() => void returnToMain(true)}>
+                  {tr('暂存并返回')}
+                </Button>
+              )}
+              <Button size="sm" variant="ghost" disabled={sending || settling || !!question.trim()} onClick={() => void returnToMain(false)}>
+                {tr('返回主线')}
+              </Button>
+            </div>
             {active.messages.length > 0 && active.status === 'open' && (
               <div className={s.settleBar}>
                 <Button
@@ -479,6 +521,7 @@ export function SideThreadDrawer({
               <textarea
                 ref={inputRef}
                 rows={1}
+                maxLength={2000}
                 className={s.textarea}
                 placeholder={tr('继续追问这个概念，不影响主线…')}
                 value={question}
