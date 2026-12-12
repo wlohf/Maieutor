@@ -13,6 +13,7 @@
 本地基线 `5b36232`，已将 M01–M09 复核结果与三项发布约束并入[产品设计](superpowers/specs/2026-12-12-learning-growth-design.md)和[实施与验收手册](superpowers/plans/2026-12-12-learning-growth-runbook.md)。A–D 内部验收，C 完成就开始连续真机自用。此前 13 项回归及 F1–F9 仅为基线。开工时抽查运行容器：`learning_focus_service.py`、`learning_session_context.py` 与 `6aefd77` 一致，尚无 `learning_candidates.py` 和 `rolling_study_service.py`。不据此推断完整部署版本。
 
 - [G1/C01 目标隔离](updates/2026/2026-12-12-growth-g1-scope.md)：修复空目标借用其他课程的复习和开场，隔离双库定向通过，未发布。阶段状态见[路线图](roadmap.md)。
+- [G1/D01 对话与默认主线](updates/2026/2026-12-12-growth-g1-scope.md)：首页保留阻塞性学习任务，已进入的无绑定对话可以独立继续。已验证到模型上下文，尚未发布。
 
 ## 2026-12-12：无感学习专项
 

@@ -19,7 +19,7 @@ from test_first_party_outcome_loop import (  # noqa: F401
 from test_mcp_bridge import HEADERS, make_config
 
 from app.mcp.server import mcp_lifespan, mount_mcp
-from app.models.chat import ChatConversation, ChatProject
+from app.models.chat import ChatConversation, ChatMessage, ChatProject
 from app.models.coach import CoachPreference
 from app.models.external_chat import ExternalChatSession
 from app.models.goal import Goal, Task
@@ -288,6 +288,25 @@ async def test_sync_contract_is_preserved_without_loading_history(site, bank):
     assert context["conversation_sync"]["stored_turns"] == 2
     assert b"old turn" not in serialized(context)
     assert other_session.encode() not in serialized(context)
+
+
+async def test_chat_prompt_uses_existing_thread_but_new_window_can_resume_goal(site, bank):
+    async with site.sessions.begin() as db:
+        db.add_all([ChatConversation(id=70, user_id=1), ChatConversation(id=71, user_id=1)])
+        await db.flush()
+        db.add_all([ChatMessage(conversation_id=70, role="user", content="查个词"),
+                    ChatMessage(conversation_id=70, role="assistant", content="词义说明")])
+    async with site.sessions() as db:
+        for cid in (70, 71):
+            builder = ContextBuilder()
+            await _resolve_materials_and_build_prompt("接着学", [], cid, db, 1, context_builder=builder)
+            ctx = next(i.content for i in builder.build().items if i.source == "learning_session:shared")
+            if cid == 70:
+                assert ctx["action_route"] == "/conversations/70"
+                assert ctx["goal_summary"] is None
+            else:
+                assert ctx["goal_summary"]["id"] == bank.goal_id
+                assert ctx["active_task"]["id"] == bank.task_id
 
 
 async def test_project_chat_keeps_its_material_scope_and_teaching_rules(site, bank):

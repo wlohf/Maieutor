@@ -462,6 +462,7 @@ async def _resolve_materials_and_build_prompt(
     """
     project_id: Optional[int] = None
     project_material_ids: List[int] = []
+    thread_id = None
     if conversation_id:
         conv_result = await db.execute(
             select(ChatConversation).where(
@@ -470,6 +471,13 @@ async def _resolve_materials_and_build_prompt(
             )
         )
         conv = conv_result.scalar_one_or_none()
+        # Empty windows may ask to resume the account's current lesson. An
+        # existing conversation has its own scope, even without a formal goal.
+        if conv and not conv.project_id and not learning_task_id:
+            if conv.material_id or conv.chapter_id or await db.scalar(select(ChatMessageModel.id).where(
+                    ChatMessageModel.conversation_id == conversation_id,
+                    ChatMessageModel.role == "assistant", ChatMessageModel.status == "completed").limit(1)):
+                thread_id = conversation_id
         if conv and conv.project_id:
             project_id = conv.project_id
             assoc_result = await db.execute(
@@ -621,6 +629,7 @@ async def _resolve_materials_and_build_prompt(
             async with db.begin_nested():
                 session_context = await build_learning_session_context(
                     db, user_id, task_id=learning_task_id, topic=message, skill=selected_skill,
+                    conversation_id=thread_id,
                 )
             context_builder.add("learning_session:shared", "state", session_context,
                                 version=session_context["context_version"], priority=86)

@@ -20,7 +20,7 @@ from app.models.learning_event import LearningEvent
 from app.models.material import Chapter, Material
 from app.models.outcome import OutcomeRetest
 from app.models.progress import OutputEvaluation
-from app.services.learning_handoff_service import read_handoff, resume_pointer
+from app.services.learning_handoff_service import HandoffError, read_handoff, resolve_handoff_scope, resume_pointer
 from app.services.behavior_evidence_service import resolve_analysis_time_zone
 from app.services.adaptive_teaching_service import is_resume_request, scoped_teaching_adjustment, teaching_move
 from app.services.learning_event_service import CanonicalEventType
@@ -264,19 +264,32 @@ def _next_step(goal, task, retest, *, today, due_count, needs_goal_choice) -> di
 async def build_learning_session_context(
     db: AsyncSession, user_id: int, *, goal_id: int | None = None, task_id: int | None = None,
     topic: str | None = None, include_preferences: bool = True, now: datetime | None = None,
-    skill: dict | None = None,
+    skill: dict | None = None, conversation_id: int | None = None,
 ) -> dict:
     """Build a fresh snapshot. Only allowlisted fields enter the shared model view."""
     moment = to_db_utc(now) if now is not None else utc_now_db()
     with db.no_autoflush:
         primary = None
         from app.services.rolling_study_service import explicit_available_minutes
-        if not (topic or "").strip() or is_resume_request(topic or "") or explicit_available_minutes(topic) is not None:
+        local_chat = conversation_id is not None and goal_id is None and task_id is None
+        resume = not (topic or "").strip() or is_resume_request(topic or "")
+        if local_chat and not resume:
+            try:
+                linked, _ = await resolve_handoff_scope(db, user_id, conversation_id=conversation_id)
+            except HandoffError as exc:
+                raise LearningScopeNotFound from exc
+            goal_id = linked.id if linked else None
+        if resume or (not local_chat and explicit_available_minutes(topic) is not None):
             from app.services.learning_focus_service import resolve_learning_focus
-            decision = await resolve_learning_focus(db, user_id, goal_id=goal_id, task_id=task_id,
-                                                    now=moment, topic=topic, action_only=True)
+            try:
+                decision = await resolve_learning_focus(db, user_id, goal_id=goal_id, task_id=task_id,
+                    conversation_id=conversation_id if local_chat else None, now=moment, topic=topic, action_only=True)
+            except HandoffError as exc:
+                raise LearningScopeNotFound from exc
             primary = decision["primary_focus"]
-        if primary and primary.get("conversation_id") and not primary["goal_id"]:
+        independent = (local_chat and not goal_id and not primary) or bool(
+            primary and primary.get("conversation_id") and not primary["goal_id"])
+        if independent:
             goal, task, candidates, more_goals = None, None, [], False
         else:
             goal, task, candidates, more_goals = await _resolve_scope(db, user_id,
@@ -284,7 +297,9 @@ async def build_learning_session_context(
         zone, _ = await resolve_analysis_time_zone(db, user_id)
         day = to_utc(moment).astimezone(ZoneInfo(zone)).date()
         preferences = await _preferences(db, user_id) if include_preferences else None
-        if goal is None:
+        if independent:
+            due = 0
+        elif goal is None:
             due = await count_due_reviews(db, user_id, moment)
         elif primary:
             due = decision["counts"]["due_reviews"]
@@ -338,13 +353,15 @@ async def build_learning_session_context(
         "assessment_mode": assessment.mode if assessment and assessment.mode in ASSESSMENT_MODES else "goal_based",
         "teaching_adjustment": teaching_adjustment, "teaching_move": move,
         "evidence_summary": evidence, "suspected_gaps": gaps, "retest": retest,
-        "due_reviews": {"count": due, "scope": "goal" if goal else "account"},
+        "due_reviews": {"count": due, "scope": "conversation" if independent else "goal" if goal else "account"},
         "source_status": source_status, "source_refs": refs,
         "recommended_next_step": {} if primary else _next_step(goal, task, retest, today=day, due_count=due, needs_goal_choice=bool(candidates)),
         "allowed_actions": ["read"],
     }
     # For an unqualified continuation, consume the shared decision rather than
     # ranking the same evidence a second time. Explicit questions retain scope.
+    if independent and not primary:
+        snapshot["recommended_next_step"] = {"kind": "answer_question"}
     if primary:
         kind = primary["kind"]
         step = {"kind": kind}

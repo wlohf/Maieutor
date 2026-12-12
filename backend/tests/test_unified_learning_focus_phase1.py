@@ -11,7 +11,7 @@ from test_learning_handoffs import CARD
 from test_proactive_coach_v2 import policy
 
 from app.models.coach import CoachNudge
-from app.models.chat import ChatConversation
+from app.models.chat import ChatConversation, ChatMessage
 from app.models.anki import AnkiCard
 from app.models.material import Chapter, Material
 from app.models.concept import Concept, ConceptEdge
@@ -24,6 +24,7 @@ from app.models.session import StudySession
 from app.schemas.learning_handoff import HandoffSave
 from app.services.learning_focus_service import resolve_learning_focus, LearningScopeNotFound
 from app.services.learning_handoff_service import save_handoff
+from app.services.handoff_refinement import prepare_handoff
 from app.services.learning_session_context import build_learning_session_context
 from app.services.mcp_today_brief_service import get_today_brief, MAX_CARD_CHARS
 from app.services.today_primary_action_service import resolve_today_primary_action
@@ -127,7 +128,73 @@ async def test_unbound_handoff_beats_unrelated_first_chapter_everywhere(site):
     async with site.sessions() as db:
         launches = (await db.scalars(select(LearningEvent).where(LearningEvent.event_type == "learning.action_started"))).all()
         assert len(launches) == 1
-        assert launches[0].event_data == {"action_id": card["action_id"], "target_type": "conversation", "target_id": 77}
+    assert launches[0].event_data == {"action_id": card["action_id"], "target_type": "conversation", "target_id": 77}
+
+
+async def test_incidental_chat_cannot_displace_blocking_work_but_can_resume_in_place(site, bank, clock):
+    first = await verified_failure(site, bank)
+    plan = await site.remediate(first["evaluation_id"])
+    rid = plan["retest"]["id"]
+    now = clock.now()
+    async with site.sessions.begin() as db:
+        db.add(ChatConversation(id=99, user_id=1, title="Weekend", updated_at=now))
+        await db.flush()
+        db.add_all([ChatMessage(conversation_id=99, role="user", content="周末去哪玩？", created_at=now),
+                    ChatMessage(conversation_id=99, role="assistant", content="去公园吧。", created_at=now)])
+        await db.flush()
+        await prepare_handoff(db, 1, conversation_id=99, now=now)
+    async with site.sessions() as db:
+        today = await resolve_today_primary_action(db, 1, now=now)
+        assert today["primary_action"]["meta"]["reason_code"] == "complete_remediation"
+    await finish_remediation(site, plan)
+    clock.advance(3)
+    async with site.sessions.begin() as db:
+        db.add(ChatMessage(conversation_id=99, role="user", content="周末还可以去哪玩？", created_at=clock.now()))
+        await db.flush()
+        await prepare_handoff(db, 1, conversation_id=99, now=clock.now())
+    async with site.sessions() as db:
+        now = clock.now()
+        today = await resolve_today_primary_action(db, 1, now=now)
+        scoped = await resolve_learning_focus(db, 1, goal_id=bank.goal_id, now=now)
+        assert today["primary_action"]["meta"]["retest_id"] == rid
+        assert scoped["primary_focus"]["action_id"] == today["primary_action"]["meta"]["action_id"]
+        for message in ("接着学", "周末还可以去哪玩？"):
+            local = await build_learning_session_context(db, 1, conversation_id=99, topic=message, now=now)
+            assert local["goal_summary"] is None and local["retest"] is None
+            if message == "接着学":
+                assert local["action_route"] == "/conversations/99"
+            else:
+                assert local["recommended_next_step"] == {"kind": "answer_question"}
+            assert "Python conversion" not in json.dumps(local)
+        with pytest.raises(LearningScopeNotFound):
+            await build_learning_session_context(db, 2, conversation_id=99, topic="接着学", now=now)
+    async with site.sessions.begin() as db:
+        (await db.get(OutcomeRetest, rid)).status = "failed"
+    async with site.sessions() as db:
+        assert (await resolve_learning_focus(db, 1, now=now))["primary_focus"]["kind"] == "review_failed_retest"
+
+
+async def test_unbound_study_is_a_candidate_but_single_lookup_is_not_a_goal_switch(site, bank):
+    now = utc_now_db()
+    async with site.sessions.begin() as db:
+        db.add(ChatConversation(id=99, user_id=1, title="Language", updated_at=now))
+        await db.flush()
+        db.add(ChatMessage(conversation_id=99, role="user", content="查一个词", created_at=now))
+        await db.flush()
+        await prepare_handoff(db, 1, conversation_id=99, now=now)
+    async with site.sessions() as db:
+        assert (await resolve_learning_focus(db, 1, now=now))["primary_focus"]["task_id"] == bank.task_id
+    later = now + timedelta(minutes=1)
+    async with site.sessions.begin() as db:
+        db.add_all([ChatMessage(conversation_id=99, role="assistant", content="试着造句。", created_at=now),
+                    ChatMessage(conversation_id=99, role="user", content="我再试一个句子。", created_at=later)])
+        await db.flush()
+        await prepare_handoff(db, 1, conversation_id=99, now=later)
+    async with site.sessions() as db:
+        focus = await resolve_learning_focus(db, 1, now=later)
+        assert focus["primary_focus"]["route"] == "/conversations/99"
+        assert focus["primary_focus"]["goal_id"] is None
+        assert (await resolve_learning_focus(db, 1, goal_id=bank.goal_id, now=later))["primary_focus"]["task_id"] == bank.task_id
 
 
 async def test_invalid_prefix_does_not_mask_live_review_and_card(site):

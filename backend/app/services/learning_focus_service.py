@@ -6,13 +6,14 @@ from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.goal import Goal, Task
 from app.models.outcome import OutcomeRetest
 from app.models.progress import OutputEvaluation
 from app.models.coach import CoachNudge
+from app.models.chat import ChatConversation, ChatMessage
 from app.models.concept import Concept, ConceptEdge, ConceptLink
 from app.models.chapter_quiz import ChapterQuizAttempt
 from app.services.learning_session_context import LearningScopeNotFound, _goal_view, _version, _label
@@ -71,6 +72,9 @@ def _hook(role, ident, title, prompt, evidence, concept=None, commitment=None, n
 
 async def _hooks(db, uid, moment, primary, retest, *, material_ids, prefer_check=False):
     from app.services.study_brief_prep_service import load_valid_prepared_hooks, consumed_hook_ids
+    if primary.get("conversation_id") and primary.get("goal_id") is None and material_ids == []:
+        # Never refill an independent conversation with account-wide course prompts.
+        return []
     prepared = await load_valid_prepared_hooks(db, uid, {"primary_focus": primary}, moment)
     selected = {h["role"]: h for h in prepared}
     if prefer_check:
@@ -208,8 +212,50 @@ async def _hooks(db, uid, moment, primary, retest, *, material_ids, prefer_check
     return [selected[role] for role in ("check", "explore") if role in selected and (role == "check" or not prefer_check)]
 
 
+async def _sustained_conversation(db, uid, cid, moment):
+    """A linked source or a return turn is stronger than one incidental lookup."""
+    second_turn = select(ChatMessage.id).where(
+        ChatMessage.conversation_id == ChatConversation.id, ChatMessage.role == "user",
+        ChatMessage.status == "completed", ChatMessage.created_at.between(moment - timedelta(days=3), moment),
+        or_(func.trim(ChatMessage.content) != "", ChatMessage.image_data.is_not(None)),
+    ).offset(1).limit(1).exists()
+    return await db.scalar(select(or_(ChatConversation.material_id.is_not(None),
+        ChatConversation.chapter_id.is_not(None), second_turn)).where(
+            ChatConversation.id == cid, ChatConversation.user_id == uid, ChatConversation.is_archived.is_(False)))
+
+
+async def _retest_options(db, uid, goal_ids, task_id, day):
+    """Check actual readiness before letting an independent conversation win."""
+    query = (select(OutcomeRetest).join(Task, Task.id == OutcomeRetest.task_id)
+        .join(Goal, Goal.id == Task.goal_id).join(OutputEvaluation, OutputEvaluation.id == OutcomeRetest.evaluation_id)
+        .where(OutcomeRetest.user_id == uid, OutcomeRetest.goal_id == Goal.id, Goal.id.in_(goal_ids),
+            Goal.user_id == uid, OutputEvaluation.user_id == uid, OutputEvaluation.task_id == Task.id)
+        .order_by(OutcomeRetest.created_at.desc(), OutcomeRetest.id.desc()))
+    if task_id is not None:
+        query = query.where(OutcomeRetest.task_id == task_id)
+    options = []
+    resolved_tasks = set()
+    for row in await db.scalars(query):
+        if row.task_id in resolved_tasks:
+            continue
+        if row.status in ("passed", "failed", "skipped"):
+            resolved_tasks.add(row.task_id)
+        if row.status == "failed":
+            options.append((0, row, "review_failed_retest"))
+        elif row.status in ("scheduled", "needs_question"):
+            ready = await retest_readiness(db, row, today=day)
+            if ready["pending_remediation"]:
+                options.append((1, row, "complete_remediation"))
+            elif ready["ready"] and await live_retest_question(db, row):
+                options.append((2, row, "take_retest"))
+            elif ready["ready"]:
+                options.append((3, row, "select_retest_question"))
+    return options
+
+
 async def resolve_learning_focus(db: AsyncSession, user_id: int, *, goal_id: int | None = None,
                                  task_id: int | None = None, topic: str | None = None,
+                                 conversation_id: int | None = None,
                                  now: datetime | None = None, action_only: bool = False) -> dict[str, Any]:
     moment = to_db_utc(now) if now else utc_now_db()
     with db.no_autoflush:
@@ -219,9 +265,11 @@ async def resolve_learning_focus(db: AsyncSession, user_id: int, *, goal_id: int
             Goal.status == "active").order_by(Goal.deadline.is_(None), Goal.deadline, Goal.id)))
         active = await compute_active_focus(db, user_id, moment)
         goals.sort(key=lambda g: g.id not in active["goal_ids"])
-        checkpoint = None
+        checkpoint = recent_cid = None
         if goal_id is None and task_id is None:
-            recent_goal, recent_cid = await resolve_handoff_scope(db, user_id)
+            recent_goal, recent_cid = await resolve_handoff_scope(db, user_id, conversation_id=conversation_id)
+            if conversation_id is not None and recent_goal:
+                goal_id = recent_goal.id
             if recent_cid is not None:
                 checkpoint = await current_handoff(db, user_id, conversation_id=recent_cid, now=moment)
                 if checkpoint and fresh_handoff(checkpoint, day):
@@ -237,17 +285,35 @@ async def resolve_learning_focus(db: AsyncSession, user_id: int, *, goal_id: int
                 raise LearningScopeNotFound
             goal_id = task.goal_id
         goal = next((g for g in goals if g.id == goal_id), None) if goal_id is not None else (goals[0] if goals else None)
-        if checkpoint and not checkpoint["goal_id"]:
-            goal = None
         if goal_id is not None and goal is None:
             raise LearningScopeNotFound
+        local_chat = conversation_id is not None and goal_id is None
+        if local_chat:
+            goal = None
+        options = []
+        if goal:
+            independent = checkpoint and checkpoint["goal_id"] is None
+            scope = [g.id for g in goals] if independent else [goal.id]
+            options = await _retest_options(db, user_id, scope, task_id, day)
+            if independent:
+                blocking = {row.goal_id for _, row, kind in options if kind != "select_retest_question"}
+                if blocking:
+                    goal = next(g for g in goals if g.id in blocking)
+                elif checkpoint["next_step_overridden"] or await _sustained_conversation(
+                        db, user_id, recent_cid, moment):
+                    goal = None
+                if goal:
+                    checkpoint = None
+                options = [item for item in options if goal and item[1].goal_id == goal.id]
         if goal and not task:
             task = await db.scalar(select(Task).join(Goal, Goal.id == Task.goal_id).where(
                 Goal.user_id == user_id, Task.goal_id == goal.id, Task.status.in_(("pending", "in_progress")))
                 .order_by((Task.status != "in_progress"), Task.planned_date.is_(None), Task.planned_date, Task.id).limit(1))
         materials = await goal_material_ids(db, user_id, goal) if goal else None
+        if local_chat or (checkpoint and checkpoint["goal_id"] is None):
+            materials = []
         review, counts = await due_candidate(db, user_id, moment, materials)
-        if goal and not checkpoint and task_id is None:
+        if goal and not checkpoint and task_id is None and not options:
             checkpoint = await current_handoff(db, user_id, goal_id=goal.id, now=moment)
         primary = {"kind": "choose_practice" if goal else "clarify_goal", "priority_tier": "P3",
             "title": _label(goal.title) if goal else "导入第一份想学的资料",
@@ -258,31 +324,7 @@ async def resolve_learning_focus(db: AsyncSession, user_id: int, *, goal_id: int
             "handoff_summary": None}
         chosen = None
         if goal:
-            rows = await db.scalars(select(OutcomeRetest).join(Task, Task.id == OutcomeRetest.task_id)
-                .join(Goal, Goal.id == Task.goal_id).join(OutputEvaluation, OutputEvaluation.id == OutcomeRetest.evaluation_id)
-                .where(OutcomeRetest.user_id == user_id, OutcomeRetest.goal_id == goal.id,
-                    Goal.user_id == user_id, Goal.id == goal.id, OutputEvaluation.user_id == user_id,
-                    OutputEvaluation.task_id == Task.id,
-                    *([OutcomeRetest.task_id == task_id] if task_id is not None else []))
-                .order_by(OutcomeRetest.created_at.desc(), OutcomeRetest.id.desc()))
-            options = []
-            resolved_tasks = set()
-            for row in rows:
-                if row.task_id in resolved_tasks:
-                    continue
-                if row.status in ("passed", "failed", "skipped"):
-                    resolved_tasks.add(row.task_id)
-                if row.status == "failed":
-                    options.append((0, row, "review_failed_retest"))
-                elif row.status in ("scheduled", "needs_question"):
-                    ready = await retest_readiness(db, row, today=day)
-                    if ready["pending_remediation"]:
-                        options.append((1, row, "complete_remediation"))
-                    elif ready["ready"] and await live_retest_question(db, row):
-                        options.append((2, row, "take_retest"))
-                        counts["due_retests"] += 1
-                    elif ready["ready"]:
-                        options.append((3, row, "select_retest_question"))
+            counts["due_retests"] = sum(kind == "take_retest" for _, _, kind in options)
             if options:
                 _, chosen, kind = min(options, key=lambda x: (x[0], x[1].due_date, x[1].id))
                 title = {"review_failed_retest": "回看复测错因", "complete_remediation": "完成补学",
@@ -324,6 +366,10 @@ async def resolve_learning_focus(db: AsyncSession, user_id: int, *, goal_id: int
                     primary["conversation_id"] = int(checkpoint["scope_key"].split(":")[1])
                 elif checkpoint["continue_route"].startswith("/conversations/"):
                     primary["conversation_id"] = int(checkpoint["continue_route"].split("/")[-1])
+            elif local_chat:
+                primary.update(kind="answer_question", title="继续当前对话", reason="从当前问题接着聊。",
+                               label="继续对话", conversation_id=conversation_id,
+                               route=f"/conversations/{conversation_id}")
             elif task and task.status in ("pending", "in_progress") and (
                     task.status == "in_progress" or task.planned_date is None or task.planned_date <= day):
                 overdue = bool(task.planned_date and task.planned_date < day)
