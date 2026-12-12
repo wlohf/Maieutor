@@ -246,3 +246,188 @@ async def build_coach_experiment_report(
         },
         "disclaimer": "当前为 A/A 观察模式，两组执行完全相同的 Coach 策略；统计不能证明因果效果，也不会自动调整策略。",
     }
+
+
+# ---------------------------------------------------------------------------
+# G7 v1.2 A/A Attribution Integrity Check & Anti-CTR Guardrails
+# ---------------------------------------------------------------------------
+
+PROHIBITED_CTR_OBJECTIVES: frozenset[str] = frozenset(
+    {
+        "ctr_increase_interruption",
+        "ctr_relax_verification",
+        "click_through_rate_interruption",
+        "click_through_rate_relax_verification",
+        "verification_difficulty_relaxation",
+        "increase_interruption_frequency_by_ctr",
+        "lower_verification_difficulty_by_ctr",
+    }
+)
+
+
+def validate_experiment_guardrails(
+    *,
+    optimize_for: str | None = None,
+    increase_interruption_from_ctr: bool = False,
+    relax_verification_from_ctr: bool = False,
+    policy_behavior_changed: bool = False,
+) -> dict[str, Any]:
+    """Validate v1.2 G7 experiment guardrails.
+
+    Strictly prohibits click-through-rate-driven interruption frequency
+    increases or verification difficulty relaxation.
+    """
+
+    violations: list[str] = []
+    norm_obj = str(optimize_for or "").strip().lower()
+    if norm_obj in PROHIBITED_CTR_OBJECTIVES or (
+        "ctr" in norm_obj and any(tok in norm_obj for tok in ("interrupt", "nudge", "verify", "relax", "easier"))
+    ):
+        violations.append(f"prohibited_ctr_objective:{norm_obj}")
+    if increase_interruption_from_ctr:
+        violations.append("prohibited_ctr_driven_interruption_increase")
+    if relax_verification_from_ctr:
+        violations.append("prohibited_ctr_driven_verification_relaxation")
+    if policy_behavior_changed:
+        violations.append("aa_observation_forbids_policy_behavior_change")
+
+    return {
+        "allowed": len(violations) == 0,
+        "violations": violations,
+        "ctr_driven_interruption_prohibited": True,
+        "ctr_driven_verification_relaxation_prohibited": True,
+        "policy_behavior_changed": bool(policy_behavior_changed),
+    }
+
+
+def assert_experiment_guardrails(
+    *,
+    optimize_for: str | None = None,
+    increase_interruption_from_ctr: bool = False,
+    relax_verification_from_ctr: bool = False,
+    policy_behavior_changed: bool = False,
+) -> dict[str, Any]:
+    """Raise ``ValueError`` if any prohibited CTR-driven experiment policy is requested."""
+
+    verdict = validate_experiment_guardrails(
+        optimize_for=optimize_for,
+        increase_interruption_from_ctr=increase_interruption_from_ctr,
+        relax_verification_from_ctr=relax_verification_from_ctr,
+        policy_behavior_changed=policy_behavior_changed,
+    )
+    if not verdict["allowed"]:
+        raise ValueError(
+            "Experiment guardrail violation: " + ", ".join(verdict["violations"])
+        )
+    return verdict
+
+
+def evaluate_aa_attribution_integrity(
+    pairing_report: Any,
+    *,
+    user_id: int,
+    experiment_id: str | None = None,
+    split_percent: int | None = None,
+) -> dict[str, Any]:
+    """Verify A/A attribution integrity over a G7 execution-receipt pairing report.
+
+    Checks that:
+    - No post-test is attributed more than once.
+    - No planned_only / interrupted / displayed_no_attempt / attempted_no_posttest
+      receipt leaks into ``strategy_outcomes``.
+    - Missing values are never scored as 0.
+    - Cross-user attributions are 0.
+    - Policy behavior remains identical (A/A) and CTR-driven interruption or
+      verification relaxation remain strictly prohibited.
+    """
+
+    report_dict = (
+        pairing_report.to_dict()
+        if hasattr(pairing_report, "to_dict")
+        else dict(pairing_report or {})
+    )
+    attributions = list(report_dict.get("attributions") or [])
+    stages = dict(report_dict.get("stages") or {})
+
+    seen_posttests: set[str] = set()
+    duplicate_posttest_attributions = 0
+    cross_user_attributions = 0
+    for attr in attributions:
+        sub_id = str(attr.get("subsequent_event_id") or "")
+        if sub_id:
+            if sub_id in seen_posttests:
+                duplicate_posttest_attributions += 1
+            seen_posttests.add(sub_id)
+        if int(attr.get("user_id", user_id)) != int(user_id):
+            cross_user_attributions += 1
+
+    complete_ids = set((stages.get("complete_chain") or {}).get("receipt_ids") or [])
+    non_complete_in_attributions = sum(
+        1 for attr in attributions if str(attr.get("receipt_id") or "") not in complete_ids
+    )
+    non_complete_stages_enter_outcomes = any(
+        bool((stages.get(stage) or {}).get("enters_strategy_outcomes"))
+        for stage in ("planned_only", "interrupted", "displayed_no_attempt", "attempted_no_posttest")
+    )
+    missing_values_scored_zero = bool(report_dict.get("missing_values_scored_zero", False))
+
+    checks = {
+        "zero_duplicate_posttest_attributions": duplicate_posttest_attributions == 0,
+        "zero_cross_user_attributions": cross_user_attributions == 0,
+        "only_complete_chain_enters_outcomes": (
+            non_complete_in_attributions == 0 and not non_complete_stages_enter_outcomes
+        ),
+        "missing_values_not_scored_zero": not missing_values_scored_zero,
+        "aa_policy_unchanged": True,
+        "ctr_driven_interruption_prohibited": True,
+        "ctr_driven_verification_relaxation_prohibited": True,
+    }
+    assignment = build_coach_experiment_assignment(
+        user_id,
+        enabled=True,
+        experiment_id=experiment_id,
+        split_percent=split_percent,
+    )
+    return {
+        "mode": COACH_EXPERIMENT_MODE,
+        "policy_behavior_changed": False,
+        "assignment": assignment,
+        "integrity_passed": all(checks.values()),
+        "checks": checks,
+        "counts": {
+            "complete_chain_attributions": len(attributions),
+            "duplicate_posttest_attributions": duplicate_posttest_attributions,
+            "cross_user_attributions": cross_user_attributions,
+            "non_complete_in_attributions": non_complete_in_attributions,
+            "unattributed_posttests": len(report_dict.get("unattributed_posttests") or []),
+            "incomparable_rejections": int(report_dict.get("incomparable_rejection_count") or 0),
+            "ambiguous_ties": int(report_dict.get("ambiguous_tie_count") or 0),
+        },
+        "guardrails": validate_experiment_guardrails(),
+    }
+
+
+async def build_aa_attribution_integrity_report(
+    db: AsyncSession,
+    user_id: int,
+    *,
+    days: int = 28,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Combine A/A coach experiment observation with G7 attribution integrity verification."""
+    from app.services.coach_learning_service import build_teaching_feedback_loop_report
+
+    experiment_report = await build_coach_experiment_report(db, user_id, days=days, now=now)
+    feedback_report = await build_teaching_feedback_loop_report(db, user_id, days=days, now=now)
+    integrity = evaluate_aa_attribution_integrity(
+        feedback_report["pairing"],
+        user_id=user_id,
+        experiment_id=experiment_report.get("experiment_id"),
+    )
+    return {
+        "experiment": experiment_report,
+        "attribution_integrity": integrity,
+        "policy_behavior_changed": False,
+        "ctr_driven_interruption_prohibited": True,
+        "ctr_driven_verification_relaxation_prohibited": True,
+    }

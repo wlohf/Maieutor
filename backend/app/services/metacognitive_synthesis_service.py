@@ -928,3 +928,220 @@ async def run_due_silent_reflections(session_factory, *, now=None, limit=50, use
             failed += 1
             logger.warning("Silent reflection failed user_id=%s error_type=%s", user_id, type(exc).__name__)
     return {"awakened": awakened, "failed": failed}
+
+
+# ---------------------------------------------------------------------------
+# G7 v1.2 Entrypoints: Before/After Cognitive Mirror, Calibration Gap,
+# Self-Directed Verification Progression & Dormant Post-1.2 Contract
+# ---------------------------------------------------------------------------
+
+
+def build_contextual_before_after_contrast(
+    earlier_output,
+    later_output,
+    *,
+    current_task_relevant: bool = True,
+) -> dict | None:
+    """Emit a 1-sentence factual contrast ONLY when comparable, independent, and relevant."""
+    from app.services.teaching_feedback_loop_service import build_before_after_contrast
+
+    return build_before_after_contrast(
+        earlier_output,
+        later_output,
+        current_task_relevant=current_task_relevant,
+    )
+
+
+def evaluate_metacognitive_calibration_gap(
+    pairs,
+    *,
+    user_id: int | None = None,
+    scope_key: str | None = None,
+    min_gaps: int = 2,
+    user_override_text: str | None = None,
+    explicit_opt_out: bool = False,
+    explicit_worked_example_first: bool = False,
+) -> dict:
+    """Detect >= 2 genuine calibration gaps with immediate reversible override support (C34)."""
+    from app.services.teaching_feedback_loop_service import detect_calibration_gap
+
+    return detect_calibration_gap(
+        pairs,
+        user_id=user_id,
+        scope_key=scope_key,
+        min_gaps=min_gaps,
+        user_override_text=user_override_text,
+        explicit_opt_out=explicit_opt_out,
+        explicit_worked_example_first=explicit_worked_example_first,
+    ).to_dict()
+
+
+def evaluate_self_directed_verification(
+    actions,
+    *,
+    user_id: int | None = None,
+    capability_id: str | int | None = None,
+) -> dict:
+    """Evaluate genuine learner autonomy progression strictly from real actions (C35)."""
+    from app.services.teaching_feedback_loop_service import evaluate_autonomy_progression
+
+    return evaluate_autonomy_progression(
+        actions,
+        user_id=user_id,
+        capability_id=capability_id,
+    ).to_dict()
+
+
+async def build_g7_metacognitive_snapshot(
+    db,
+    user_id: int,
+    *,
+    now=None,
+    days: int = 28,
+    current_task_capability_id: str | int | None = None,
+    user_override_text: str | None = None,
+    explicit_opt_out: bool = False,
+) -> dict:
+    """Read-only DB-backed G7 metacognitive snapshot (dual-DB compatible, 0 writes, 0 LLM)."""
+    from app.models.learning_event import LearningEvent
+    from app.services.teaching_feedback_loop_service import (
+        AutonomyActionEvent,
+        CalibrationEvidencePair,
+        ComparableLearnerOutput,
+        build_before_after_contrast,
+        describe_post_12_dormancy,
+        detect_calibration_gap,
+        evaluate_autonomy_progression,
+    )
+
+    safe_days = max(7, min(90, int(days)))
+    current = to_db_utc(now) if now is not None else utc_now_db()
+    start = current - timedelta(days=safe_days)
+
+    rows = list((await db.scalars(
+        select(LearningEvent)
+        .where(
+            LearningEvent.user_id == user_id,
+            LearningEvent.timestamp >= start,
+            LearningEvent.timestamp <= current,
+        )
+        .order_by(LearningEvent.timestamp.asc(), LearningEvent.id.asc())
+    )).all())
+
+    revoked_ids: set[str] = set()
+    for row in rows:
+        et = str(row.event_type or "").strip()
+        payload = row.event_data if isinstance(row.event_data, dict) else {}
+        if et in {"practice.revoked", "teaching.evidence.revoked", "evidence.revoked"}:
+            for key in ("event_id", "target_event_id", "pair_id", "action_event_id"):
+                val = payload.get(key)
+                if val is not None and str(val).strip():
+                    revoked_ids.add(str(val).strip())
+
+    calibration_pairs: list[CalibrationEvidencePair] = []
+    autonomy_actions: list[AutonomyActionEvent] = []
+    outputs_by_cap: dict[str, list[ComparableLearnerOutput]] = defaultdict(list)
+
+    for row in rows:
+        et = str(row.event_type or "").strip()
+        payload = row.event_data if isinstance(row.event_data, dict) else {}
+        ts = to_utc(row.timestamp) if row.timestamp is not None else to_utc(current)
+        row_id_str = str(row.id)
+
+        if et == "metacognition.calibration.pair":
+            pair_id = str(payload.get("pair_id") or row_id_str)
+            out_ts_raw = payload.get("outcome_at")
+            out_ts = None
+            if isinstance(out_ts_raw, str) and out_ts_raw.strip():
+                try:
+                    from datetime import datetime as _dt
+                    out_ts = to_utc(_dt.fromisoformat(out_ts_raw.replace("Z", "+00:00")))
+                except ValueError:
+                    out_ts = None
+            calibration_pairs.append(
+                CalibrationEvidencePair(
+                    pair_id=pair_id,
+                    user_id=int(user_id),
+                    scope_key=str(payload.get("scope_key") or (f"goal:{row.goal_id}" if row.goal_id else "account")),
+                    capability_id=payload.get("capability_id") or "",
+                    prediction_event_id=str(payload.get("prediction_event_id") or row_id_str),
+                    prediction_source=payload.get("prediction_source") or "self_reported_understood",
+                    predicted_understood=bool(payload.get("predicted_understood", False)),
+                    subsequent_outcome_event_id=payload.get("subsequent_outcome_event_id"),
+                    subsequent_independent_passed=payload.get("subsequent_independent_passed"),
+                    subsequent_hint_exposure=str(payload.get("subsequent_hint_exposure") or "unknown"),
+                    predicted_at=ts,
+                    outcome_at=out_ts,
+                    revoked=bool(payload.get("revoked", False)) or pair_id in revoked_ids or row_id_str in revoked_ids,
+                )
+            )
+        elif et == "metacognition.autonomy.action":
+            action_id = str(payload.get("action_event_id") or row_id_str)
+            kind = str(payload.get("action_kind") or "clicked_only")
+            if kind in {
+                "followed_demo",
+                "picked_counterexample",
+                "designed_own_check",
+                "revised_after_check",
+                "clicked_only",
+                "parroted_ai_proposal",
+                "declined_reflection",
+            }:
+                autonomy_actions.append(
+                    AutonomyActionEvent(
+                        event_id=action_id,
+                        user_id=int(user_id),
+                        capability_id=payload.get("capability_id") or "",
+                        action_kind=kind,
+                        occurred_at=ts,
+                        actor_authored=bool(payload.get("actor_authored", False)),
+                        copied_ai_proposal=bool(payload.get("copied_ai_proposal", False)),
+                        verified_outcome_recorded=bool(payload.get("verified_outcome_recorded", False)),
+                        revised_judgment=bool(payload.get("revised_judgment", False)),
+                        revoked=bool(payload.get("revoked", False)) or action_id in revoked_ids or row_id_str in revoked_ids,
+                    )
+                )
+        elif et == "metacognition.learner_output.snapshot":
+            cap = str(payload.get("capability_id") or "").strip()
+            if cap and row_id_str not in revoked_ids and not payload.get("revoked"):
+                out = ComparableLearnerOutput.from_input({
+                    **payload,
+                    "user_id": int(user_id),
+                    "output_ref": str(payload.get("output_ref") or row_id_str),
+                    "observed_at": payload.get("observed_at") or to_utc_iso(ts),
+                })
+                if out is not None:
+                    outputs_by_cap[cap].append(out)
+
+    calibration = detect_calibration_gap(
+        calibration_pairs,
+        user_id=user_id,
+        user_override_text=user_override_text,
+        explicit_opt_out=explicit_opt_out,
+    )
+    autonomy = evaluate_autonomy_progression(
+        autonomy_actions,
+        user_id=user_id,
+        capability_id=current_task_capability_id,
+    )
+
+    contrast = None
+    if current_task_capability_id is not None:
+        cap_key = str(current_task_capability_id).strip()
+        cap_outputs = outputs_by_cap.get(cap_key, [])
+        if len(cap_outputs) >= 2:
+            contrast = build_before_after_contrast(
+                cap_outputs[-2],
+                cap_outputs[-1],
+                current_task_relevant=True,
+            )
+
+    return {
+        "user_id": int(user_id),
+        "window_days": safe_days,
+        "generated_at": to_utc_iso(current),
+        "calibration_gap": calibration.to_dict(),
+        "autonomy_progression": autonomy.to_dict(),
+        "before_after_contrast": contrast,
+        "post_12_dormancy": describe_post_12_dormancy(),
+    }
