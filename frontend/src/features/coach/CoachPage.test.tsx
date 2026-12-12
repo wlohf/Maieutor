@@ -1,12 +1,13 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '../../ui'
 import { CoachPage } from './CoachPage'
 
 const mocks = vi.hoisted(() => ({
+  listConversations: vi.fn(async (): Promise<{ id: number; chapter_id: number; material_id: number }[]> => []),
   sendDraft: vi.fn(async () => true),
   enqueue: vi.fn(() => true),
   steer: vi.fn(async () => true),
@@ -53,7 +54,7 @@ vi.mock('../../stores/authStore', () => ({
 vi.mock('../../services/conversationApi', () => ({
   listProjects: mocks.listProjects,
   getProject: vi.fn(async () => null),
-  listConversations: vi.fn(async () => []),
+  listConversations: mocks.listConversations,
   addProjectMaterial: vi.fn(),
   batchUpdateProjectMaterials: vi.fn(),
   removeProjectMaterial: vi.fn(),
@@ -154,9 +155,11 @@ let host: HTMLDivElement
 let root: Root
 let client: QueryClient
 let navigateFn: ReturnType<typeof useNavigate>
+let currentPath: string
 
 function NavCapture() {
   navigateFn = useNavigate()
+  currentPath = useLocation().pathname
   return null
 }
 
@@ -217,6 +220,15 @@ afterEach(async () => {
   client.clear()
   document.querySelectorAll('[data-side-pick-popover]').forEach(n => n.remove())
   vi.restoreAllMocks()
+})
+
+it('waits for the chapter lookup before consuming a resume link and never sends a message for the user', async () => {
+  let finish!: (rows: {id: number; chapter_id: number; material_id: number}[]) => void
+  mocks.listConversations.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  await renderPage('/?material_id=20&chapter_id=14')
+  await act(async () => finish([{ id: 99, chapter_id: 14, material_id: 20 }]))
+  expect(currentPath).toBe('/conversations/99')
+  expect(mocks.sendDraft).not.toHaveBeenCalled()
 })
 
 it('prioritizes ?probe= over stale localStorage chat_activeProjectId and clears active project', async () => {

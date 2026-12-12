@@ -7,7 +7,7 @@ import { getApiErrorMessage } from '../../services/apiClient'
 import { createBoundedRemediation, getTaskPractice, submitPractice, type TaskPractice } from '../../services/outcomeApi'
 import { useAuthStore } from '../../stores/authStore'
 import { Button } from '../../ui'
-import { RetestItem } from '../roadmap/GoalOutcomePanel'
+import { DirectRetest, RetestItem } from '../roadmap/GoalOutcomePanel'
 import { PracticeBankImport } from './PracticeBankImport'
 import { PracticeAnswer } from './PracticeAnswer'
 import s from '../roadmap/goalOutcome.module.css'
@@ -15,6 +15,8 @@ import s from '../roadmap/goalOutcome.module.css'
 export function TaskPracticePage() {
   usePageChrome({ title: '学习练习' })
   const { taskId } = useParams()
+  const [params] = useSearchParams()
+  if (params.has('retest_id')) return <DirectRetest key={`${taskId}?${params}`} taskId={taskId} params={params} />
   const id = Number(taskId)
   if (!Number.isSafeInteger(id) || id < 1) return <p role="alert">{tr('练习任务不存在。')}</p>
   return <TaskPracticeForm key={id} taskId={id} />

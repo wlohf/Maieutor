@@ -27,7 +27,7 @@ from app.services.outcome_attempt_service import attempt_data, submit_attempt, s
 from app.services.outcome_question_service import FIRST_PARTY_OUTCOME, outcome_questions, retest_question
 from app.services.outcome_service import (
     owned_goal, policy_data, policy_for, retest_data, schedule_bounded_remediation,
-    objective_answer_matches, retest_readiness, skip_retest,
+    live_retest_question, objective_answer_matches, retest_readiness, skip_retest,
 )
 from app.services.projection_outbox_service import _lock_projection_users
 from app.utils.mutation_lock import lock_user_mutation
@@ -142,6 +142,10 @@ async def _retest_view(db: AsyncSession, row: OutcomeRetest) -> dict:
     result = {**retest_data(row), "readiness": readiness}
     ref = row.source_ref or {}
     if not readiness["ready"] or row.response_text is not None:
+        return result
+    if row.status == "skipped" or (row.question_id and not await live_retest_question(db, row)):
+        result["readiness"] = {**readiness, "ready": False, "reason": "question_unavailable"}
+        result["question_text"] = None
         return result
     # Only a due, unanswered retest needs live options or a replacement.
     if row.question_id and "options" not in ref:
@@ -294,6 +298,7 @@ async def remediate_evaluation(
 @router.get("/outcomes/retests")
 async def list_retests(
     response: Response, goal_id: int | None = Query(default=None, ge=1),
+    retest_id: int | None = Query(default=None, ge=1, le=2147483647),
     ready_only: bool = Query(default=False),
     limit: int = Query(default=30, ge=1, le=100),
     db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user),
@@ -302,6 +307,8 @@ async def list_retests(
     if goal_id is not None and not await owned_goal(db, uid, goal_id):
         raise HTTPException(404, "目标不存在")
     query = select(OutcomeRetest).where(OutcomeRetest.user_id == uid)
+    if retest_id is not None:
+        query = query.where(OutcomeRetest.id == retest_id)
     if goal_id:
         query = query.where(OutcomeRetest.goal_id == goal_id)
     if ready_only:
@@ -350,6 +357,8 @@ async def answer_retest(
         OutcomeRetest.id == retest_id, OutcomeRetest.user_id == uid).with_for_update())
     if item is None or not await owned_goal(db, uid, item.goal_id):
         raise HTTPException(404, "复测不存在")
+    if item.status == "skipped":
+        raise HTTPException(409, "这项复测目前无法作答，请回到今天查看最新安排。")
     first_party = (item.source_ref or {}).get("flow") == FIRST_PARTY_OUTCOME
     if first_party:
         response.headers["Cache-Control"] = "no-store"
@@ -390,6 +399,8 @@ async def answer_retest(
     if item.question_id is None and body.question_text:
         item.question_text = body.question_text.strip()
         item.source_ref = {"type": "learner_provided", "trusted_answer_key": False}
+    if item.question_id and not await live_retest_question(db, item):
+        raise HTTPException(409, "这项复测目前无法作答，请回到今天查看最新安排。")
     question = await db.scalar(select(Question).where(
         Question.id == item.question_id, Question.user_id == uid,
     )) if item.question_id else None

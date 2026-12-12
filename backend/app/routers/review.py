@@ -3,6 +3,7 @@ from app.utils.utc import utc_now_db
 import logging
 from datetime import datetime
 from typing import Any, List, Optional
+from typing import Annotated
 
 from uuid import UUID
 from app.services.review_attempts import reserve_review_attempt, finish_review_attempt, replay_review_attempt
@@ -158,6 +159,7 @@ async def list_review_tasks(
     limit: int = Query(50, ge=1, le=200),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    task_id: Annotated[int | None, Query(ge=1, le=2147483647)] = None,
 ):
     now = utc_now_db()
     query = select(ReviewSchedule).where(
@@ -167,10 +169,12 @@ async def list_review_tasks(
     )
     if item_type != "all":
         query = query.where(ReviewSchedule.item_type == item_type)
+    if task_id is not None:
+        query = query.where(ReviewSchedule.id == task_id)
     if scope == "due":
         # Match the badge's canonical meaning: only pending and overdue.
         query = query.where(ReviewSchedule.status == "pending", ReviewSchedule.scheduled_date <= now)
-    query = query.order_by(ReviewSchedule.scheduled_date.asc()).offset(skip).limit(limit)
+    query = query.order_by(ReviewSchedule.scheduled_date.asc(), ReviewSchedule.id).offset(skip).limit(limit)
 
     result = await db.execute(query)
     tasks = result.scalars().all()
@@ -183,9 +187,14 @@ async def list_review_tasks(
     if question_item_ids:
         wq_result = await db.execute(
             select(WrongQuestion)
+            .join(Question, Question.id == WrongQuestion.question_id)
+            .join(Chapter, Chapter.id == Question.chapter_id)
+            .join(Material, Material.id == Chapter.material_id)
             .options(selectinload(WrongQuestion.question).selectinload(Question.chapter))
             .where(
                 WrongQuestion.id.in_(question_item_ids),
+                Question.user_id == current_user.id,
+                Material.user_id == current_user.id,
                 WrongQuestion.user_id == current_user.id,
                 WrongQuestion.retracted_at.is_(None),
             )
@@ -214,7 +223,8 @@ async def list_review_tasks(
             out.append(_to_task_item(task, wrong=wrong, locale=locale))
         elif task.item_type == "chapter":
             chapter = ch_map.get(task.item_id)
-            out.append(_to_task_item(task, chapter=chapter, locale=locale))
+            if chapter is not None:
+                out.append(_to_task_item(task, chapter=chapter, locale=locale))
     return out
 
 
@@ -241,6 +251,8 @@ async def complete_review_task(
     if not task:
         raise HTTPException(status_code=404, detail="复习任务不存在")
 
+    if task.is_archived or task.status == "skipped":
+        raise HTTPException(409, "这项复测目前无法作答，请回到今天查看最新安排。")
     task_type = str(getattr(task, "item_type", ""))
     if task_type not in ("question", "chapter"):
         raise HTTPException(status_code=400, detail="暂不支持该任务类型")
@@ -266,7 +278,8 @@ async def complete_review_task(
         wrong = await db.scalar(
             select(WrongQuestion).execution_options(populate_existing=True)
             .options(selectinload(WrongQuestion.question).selectinload(Question.chapter))
-            .where(WrongQuestion.id == task.item_id, WrongQuestion.user_id == current_user.id)
+            .where(WrongQuestion.id == task.item_id, WrongQuestion.user_id == current_user.id,
+                   WrongQuestion.retracted_at.is_(None))
         )
         if not wrong:
             raise HTTPException(status_code=404, detail="关联错题不存在")

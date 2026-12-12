@@ -23,7 +23,7 @@ import { RoadmapMap } from './RoadmapMap'
 import { AdaptivePlanPanel } from './AdaptivePlanPanel'
 import { InterviewPracticePanel } from './InterviewPracticePanel'
 import { confirmedAiCourseV2 } from './courseLabel'
-import { GoalOutcomePanel } from './GoalOutcomePanel'
+import { DirectRetest, GoalOutcomePanel } from './GoalOutcomePanel'
 import { MaterialMasteryPanel } from './MaterialMasteryPanel'
 import { AnchorCaseCard } from './AnchorCaseCard'
 
@@ -176,6 +176,12 @@ function NodeDetails({ node, onNavigate }: { node: RoadmapNode; onNavigate: (pat
 
 export function RoadmapPage() {
   usePageChrome({ title: '学习路线' })
+  const [params] = useSearchParams()
+  if (params.has('retest_id')) return <DirectRetest key={params.toString()} params={params} />
+  return <RoadmapContent />
+}
+
+function RoadmapContent() {
   const navigate = useNavigate()
   const location = useLocation()
   const [params, setParams] = useSearchParams()

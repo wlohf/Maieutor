@@ -1,14 +1,17 @@
 import { useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  getGoalOutcomePolicy, saveGoalOutcomePolicy, getGoalOutcomeRetests,
+  getGoalOutcomePolicy, saveGoalOutcomePolicy, getGoalOutcomeRetests, getTaskPractice,
   submitOutcomeRetest, attachOutcomeRetestReview,
   type GoalOutcomePolicy, type GoalAssessmentMode, type OutcomeRetest,
 } from '../../services/outcomeApi'
 import { Button } from '../../ui'
 import { PracticeAnswer } from '../learning/PracticeAnswer'
 import { updateGoalTask } from '../../services/goalApi'
-import { getApiErrorMessage } from '../../services/apiClient'
+import { apiFetch, ApiRequestError, getApiErrorMessage } from '../../services/apiClient'
 import { listMaterials, type MaterialItem } from '../../services/materialApi'
+import { useAuthStore } from '../../stores/authStore'
 import { tr } from '../../i18n'
 import s from './goalOutcome.module.css'
 
@@ -29,15 +32,115 @@ const masteryLabels: Record<string, string> = {
   provisional_needs_independent_evidence: '初步通过，仍需独立实践证据',
 }
 
-type RetestProps = { value: OutcomeRetest; onChange: () => void | Promise<unknown> }
+const firstParty = 'first_party_outcome_v1'
+const unavailableMessage = '这项复测目前无法作答，请回到今天查看最新安排。'
+const isPending = (row: OutcomeRetest) => row.status === 'scheduled' || row.status === 'needs_question'
+const isAnswered = (row: OutcomeRetest) => ['passed', 'failed', 'awaiting_review'].includes(row.status)
+
+function positiveId(raw: string | null) {
+  return raw && /^[1-9]\d*$/.test(raw) && Number.isSafeInteger(Number(raw)) ? Number(raw) : null
+}
+
+function directTarget(params: URLSearchParams, taskId?: string) {
+  const read = (name: string) => params.getAll(name).length === 1 ? positiveId(params.get(name)) : null
+  const retestId = read('retest_id')
+  if (!retestId) return null
+  if (taskId !== undefined) {
+    const task = positiveId(taskId)
+    const evaluation = read('evaluation')
+    return task && evaluation ? { task, evaluation, retestId } : null
+  }
+  const goal = read('goal_id')
+  return goal ? { goal, retestId } : null
+}
+
+function hasReadyQuestion(row: OutcomeRetest) {
+  if (row.readiness?.ready !== true || row.readiness.pending_remediation > 0 || row.response_text != null) return false
+  const ref = row.source_ref
+  if (row.status === 'scheduled') {
+    return row.question_id != null && row.question_id > 0 && Number.isSafeInteger(row.question_id) && !!row.question_text?.trim()
+      && !row.suggested_question && (ref?.question_id == null || ref.question_id === row.question_id)
+      && (ref?.flow !== firstParty || !!ref.revision?.trim())
+  }
+  // Only the server can select a new variant for a previously unbound first-party retest.
+  const suggestion = row.suggested_question
+  return row.status === 'needs_question' && ref?.flow === firstParty && row.question_id == null && !row.question_text
+    && suggestion?.has_answer_key === true && suggestion.question_id > 0 && Number.isSafeInteger(suggestion.question_id)
+    && !!suggestion.revision?.trim() && !!suggestion.question_text?.trim()
+}
+
+async function loadDirectRetest(target: NonNullable<ReturnType<typeof directTarget>>) {
+  if (target.task) {
+    const data = await getTaskPractice(target.task, 0, target.evaluation)
+    const row = data.retest
+    if (!row || row.id !== target.retestId || row.task_id !== target.task || row.goal_id !== data.goal_id
+      || row.evaluation_id !== target.evaluation || data.latest_attempt?.evaluation_id !== target.evaluation
+      || row.source_ref?.flow !== firstParty || !hasReadyQuestion(row)) return null
+    const questionId = row.question_id ?? row.suggested_question?.question_id
+    if (questionId === data.latest_attempt.source_ref?.question_id) return null
+    // The retest snapshot is independent of the paginated practice bank.
+    const current = data.questions.find(q => q.question_id === row.question_id)
+    if (current && (current.revision !== row.source_ref.revision || !current.has_answer_key)) return null
+    return row
+  }
+  const { retests } = await apiFetch<{ retests: OutcomeRetest[] }>(
+    `/api/learning/outcomes/retests?goal_id=${target.goal}&retest_id=${target.retestId}&ready_only=true&limit=100`,
+  )
+  const row = retests.find(item => item.id === target.retestId && item.goal_id === target.goal)
+  return row && row.source_ref?.flow !== firstParty && hasReadyQuestion(row) ? row : null
+}
+
+export function DirectRetest({ params, taskId }: { params: URLSearchParams; taskId?: string }) {
+  const owner = useAuthStore(state => state.user?.id)
+  const qc = useQueryClient()
+  const target = directTarget(params, taskId)
+  const [receipt, setReceipt] = useState<OutcomeRetest | null>()
+  const query = useQuery({
+    queryKey: ['direct-retest', owner, target],
+    queryFn: () => target && loadDirectRetest(target),
+    enabled: !!target && receipt === undefined, retry: false, staleTime: 0, gcTime: 0,
+  })
+  const loading = !!target && receipt === undefined && !query.isPaused && !query.isError && !query.isFetchedAfterMount
+  const fresh = target && query.isFetchedAfterMount && query.isSuccess && !query.isPaused ? query.data : null
+  const value = receipt === undefined ? fresh : receipt
+  useEffect(() => {
+    if (!loading && (!value || receipt !== undefined)) {
+      void qc.invalidateQueries({ queryKey: ['today', 'primary-action', owner] })
+      void qc.invalidateQueries({ queryKey: ['coach', 'focus', owner] })
+      void qc.invalidateQueries({ queryKey: ['auto-daily-handoff', owner] })
+    }
+  }, [loading, value, receipt, owner, qc])
+
+  return <div className={s.practice}><section className={s.panel} aria-label={tr('延迟复测')}>
+    {loading ? <p role="status">{tr('正在读取练习…')}</p> : value ? (
+      <RetestItem value={value} onUnavailable={() => setReceipt(null)} onChange={result => {
+        const questionId = value.question_id ?? value.suggested_question?.question_id
+        setReceipt(result && isAnswered(result) && result.id === value.id && result.goal_id === value.goal_id
+          && result.task_id === value.task_id && result.evaluation_id === value.evaluation_id
+          && result.question_id === questionId ? result : null)
+      }} />
+    ) : <div role="alert">
+      <p>{tr(unavailableMessage)}</p>
+      {(query.isError || query.isPaused) && <Button size="sm" onClick={() => void query.refetch()}>{tr('重试')}</Button>}
+    </div>}
+    <Link to="/today">{tr('回到今天')}</Link>
+  </section></div>
+}
+
+type RetestProps = {
+  value: OutcomeRetest
+  onChange: (result?: OutcomeRetest) => void | Promise<unknown>
+  onUnavailable?: () => void
+}
 
 export function RetestItem(props: RetestProps) {
   const { value } = props
+  if (!isPending(value) && !isAnswered(value)) return <p className={s.note}>{tr(unavailableMessage)}</p>
   const identity = [value.id, value.question_id, value.source_ref?.revision, value.suggested_question?.revision].join('/')
   return <RetestForm key={identity} {...props} />
 }
 
-function RetestForm({ value, onChange }: RetestProps) {
+function RetestForm({ value, onChange, onUnavailable }: RetestProps) {
   const [question, setQuestion] = useState('')
   const [answer, setAnswer] = useState('')
   const [withoutHints, setWithoutHints] = useState(false)
@@ -48,15 +151,19 @@ function RetestForm({ value, onChange }: RetestProps) {
     : value.due_date <= new Date().toISOString().slice(0, 10)
   const retestDue = value.readiness?.effective_due_date || value.due_date
   const prompt = value.question_text || value.suggested_question?.question_text
-  const answered = ['passed', 'failed', 'awaiting_review'].includes(value.status)
+  const answered = isAnswered(value)
 
   async function submitAnswer() {
     setBusy(true)
     setError('')
     try {
-      await submitOutcomeRetest(value.id, answer.trim(), withoutHints, prompt ? undefined : question, value.suggested_question)
-      await onChange()
+      const result = await submitOutcomeRetest(value.id, answer.trim(), withoutHints, prompt ? undefined : question, value.suggested_question)
+      await onChange(result)
     } catch (cause) {
+      if (onUnavailable && cause instanceof ApiRequestError && (cause.status === 404 || cause.status === 409)) {
+        onUnavailable()
+        return
+      }
       setError(getApiErrorMessage(cause, '复测提交失败；请检查日期、题目来源和回答。'))
     } finally { setBusy(false) }
   }
@@ -78,8 +185,8 @@ function RetestForm({ value, onChange }: RetestProps) {
     setBusy(true)
     setError('')
     try {
-      await attachOutcomeRetestReview(value.id, id)
-      await onChange()
+      const result = await attachOutcomeRetestReview(value.id, id)
+      await onChange(result)
     } catch {
       setError('关联评估失败；评估必须属于当前任务、针对同一份回答且发生在复测到期之后。')
     } finally { setBusy(false) }
@@ -250,7 +357,7 @@ export function GoalOutcomePanel({ goalId }: { goalId: number }) {
       </div>
       </>}
       {retests.length > 0 && <details className={s.retests} open={retests.some(item =>
-        !['passed', 'failed', 'awaiting_review'].includes(item.status) &&
+        isPending(item) &&
         (item.readiness?.ready ?? item.due_date <= new Date().toISOString().slice(0, 10))
       )}>
         <summary>{tr('待复测与历史证据')} · {retests.length}</summary>

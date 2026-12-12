@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowUpDown, Check, ChevronDown, ChevronUp, CornerUpLeft, FolderOpen, Layers, MessageCircleQuestion, MessageSquareText, MoreHorizontal, Pencil, Play, Plus, Search, Tag, Trash2, X } from 'lucide-react'
 import { Badge, Button, Chip, Confirm, Empty, IconButton, Input, Menu, Notice, Segmented, Skeleton, toast } from '../../ui'
@@ -13,6 +13,7 @@ import { getApiErrorMessage } from '../../services/apiClient'
 import { convertSideThreadToAnki, listSideThreads, patchSideThread, type SideThreadItem } from '../../services/sideThreadsApi'
 import { usePageChrome } from '../../app/shell/shellStore'
 import { qk } from '../../app/queryClient'
+import { parseServerTime } from '../../lib/dates'
 import { tr, trf } from '../../i18n'
 import {
   STATE_META,
@@ -34,13 +35,56 @@ import s from './cards.module.css'
 
 const PAGE = 40
 
+// A live query may still show the pre-sync deck when syncAll resolves. Check the
+// requested server ID and its local operations in the same post-sync snapshot.
+async function readDueCard(db: typeof studyDb, id: number) {
+  return db.transaction('r', db.ankiCards, db.opQueue, async () => {
+    const card = await db.ankiCards.where('_serverId').equals(id).first()
+    if (!card || card.retracted_at || card._syncStatus !== 'synced' || !card.front.trim() || !card.back.trim()) return
+    const due = parseServerTime(card.due_at)
+    if (!due || due.getTime() > Date.now()) return
+    const pending = await db.opQueue.where({ module: 'ankiCards', localId: card._localId }).first()
+    if (!pending) return localStudyCard(card, new Set())
+  })
+}
+
 export function CardsPage() {
   const navigate = useNavigate()
+  const [params, setParams] = useSearchParams()
+  const targeted = params.get('start') === '1' && params.has('card_id')
+  const [unavailable, setUnavailable] = useState(false)
   const qc = useQueryClient()
   const offline = useOfflineAnki()
   const sync = useSyncStatus()
-  useEffect(() => { void syncEngine.syncAll() }, [])
   const [session, setSession] = useState<LocalStudyCard[] | null>(null)
+  const syncedOnMount = useRef(false)
+  useEffect(() => {
+    if (session || (!targeted && syncedOnMount.current)) return
+    syncedOnMount.current = true
+    const db = studyDb
+    const syncing = syncEngine.syncAll()
+    if (!targeted) return
+
+    let cancelled = false
+    const open = async () => {
+      await syncing
+      const id = Number(params.get('card_id'))
+      if (cancelled || syncEngine.getSnapshot().status === 'error' || params.getAll('card_id').length !== 1
+        || !Number.isSafeInteger(id) || id <= 0 || String(id) !== params.get('card_id')) return
+      return readDueCard(db, id)
+    }
+    void open().catch(() => undefined).then(card => {
+      if (cancelled || db !== studyDb) return
+      setUnavailable(!card)
+      if (card) setSession([card])
+      else void qc.invalidateQueries({ queryKey: ['today', 'primary-action'] })
+      const next = new URLSearchParams(params)
+      next.delete('start')
+      next.delete('card_id')
+      setParams(next, { replace: true })
+    })
+    return () => { cancelled = true }
+  }, [params, qc, session, setParams, targeted])
   const [filter, setFilter] = useState<DeckFilter>('all')
   const [category, setCategory] = useState<string | null>(null)
   const [tag, setTag] = useState<string | null>(null)
@@ -107,6 +151,9 @@ export function CardsPage() {
   const refresh = () => {
     void syncEngine.syncAll()
     void qc.invalidateQueries({ queryKey: ['anki'] })
+    void qc.invalidateQueries({ queryKey: ['coach', 'focus'] })
+    void qc.invalidateQueries({ queryKey: ['auto-daily-handoff'] })
+    void qc.invalidateQueries({ queryKey: ['today', 'primary-action'] })
     void qc.invalidateQueries({ queryKey: qk.dashboard })
   }
 
@@ -127,6 +174,7 @@ export function CardsPage() {
           onReview={(card, quality) => offline.reviewCard(String(card.id), quality)}
           onExit={reviewed => {
             setSession(null)
+            setUnavailable(false)
             refresh()
             if (reviewed > 0) void qc.invalidateQueries({ queryKey: ['review'] })
           }}
@@ -134,6 +182,8 @@ export function CardsPage() {
       </div>
     )
   }
+
+  if (targeted) return <div className={s.page}><Skeleton height={160} /></div>
 
   const loading = offline.loading
   return (
@@ -172,6 +222,10 @@ export function CardsPage() {
         </div>
       </header>
 
+      {unavailable && (
+        <Notice role="status" tone="warning" title={tr('暂时无法开始这条建议')}
+          actions={<Button size="sm" onClick={() => navigate('/today')}>{tr('回到今天')}</Button>} />
+      )}
       {(!sync.online || pendingChanges || waiting > 0) && <Notice tone="ink" title={!sync.online ? '离线模式' : '本机改动等待同步'}>
         可以创建和复习本机卡片，联网后会自动同步。{waiting > 0 && trf('{0} 张卡的自评等待同步，暂不重复出题。', [waiting])}
       </Notice>}

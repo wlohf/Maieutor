@@ -454,29 +454,33 @@ export function CoachPage() {
     let cancelled = false
     setProjectId(null)
     setActiveProbe(null)
-    setSearchParams(prev => {
-      const next = new URLSearchParams(prev)
-      next.delete('material_id')
-      next.delete('chapter_id')
-      next.delete('fresh')
-      return next
-    }, { replace: true })
-    if (wantFresh) {
+    // Removing the search params triggers this effect's cleanup. Only consume
+    // them after the lookup, otherwise every slow resume cancels itself.
+    const showChapter = () => {
+      if (cancelled) return
       setPendingChapterFocus({ materialId: rawMat, chapterId: rawChap })
+      setSearchParams(prev => {
+        const next = new URLSearchParams(prev)
+        next.delete('material_id')
+        next.delete('chapter_id')
+        next.delete('fresh')
+        return next
+      }, { replace: true })
+    }
+    if (wantFresh) {
+      showChapter()
       return
     }
     void listConversations({ chapter_id: rawChap, archived: false, limit: 1 })
       .then(rows => {
         if (cancelled) return
-        if (rows.length > 0) {
+        if (rows.length > 0 && rows[0].chapter_id === rawChap && (!rows[0].material_id || rows[0].material_id === rawMat)) {
           navigate(getConversationPath(rows[0].id), { replace: true })
         } else {
-          setPendingChapterFocus({ materialId: rawMat, chapterId: rawChap })
+          showChapter()
         }
       })
-      .catch(() => {
-        if (!cancelled) setPendingChapterFocus({ materialId: rawMat, chapterId: rawChap })
-      })
+      .catch(showChapter)
     return () => { cancelled = true }
   }, [navigate, routeId, searchParams, setSearchParams])
 

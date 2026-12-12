@@ -489,6 +489,8 @@ async def test_retest_source_change_requires_fresh_question_and_ai_score_stays_p
         question.content = "int({}) 会抛出哪一种异常？"
     retest_id = scheduled["retest"]["id"]
     url = f"{BASE}/retests/{retest_id}"
+    stale = await read_retest(site, retest_id)
+    assert not stale["readiness"]["ready"] and stale["question_text"] is None
     result = await site.request("POST", f"{url}/answer", json={"answer_text": "TypeError", "without_hints": True})
     assert result.status_code == 200 and result.json()["status"] == "needs_question"
     assert result.json()["response_text"] is None
@@ -543,6 +545,20 @@ async def test_without_distinct_question_retest_requires_source(site, bank, cloc
     assert with_text.status_code == 200 and with_text.json()["status"] == "awaiting_review"
     items, _ = await objective_facts(site, bank)
     assert len(items) == 1
+
+
+async def test_skipped_retest_rejects_a_stale_page_submission(site, bank, clock):
+    original = await verified_failure(site, bank)
+    plan = await site.remediate(original["evaluation_id"])
+    await finish_remediation(site, plan)
+    clock.advance(6)
+    rid = plan["retest"]["id"]
+    assert (await site.request("POST", f"{BASE}/retests/{rid}/skip")).status_code == 200
+    answer = await site.request("POST", f"{BASE}/retests/{rid}/answer",
+                                json={"answer_text": "TypeError", "without_hints": True})
+    assert answer.status_code == 409
+    assert (await read_retest(site, rid))["status"] == "skipped"
+    assert len((await objective_facts(site, bank))[0]) == 1
 
 
 async def test_wrong_delayed_retest_is_recorded_without_marking_a_pass(site, bank, clock):

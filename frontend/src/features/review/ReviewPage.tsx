@@ -29,6 +29,7 @@ import {
   type ReviewResult,
   type ReviewTaskItem,
 } from '../../services/reviewApi'
+import { scopedApiFetch } from '../../services/apiClient'
 import { listWrongQuestions, retractWrongQuestion, type WrongQuestionItem } from '../../services/wrongQuestionApi'
 import { getConversationPath } from '../../services/conversationRoute'
 import { usePageChrome } from '../../app/shell/shellStore'
@@ -67,6 +68,22 @@ function chapterChanges(results: SessionResult[]) {
 type Scope = 'due' | 'all'
 type Kind = 'all' | 'question' | 'chapter'
 
+async function findDueTask(firstPage: ReviewTaskItem[], params: URLSearchParams, signal: AbortSignal) {
+  const id = Number(params.get('task_id'))
+  if (params.getAll('task_id').length !== 1 || !Number.isSafeInteger(id) || id <= 0 || String(id) !== params.get('task_id')) return
+  let task = firstPage.find(t => t.task_id === id)
+  if (!task) {
+    // Look up the exact due ID rather than walking the learner's whole backlog.
+    const fetch = scopedApiFetch()
+    const page = await fetch<ReviewTaskItem[]>(`/api/review/tasks?scope=due&task_id=${id}`, { signal })
+    task = page.find(t => t.task_id === id)
+  }
+  if (!task || task.status !== 'pending' || !task.content?.trim() || task.item_id <= 0
+    || (task.item_type !== 'question' && task.item_type !== 'chapter')) return
+  const scheduled = when(task.scheduled_date)
+  if (scheduled && scheduled.getTime() <= Date.now()) return task
+}
+
 function markerChange(saved?: ReviewTaskItem | null) {
   const before = STATUS_META[saved?.mastery_status_before as MasteryStatus]?.label
   const after = STATUS_META[saved?.mastery_status_after as MasteryStatus]?.label
@@ -90,30 +107,64 @@ export function ReviewPage() {
   const [params, setParams] = useSearchParams()
   const coachAttemptId = params.get('coach_attempt')?.trim() || null
   const autoStart = params.get('start') === '1'
+  const targeted = autoStart && params.has('task_id')
+  const [unavailable, setUnavailable] = useState(false)
   const qc = useQueryClient()
   const [scope, setScope] = useState<Scope>('due')
   const [kind, setKind] = useState<Kind>('all')
   const [session, setSession] = useState<ReviewTaskItem[] | null>(null)
   const [removing, setRemoving] = useState<ReviewTaskItem | null>(null)
-  const tasks = useQuery({ queryKey: qk.reviewTasks(scope, kind), queryFn: () => listReviewTasks(scope, kind) })
+  const tasks = useQuery({
+    queryKey: qk.reviewTasks(scope, kind), queryFn: () => listReviewTasks(scope, kind),
+    ...(targeted && { refetchOnMount: false, retry: false }),
+  })
   const wrong = useQuery({ queryKey: qk.wrongQuestions, queryFn: () => listWrongQuestions(), staleTime: 60_000 })
 
   usePageChrome({ title: '复习' })
 
-  const list = tasks.data ?? []
-  const autoStartedRef = useRef(false)
+  const list = tasks.isError || tasks.isPaused ? [] : tasks.data ?? []
+  const { refetch, isPaused } = tasks
   useEffect(() => {
-    if (!autoStart || autoStartedRef.current || session || tasks.isLoading || list.length === 0) return
-    autoStartedRef.current = true
-    setSession(list)
-    setParams(prev => {
-      const next = new URLSearchParams(prev)
+    if (!targeted || session) return
+    if (scope !== 'due' || kind !== 'all') {
+      setScope('due')
+      setKind('all')
+      return
+    }
+    const controller = new AbortController()
+    const open = async () => {
+      // Today shares this cache. Recheck the due queue even if its cached data is fresh.
+      const result = isPaused ? null : await refetch({ cancelRefetch: false })
+      if (!controller.signal.aborted && result?.isSuccess) return findDueTask(result.data, params, controller.signal)
+    }
+    void open().catch(() => undefined).then(task => {
+      if (controller.signal.aborted) return
+      const next = new URLSearchParams(params)
       next.delete('start')
-      return next
-    }, { replace: true })
-  }, [autoStart, list, session, setParams, tasks.isLoading])
+      next.delete('task_id')
+      setUnavailable(!task)
+      if (task) setSession([task])
+      else {
+        next.delete('coach_attempt')
+        next.delete('coach_nudge')
+        void qc.invalidateQueries({ queryKey: ['today', 'primary-action'] })
+      }
+      setParams(next, { replace: true })
+    })
+    return () => controller.abort()
+  }, [targeted, session, scope, kind, isPaused, refetch, params, setParams, qc])
+  useEffect(() => {
+    if (!autoStart || targeted || session || tasks.isLoading || list.length === 0) return
+    setSession(list)
+    const next = new URLSearchParams(params)
+    next.delete('start')
+    setParams(next, { replace: true })
+  }, [autoStart, targeted, list, session, params, setParams, tasks.isLoading])
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: ['review'] })
+    void qc.invalidateQueries({ queryKey: ['coach', 'focus'] })
+    void qc.invalidateQueries({ queryKey: ['auto-daily-handoff'] })
+    void qc.invalidateQueries({ queryKey: ['today', 'primary-action'] })
     void qc.invalidateQueries({ queryKey: qk.dashboard })
     void qc.invalidateQueries({ queryKey: qk.wrongQuestions })
   }
@@ -127,6 +178,7 @@ export function ReviewPage() {
           coachAttemptId={coachAttemptId}
           onExit={() => {
             setSession(null)
+            setUnavailable(false)
             refresh()
             if (coachAttemptId) navigate('/review', { replace: true })
           }}
@@ -134,6 +186,8 @@ export function ReviewPage() {
       </Page>
     )
   }
+
+  if (targeted) return <Page width="narrow"><Skeleton height={160} /></Page>
 
   return (
     <Page width="reading">
@@ -150,6 +204,10 @@ export function ReviewPage() {
         }
       />
 
+      {unavailable && (
+        <Notice role="status" tone="warning" title={tr('暂时无法开始这条建议')} className={s.toolbar}
+          actions={<Button size="sm" onClick={() => navigate('/today')}>{tr('回到今天')}</Button>} />
+      )}
       {coachAttemptId && (
         <Notice tone="ink" icon={<Lightbulb />} title="这次复习来自教练的建议" className={s.toolbar}>
           完成一项复习后，结果会自动反馈给教练，用来调整之后的提醒。
@@ -194,7 +252,7 @@ export function ReviewPage() {
             </div>
           ))}
         </div>
-      ) : tasks.isError ? (
+      ) : tasks.isError || tasks.isPaused ? (
         <Notice tone="danger" title="复习任务没能加载" actions={<Button size="sm" onClick={() => void tasks.refetch()}>重试</Button>}>
           暂时连不上服务器，请稍后重试。
         </Notice>

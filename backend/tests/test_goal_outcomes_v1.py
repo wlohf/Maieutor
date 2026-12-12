@@ -416,6 +416,10 @@ class GoalOutcomeAPITests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(resp.status_code, 200, resp.text)
         ids = [r["id"] for r in resp.json()["retests"]]
         self.assertEqual(ids, [ready_id])
+        exact = await self.client.get(f"/api/learning/outcomes/retests?retest_id={ready_id}&limit=1")
+        self.assertEqual([item["id"] for item in exact.json()["retests"]], [ready_id])
+        missing = await self.client.get("/api/learning/outcomes/retests?retest_id=2147483647")
+        self.assertEqual(missing.json()["retests"], [])
 
 if __name__ == "__main__":
     unittest.main()

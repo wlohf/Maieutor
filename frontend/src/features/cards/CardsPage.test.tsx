@@ -2,14 +2,14 @@ import 'fake-indexeddb/auto'
 import Dexie from 'dexie'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, useLocation } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { CardsPage } from './CardsPage'
 import { TooltipProvider } from '../../ui'
-import { db, openStudyDatabase, closeStudyDatabase } from '../../db/studyDb'
+import { db, openStudyDatabase, closeStudyDatabase, type LocalAnkiCard } from '../../db/studyDb'
 import { syncEngine } from '../../sync/SyncEngine'
-import { createLocalAnkiCard } from '../../services/offlineAnki'
+import { createLocalAnkiCard, queueAnkiReview } from '../../services/offlineAnki'
 import { localStudyCard, offlineSessionQueue } from './cardModel'
 
 let host: HTMLDivElement
@@ -17,9 +17,22 @@ let root: Root
 let client: QueryClient
 const user = { id: 12345, created_at: '2026-09-29T00:00:00Z' }
 async function settle() { await act(async () => { await new Promise(r => setTimeout(r, 30)) }) }
-async function render() {
-  act(() => root.render(<QueryClientProvider client={client}><MemoryRouter><TooltipProvider><CardsPage /></TooltipProvider></MemoryRouter></QueryClientProvider>))
+function Location() {
+  const location = useLocation()
+  return <span data-location={location.pathname + location.search} />
+}
+async function render(url = '/anki') {
+  act(() => root.render(<QueryClientProvider client={client}><MemoryRouter initialEntries={[url]}><Location /><TooltipProvider><CardsPage /></TooltipProvider></MemoryRouter></QueryClientProvider>))
   await settle()
+}
+function due(id: number, overrides: Partial<LocalAnkiCard> = {}): LocalAnkiCard {
+  return {
+    _localId: `local-${id}`, _serverId: id, _syncStatus: 'synced', _updatedAt: '2020-01-01T00:00:00Z',
+    _lastSyncedAt: null, _conflictAt: null, _conflictServerData: null,
+    front: `卡片${id}`, back: `答案${id}`, source: 'manual', tags: null, note: null, category: '复习',
+    due_at: '2020-01-01T00:00:00Z', interval_days: 1, ease_factor: 250, repetitions: 1, last_quality: 3,
+    created_at: null, ...overrides,
+  }
 }
 async function click(text: string) {
   const button = [...document.querySelectorAll('button')].find(b => b.textContent?.trim() === text)
@@ -51,6 +64,72 @@ afterEach(async () => {
   for (const name of await Dexie.getDatabaseNames()) await Dexie.delete(name)
   vi.restoreAllMocks(); vi.unstubAllGlobals()
 })
+it('opens one due server ID offline, grades only its local ID and stops after that card', async () => {
+  await db.ankiCards.bulkAdd([due(1, { _localId: '42' }), due(42)])
+  await render('/anki?start=1&card_id=42&from=today')
+  expect(host.querySelector('[data-location]')?.getAttribute('data-location')).toBe('/anki?from=today')
+  expect(host.textContent).toContain('1 / 1')
+  expect(host.textContent).toContain('卡片42')
+  expect(host.textContent).not.toContain('答案42')
+  await act(async () => window.dispatchEvent(new KeyboardEvent('keydown', { key: ' ' })))
+  expect(host.textContent).toContain('答案42')
+  expect(await db.opQueue.count()).toBe(0)
+  await act(async () => window.dispatchEvent(new KeyboardEvent('keydown', { key: '3' })))
+  await settle()
+  expect(host.textContent).toContain('这一轮做完了')
+  expect(await db.opQueue.toArray()).toMatchObject([{ opType: 'review', localId: 'local-42' }])
+  await click('回到卡组')
+  expect(host.textContent).toContain('1 张卡的自评等待同步')
+  await click('开始复习')
+  expect(host.textContent).toContain('卡片1')
+  expect(host.textContent).not.toContain('卡片42')
+})
+
+it('waits for the sync snapshot before deciding on a target absent from the initial deck', async () => {
+  let finish!: () => void
+  vi.mocked(syncEngine.syncAll).mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve }))
+  await db.ankiCards.add(due(1))
+  await render('/anki?start=1&card_id=2')
+  expect(host.querySelector('article')).toBeNull()
+  expect(host.textContent).not.toContain('暂时无法开始这条建议')
+  await act(async () => { await db.ankiCards.add(due(2, { last_quality: null })); finish() })
+  await settle()
+  expect(host.textContent).toContain('卡片2')
+  expect(host.textContent).toContain('1 / 1')
+  expect(syncEngine.syncAll).toHaveBeenCalledTimes(1)
+})
+
+it('does not reopen a reviewed card or auto-start a replacement after queue changes', async () => {
+  await db.ankiCards.bulkAdd([due(1), due(2)])
+  await queueAnkiReview('local-2', 4)
+  await render('/anki?start=1&card_id=2')
+  expect(host.textContent).toContain('暂时无法开始这条建议')
+  expect(host.textContent).toContain('1 张卡的自评等待同步')
+  expect(host.querySelector('[data-location]')?.getAttribute('data-location')).toBe('/anki')
+  await act(async () => {
+    await db.opQueue.clear()
+    await db.ankiCards.update('local-2', { _syncStatus: 'synced' })
+  })
+  await settle()
+  expect(host.querySelector('article')).toBeNull()
+  await click('开始复习')
+  expect(host.textContent).toContain('1 / 2')
+})
+
+it.each(['', '1e0', '1&card_id=2', '2', '3', '4', '5', '6', '7', '999'])('does not auto-start an invalid, unavailable or unsynced target %s', async id => {
+  await db.ankiCards.bulkAdd([
+    due(1), due(2, { _syncStatus: 'conflicted' }), due(3, { _syncStatus: 'pending_update' }),
+    due(4, { _syncStatus: 'sync_failed' }), due(5, { due_at: '2099-01-01T00:00:00Z' }),
+    due(6, { retracted_at: '2020-12-01T00:00:00Z' }), due(7, { _syncStatus: 'pending_delete' }),
+  ])
+  await render(`/anki?start=1&card_id=${id}`)
+  expect(host.textContent).toContain('暂时无法开始这条建议')
+  expect(host.querySelector('article')).toBeNull()
+  expect(await db.opQueue.count()).toBe(0)
+  await click('回到今天')
+  expect(host.querySelector('[data-location]')?.getAttribute('data-location')).toBe('/today')
+})
+
 it('creates and reviews offline through the routed page, then excludes the pending review after reopening', async () => {
   await render()
   expect(host.textContent).toContain('离线模式')

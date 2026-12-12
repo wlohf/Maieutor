@@ -108,3 +108,14 @@ it('uses a real due question and does not silently answer a past paper', async (
   await act(async () => submit.click())
   expect(submitOutcomeRetest).toHaveBeenCalledWith(4, 'B', true, undefined, undefined)
 })
+
+it('does not reopen a skipped record in management even when its due date has passed', async () => {
+  vi.mocked(getGoalOutcomeRetests).mockResolvedValue([{
+    id: 5, goal_id: 42, status: 'skipped', due_date: '2000-01-01', question_text: '已跳过的题目',
+    readiness: { ready: true },
+  } as unknown as OutcomeRetest])
+  await render()
+  expect(host.querySelector('details')?.open).toBe(false)
+  expect(host.textContent).not.toContain('已跳过的题目')
+  expect(host.querySelector('textarea')).toBeNull()
+})
