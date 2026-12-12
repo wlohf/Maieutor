@@ -8,7 +8,9 @@
 
 需求范围见 [需求基线](requirements.md)，工程实现见 [技术基线](technical.md)，执行顺序以 [路线图](roadmap.md) 为唯一权威来源。
 
-## 2026-12-12：学习成长闭环 1.2（已定稿，进入里程碑 A）
+## 2026-12-12：学习成长闭环 1.2（用户路径复核，未发布）
+
+[五批修复与用户路径验收](updates/2026/2026-12-12-growth-12-entry-review.md)：`a7d59c4` 的模块验收遗漏了真实业务入口和边界。已将复现的 14 条反例、真实课堂挂卡与分流回流、F5 查询上限及未绑定题批查纳入 `qa_beta_core.sh` 双库门禁。下列各阶段结果保留为历史对照，真模型、Windows 休眠恢复和长期效果另验。
 
 本地基线 `5b36232`，已将 M01–M09 复核结果与三项发布约束并入[产品设计](superpowers/specs/2026-12-12-learning-growth-design.md)和[实施与验收手册](superpowers/plans/2026-12-12-learning-growth-runbook.md)。A–D 内部验收，C 完成就开始连续真机自用。此前 13 项回归及 F1–F9 仅为基线。开工时抽查运行容器：`learning_focus_service.py`、`learning_session_context.py` 与 `6aefd77` 一致，尚无 `learning_candidates.py` 和 `rolling_study_service.py`。不据此推断完整部署版本。
 
@@ -18,7 +20,7 @@
 - [G1/D02–D04 指令生命周期与 C03–C05 意图/时间冲突](updates/2026/2026-12-12-growth-g1-scope.md)：新增纯函数 `learning_directives.py`、`learning_intent.py`、`learning_decision_kernel.py`，修复 F3/F4/F7。纯单测 52 项 + SQLite 166 项 + PostgreSQL 16 28 项通过，G1 本地收口，未发布。
 - [G2 统一决策、开放式 L1/L1.5、PromptAssembler 与错题分离](updates/2026/2026-12-12-growth-g2-evidence.md)：打通 F8 无题库教材与探索分流、L1.5 深度理解与异步乱序合并、分层动态 `PromptAssembler`、D08 错题前后端分离与 C10/F5 批量查询（F5 83→47 SQL，10→100 复测 21→21 O(1)）。SQLite 147+ 项、PostgreSQL 16 37 项、前端 `wrongModel` 11 项与 `tsc` 0 错误通过；里程碑 A/B 本地收口，未发布。
 - [里程碑 C（G3–G5 日常体验、专注保护、桌面唤醒与堂内复习）](updates/2026/2026-12-12-growth-g3-g5-daily-loop.md)：完成内容优先微行动、海明威桥自然收尾、首课定位、今日页懒加载与快控、多目标共享时间窗、专注三点拦截、认知停车场、双轨计时、SQLite 唤醒信号与 F9 精修状态修复、随堂版本化一键提交、自然穿插与复习分流。SQLite 215 项、PostgreSQL 16 27 项、前端 Vitest 77 项与生产构建全通过，未发布。
-- [里程碑 D（G6 真实迁移与作品核验、G7 执行回执与冷启动诊断）](updates/2026/2026-12-12-growth-g6-g7-transfer-metacognition.md)：完成 5 维正交迁移证据与曝光校验、交错辨析护栏、开放任务真实作品核验与可重放撤回、5 态执行回执单次归因、Must-Have 第一/二层跨概念策略经验与 Post-1.2 休眠契约、事实前后对比镜、A/A 归因护栏与第 9.2 节 6 项冷启动诊断。G6/G7 SQLite 212 项 + PostgreSQL 16 25 项全部通过。**G1–G7 本地实现与双库自动化验收已全部收口，待真机自用、真实模型 T01–T09 回放与统一候选发布。**
+- [里程碑 D（G6 真实迁移与作品核验、G7 执行回执与冷启动诊断）](updates/2026/2026-12-12-growth-g6-g7-transfer-metacognition.md)：阶段模块测试 SQLite 212 项 + PostgreSQL 16 25 项通过。真实任务入口、反馈回执、曝光与报表的一致性见上方入口复核。
 
 ## 2026-12-12：无感学习专项
 
