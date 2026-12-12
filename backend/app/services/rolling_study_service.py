@@ -114,12 +114,16 @@ def _lesson(primary, minutes, en):
 
 
 async def rolling_study_brief(db: AsyncSession, user_id: int, *, primary: dict, now: datetime,
-                              available_minutes: int | None = None) -> dict:
+                              available_minutes: int | None = None,
+                              preloaded_zone: str | None = None) -> dict:
     """Project one current lesson. ``available_minutes`` limits this turn only."""
     now = to_db_utc(now)
     with db.no_autoflush:
         goal = await _scope(db, user_id, primary)
-        zone, source = await resolve_analysis_time_zone(db, user_id)
+        if preloaded_zone is not None:
+            zone, source = preloaded_zone, "preloaded"
+        else:
+            zone, source = await resolve_analysis_time_zone(db, user_id)
         if source != "coach_preference" and goal and goal.time_zone:
             zone, _ = resolve_coach_time_zone(preference=goal.time_zone)
         today, _, expires = local_day_utc_bounds(now, time_zone=zone)

@@ -58,12 +58,16 @@ import { tr, trf } from '../../i18n'
 import { AnswerReveal, RecallGrades, gradeForKey, recallDifficulty, RECALL_GRADES, useRecallAnswer } from '../review/Recall'
 import { honestMetaOf } from '../review/ConceptLineageBar'
 import {
+  CONSOLIDATION_META,
+  CONSOLIDATION_ORDER,
   ERROR_TYPES,
   QUESTION_TYPES,
   SORTS,
   STATUS_META,
   STATUS_ORDER,
   cardBack,
+  consolidationStageOf,
+  countByConsolidationStage,
   countByStatus,
   errorTypeCounts,
   excerpt,
@@ -71,13 +75,20 @@ import {
   isDue,
   isUnclassifiedWrongQuestion,
   knowledgePointCounts,
+  manualBadgeLabel,
+  practiceCountOf,
+  progressSummaryOf,
   questionTypeLabel,
   sortItems,
   statusOf,
+  summarizeWrongBook,
+  verifiedBadgeOf,
   wrongTagsOf,
+  type ConsolidationFilter,
   type MasteryStatus,
   type SortKey,
   type StatusFilter,
+  type WrongQuestionWithProgress,
 } from './wrongModel'
 import s from './wrong.module.css'
 import { useRecallHotkeys } from '../../hooks/useRecallHotkeys'
@@ -98,14 +109,15 @@ export function WrongQuestionsPage() {
   const qc = useQueryClient()
   const [params, setParams] = useSearchParams()
   const [status, setStatus] = useState<StatusFilter>('all')
+  const [stageFilter, setStageFilter] = useState<ConsolidationFilter>('all')
   const [errorTypeFilter, setErrorTypeFilter] = useState<string | null>(null)
   const [topicFilter, setTopicFilter] = useState<string | null>(null)
   const [query, setQuery] = useState(() => params.get('q') ?? '')
   const [sort, setSort] = useState<SortKey>('due')
   const [openId, setOpenId] = useState<number | null>(null)
   const [creating, setCreating] = useState(false)
-  const [editingTaxo, setEditingTaxo] = useState<WrongQuestionItem | null>(null)
-  const [removing, setRemoving] = useState<WrongQuestionItem | null>(null)
+  const [editingTaxo, setEditingTaxo] = useState<WrongQuestionWithProgress | null>(null)
+  const [removing, setRemoving] = useState<WrongQuestionWithProgress | null>(null)
   const searchRef = useRef<HTMLInputElement | null>(null)
   const silentBackfilledRef = useRef(false)
 
@@ -116,22 +128,25 @@ export function WrongQuestionsPage() {
     if (q === null) return
     setQuery(q)
     setStatus('all')
+    setStageFilter('all')
     const next = new URLSearchParams(params)
     next.delete('q')
     setParams(next, { replace: true })
   }, [params, setParams])
 
   const list = useQuery({ queryKey: qk.wrongQuestions, queryFn: fetchAll, staleTime: 30_000 })
-  const items = list.data ?? []
+  const items: WrongQuestionWithProgress[] = list.data ?? []
 
   const counts = useMemo(() => countByStatus(items), [items])
+  const stageCounts = useMemo(() => countByConsolidationStage(items), [items])
+  const bookSummary = useMemo(() => summarizeWrongBook(items), [items])
   const dueItems = useMemo(() => items.filter(it => isDue(it)), [items])
   const errorTypes = useMemo(() => errorTypeCounts(items), [items])
   const topicTags = useMemo(() => knowledgePointCounts(items).slice(0, 14), [items])
   const unclassifiedCount = useMemo(() => items.filter(isUnclassifiedWrongQuestion).length, [items])
   const shown = useMemo(
-    () => sortItems(filterItems(items, status, query, errorTypeFilter, topicFilter), sort),
-    [items, status, query, errorTypeFilter, topicFilter, sort],
+    () => sortItems(filterItems(items, status, query, errorTypeFilter, topicFilter, stageFilter), sort),
+    [items, status, query, errorTypeFilter, topicFilter, stageFilter, sort],
   )
 
   usePageChrome({ title: '错题本' })
@@ -156,7 +171,12 @@ export function WrongQuestionsPage() {
   }
 
   const total = items.length
-  const filtered = status !== 'all' || query.trim().length > 0 || errorTypeFilter !== null || topicFilter !== null
+  const filtered =
+    status !== 'all' ||
+    stageFilter !== 'all' ||
+    query.trim().length > 0 ||
+    errorTypeFilter !== null ||
+    topicFilter !== null
 
   // Silently classify unclassified auto wrong-questions in background without header CTA noise.
   useEffect(() => {
@@ -177,7 +197,13 @@ export function WrongQuestionsPage() {
               '做错的题会记在这里，并按间隔复习的节奏回来找你。'
             ) : (
               <>
-                共 <strong>{total}</strong> 道，<strong>{counts.mastered}</strong> 道标记为已掌握
+                共 <strong>{total}</strong> 道，已练习 <strong>{bookSummary.practicedCount}</strong> 道，独立通过{' '}
+                <strong>{bookSummary.latestVerifiedPassCount}</strong> 道
+                {bookSummary.manualMarkedCount > 0 && (
+                  <>
+                    （手动标记已掌握 <strong>{bookSummary.manualMarkedCount}</strong> 道）
+                  </>
+                )}
                 {dueItems.length > 0 && (
                   <>
                     ，其中 <strong>{dueItems.length}</strong> 道今天该复习了
@@ -196,6 +222,20 @@ export function WrongQuestionsPage() {
       </header>
 
       {total > 0 && <Spectrum counts={counts} total={total} active={status} onPick={setStatus} />}
+
+      {total > 0 && (
+        <div className={s.taxoBar} role="group" aria-label="按练习与验证进展筛选">
+          {CONSOLIDATION_ORDER.filter(stKey => stageCounts[stKey] > 0 || stageFilter === stKey).map(stKey => (
+            <Chip
+              key={`stage:${stKey}`}
+              selected={stageFilter === stKey}
+              onClick={() => setStageFilter(v => (v === stKey ? 'all' : stKey))}
+            >
+              {CONSOLIDATION_META[stKey].label} {stageCounts[stKey]}
+            </Chip>
+          ))}
+        </div>
+      )}
 
       {dueItems.length > 0 && status === 'all' && !query && (
         <div className={s.due} role="status">
@@ -307,6 +347,7 @@ export function WrongQuestionsPage() {
               onClick={() => {
                 setQuery('')
                 setStatus('all')
+                setStageFilter('all')
                 setErrorTypeFilter(null)
                 setTopicFilter(null)
               }}
@@ -345,6 +386,7 @@ export function WrongQuestionsPage() {
         onCreated={async created => {
           qc.setQueryData<WrongQuestionItem[]>(qk.wrongQuestions, prev => [created, ...(prev ?? [])])
           setStatus('all')
+          setStageFilter('all')
           setErrorTypeFilter(null)
           setTopicFilter(null)
           setQuery('')
@@ -409,7 +451,7 @@ function Spectrum({
           <span key={k} className={s.spectrumSeg} style={{ '--seg': STATUS_META[k].color, '--i': i } as CSSProperties} />
         ))}
       </div>
-      <div className={s.legend} role="group" aria-label="按掌握标记筛选">
+      <div className={s.legend} role="group" aria-label="按手动掌握标记筛选">
         <button type="button" className={s.legendItem} aria-pressed={active === 'all'} onClick={() => onPick('all')}>
           全部 <b>{total}</b>
         </button>
@@ -423,7 +465,7 @@ function Spectrum({
             onClick={() => onPick(active === k ? 'all' : k)}
           >
             <i aria-hidden />
-            {k === 'mastered' ? '标记为已掌握' : tr(STATUS_META[k].label)} <b>{counts[k]}</b>
+            {k === 'mastered' ? '手动标记：已掌握' : tr(STATUS_META[k].label)} <b>{counts[k]}</b>
           </button>
         ))}
       </div>
@@ -444,7 +486,7 @@ function WrongItem({
   onRemove,
   onAfterGrade,
 }: {
-  item: WrongQuestionItem
+  item: WrongQuestionWithProgress
   index: number
   open: boolean
   onToggle: () => void
@@ -456,6 +498,13 @@ function WrongItem({
   const navigate = useNavigate()
   const st = statusOf(item)
   const meta = STATUS_META[st]
+  const stage = consolidationStageOf(item)
+  const stageMeta = CONSOLIDATION_META[stage]
+  const summaryLine = progressSummaryOf(item)
+  const practices = practiceCountOf(item)
+  const manualLabel = manualBadgeLabel(item)
+  const verifiedBadge = verifiedBadgeOf(item)
+  const markColor = stage === 'unpracticed' ? meta.color : stageMeta.color
   const due = dueLabel(item.next_review_at)
   const bodyId = `wq-${item.id}`
   // Mount practice on first open and keep it, so closing animates and a draft answer survives.
@@ -545,7 +594,7 @@ function WrongItem({
     <li className={s.item} data-open={open || undefined} style={{ '--i': index } as CSSProperties}>
       <div className={s.top}>
         <button type="button" className={s.head} aria-expanded={open} aria-controls={bodyId} onClick={onToggle}>
-          <span className={s.mark} style={{ '--mark-color': meta.color } as CSSProperties}>
+          <span className={s.mark} style={{ '--mark-color': markColor } as CSSProperties}>
             <span className={s.markNum} aria-label={`错了 ${item.wrong_count} 次`}>
               {item.wrong_count}
             </span>
@@ -553,13 +602,33 @@ function WrongItem({
           </span>
           <span className={s.headBody}>
             <span className={s.question}>{item.content}</span>
+            <span
+              style={{
+                display: 'block',
+                marginTop: '0.25rem',
+                color: 'var(--mx-text-2)',
+                fontSize: 'var(--mx-type-meta)',
+                lineHeight: 1.5,
+                fontVariantNumeric: 'tabular-nums',
+              }}
+            >
+              {summaryLine}
+            </span>
             <span className={s.meta}>
-              <span className={s.statusText} style={{ color: meta.color }}>
+              <span className={s.statusText} style={{ color: stageMeta.color }}>
                 <i aria-hidden />
-                {item.honest_status || st === 'mastered'
-                  ? honestMetaOf(item.honest_status, st).label
-                  : tr(meta.label)}
+                {stageMeta.label}
               </span>
+              {verifiedBadge && (
+                <span className={s.statusText} style={{ color: verifiedBadge.color }}>
+                  {verifiedBadge.label}
+                </span>
+              )}
+              {manualLabel && (
+                <span className={s.tagMuted} title="用户手动标记，不等同于独立验证">
+                  {manualLabel}
+                </span>
+              )}
               <span>{questionTypeLabel(item.question_type)}</span>
               {item.error_type && (
                 <span
@@ -580,7 +649,7 @@ function WrongItem({
               {item.chapter_title && !['未分类', 'Uncategorized'].includes(item.chapter_title) && item.chapter_title !== item.knowledge_point && (
                 <span>{item.chapter_title}</span>
               )}
-              {item.review_count > 0 && <span>复习 {item.review_count} 次</span>}
+              {practices > 0 && <span>练习 {practices} 次</span>}
               {due && (
                 <span data-tone={due.tone === 'overdue' ? 'overdue' : due.tone === 'today' ? 'today' : undefined}>
                   <CalendarClock aria-hidden />
@@ -626,7 +695,7 @@ function Practice({
   onUpdated,
   onAfterGrade,
 }: {
-  item: WrongQuestionItem
+  item: WrongQuestionWithProgress
   onUpdated: (next: WrongQuestionItem) => void
   onAfterGrade: () => void
 }) {
@@ -748,6 +817,7 @@ function Practice({
               </span>
               <p className={s.gradedText}>
                 <strong>{honestMetaOf(graded.next.honest_status).label}</strong>
+                {` · ${progressSummaryOf(graded.next)}`}
                 {nextDue ? `，下次复习：${nextDue.text}` : ''}。
               </p>
               <span className={s.spacer} />
@@ -772,8 +842,10 @@ function Practice({
       )}
 
       <div className={s.tools}>
-        <span className={s.toolsLabel}>直接标记</span>
-        <span className={s.statusSet} role="group" aria-label="掌握程度">
+        <span className={s.toolsLabel} title="仅用于个人整理，不影响独立验证指标">
+          手动标记
+        </span>
+        <span className={s.statusSet} role="group" aria-label="手动掌握标记">
           {STATUS_ORDER.map(k => (
             <button
               key={k}

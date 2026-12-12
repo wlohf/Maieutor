@@ -15,7 +15,8 @@
 - [G1/C01 目标隔离](updates/2026/2026-12-12-growth-g1-scope.md)：修复空目标借用其他课程的复习和开场，隔离双库定向通过，未发布。阶段状态见[路线图](roadmap.md)。
 - [G1/D01 对话与默认主线](updates/2026/2026-12-12-growth-g1-scope.md)：首页保留阻塞性学习任务，已进入的无绑定对话可以独立继续。已验证到模型上下文，尚未发布。
 - [G1/C02 长间隔续学](updates/2026/2026-12-12-growth-g1-scope.md)：无目标用户隔 4、7、30 天回来可恢复原对话位置，不再重放过期交接文本。双库定向通过，未发布。
-- [G1/D02–D04 指令生命周期与 C03–C05 意图/时间冲突](updates/2026/2026-12-12-growth-g1-scope.md)：新增纯函数 `learning_directives.py`、`learning_intent.py`、`learning_decision_kernel.py`，修复 F3/F4/F7。纯单测 52 项 + SQLite 166 项 + PostgreSQL 16 28 项通过，G1 本地收口，未发布；下一项进入 G2。
+- [G1/D02–D04 指令生命周期与 C03–C05 意图/时间冲突](updates/2026/2026-12-12-growth-g1-scope.md)：新增纯函数 `learning_directives.py`、`learning_intent.py`、`learning_decision_kernel.py`，修复 F3/F4/F7。纯单测 52 项 + SQLite 166 项 + PostgreSQL 16 28 项通过，G1 本地收口，未发布。
+- [G2 统一决策、开放式 L1/L1.5、PromptAssembler 与错题分离](updates/2026/2026-12-12-growth-g2-evidence.md)：打通 F8 无题库教材与探索分流、L1.5 深度理解与异步乱序合并、分层动态 `PromptAssembler`、D08 错题前后端分离与 C10/F5 批量查询（F5 83→47 SQL，10→100 复测 21→21 O(1)）。SQLite 147+ 项、PostgreSQL 16 37 项、前端 `wrongModel` 11 项与 `tsc` 0 错误通过；里程碑 A/B 本地收口，未发布；下一步进入里程碑 C（G3–G5）。
 
 ## 2026-12-12：无感学习专项
 

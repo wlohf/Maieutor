@@ -199,7 +199,7 @@ async def _evidence(db: AsyncSession, user_id: int, goal_id: int, task_id: int |
     ]
 
 
-async def _retest(db: AsyncSession, user_id: int, goal_id: int, task_id: int | None, day, retest_id=None):
+async def _retest(db: AsyncSession, user_id: int, goal_id: int, task_id: int | None, day, retest_id=None, *, preloaded_readiness: dict | None = None):
     pending = OutcomeRetest.status.in_(_PENDING_RETESTS)
     query = (
         select(OutcomeRetest)
@@ -228,7 +228,7 @@ async def _retest(db: AsyncSession, user_id: int, goal_id: int, task_id: int | N
     status = row.status if row.status in (*_PENDING_RETESTS, "passed", "failed") else "unknown"
     view = {"id": row.id, "status": status, "mastery_status": mastery_projection(row)}
     if row.status in ("scheduled", "needs_question"):
-        readiness = await retest_readiness(db, row, today=day)
+        readiness = preloaded_readiness if (preloaded_readiness is not None and row.id == retest_id) else await retest_readiness(db, row, today=day)
         view.update(ready=readiness["ready"], effective_due_date=readiness["effective_due_date"],
                     pending_remediation=readiness["pending_remediation"])
     return view
@@ -296,6 +296,8 @@ async def build_learning_session_context(
             primary and primary.get("conversation_id") and not primary["goal_id"])
         if independent:
             goal, task, candidates, more_goals = None, None, [], False
+        elif decision and decision.get("_goal") is not None and task_id is None:
+            goal, task, candidates, more_goals = decision["_goal"], decision.get("_task"), [], False
         else:
             goal, task, candidates, more_goals = await _resolve_scope(db, user_id,
                 primary["goal_id"] if primary else goal_id, task_id)
@@ -319,7 +321,7 @@ async def build_learning_session_context(
                 or bool(re.search(r"今天先|先讲|改学|换(?:成|个)|只讲|只看", topic or ""))
             ):
                 detached_explicit_topic = True
-        zone, _ = await resolve_analysis_time_zone(db, user_id)
+        zone = decision["_zone"] if (decision and decision.get("_zone")) else (await resolve_analysis_time_zone(db, user_id))[0]
         day = to_utc(moment).astimezone(ZoneInfo(zone)).date()
         preferences = await _preferences(db, user_id) if include_preferences else None
         if independent or detached_explicit_topic:
@@ -346,29 +348,42 @@ async def build_learning_session_context(
         teaching_task = None
         if goal is not None and not detached_explicit_topic and turn_intent.intent not in {"stop", "direct_answer"} and turn_intent.available_minutes != 0:
             evidence, gaps = await _evidence(db, user_id, goal.id, task_id, (topic or "").strip()[:MAX_CONTEXT_TOPIC_CHARS])
-            retest = await _retest(db, user_id, goal.id, task_id, day, primary["retest_id"] if primary else None)
+            preloaded_ready = decision.get("_retest_readiness") if decision else None
+            retest = await _retest(db, user_id, goal.id, task_id, day, primary["retest_id"] if primary else None, preloaded_readiness=preloaded_ready)
             teaching_task = task_id or (task.id if task else None)
             if primary and primary["retest_id"]:
-                teaching_task = await db.scalar(select(OutcomeRetest.task_id).where(
+                teaching_task = primary.get("task_id") or await db.scalar(select(OutcomeRetest.task_id).where(
                     OutcomeRetest.id == primary["retest_id"], OutcomeRetest.user_id == user_id))
             teaching_adjustment = await scoped_teaching_adjustment(
                 db, user_id, goal.id, teaching_task,
                 pending_remediation=(retest or {}).get("pending_remediation", 0),
             )
-        move = await teaching_move(db, user_id, goal_id=goal.id if (goal and not detached_explicit_topic) else None,
-            task_id=teaching_task if (goal and not detached_explicit_topic) else None,
-            topic=topic, adjustment=teaching_adjustment, now=moment)
-        if primary and move["move"] not in {"answer_directly", "pause"}:
-            if primary["kind"] == "pause" or decision["rolling_brief"]["deferred"]:
-                move = {"move": "pause", "questions": 0, "reason": "time_budget"}
-            elif primary["kind"] == "take_retest":
-                move = {"move": "independent_check", "questions": 1}
-            elif primary["kind"] == "micro_action":
-                move = {
-                    "move": "short_example" if turn_intent.no_quiz else "active_recall",
-                    "questions": 0 if turn_intent.no_quiz else 1,
-                    "minutes": decision["rolling_brief"]["estimated_minutes"],
-                }
+        if (
+            primary
+            and primary["kind"] == "take_retest"
+            and not decision["rolling_brief"]["deferred"]
+            and turn_intent.intent not in {"stop", "direct_answer"}
+            and turn_intent.available_minutes != 0
+            and not detached_explicit_topic
+        ):
+            move = {"move": "independent_check", "questions": 1}
+        else:
+            move = await teaching_move(db, user_id, goal_id=goal.id if (goal and not detached_explicit_topic) else None,
+                task_id=teaching_task if (goal and not detached_explicit_topic) else None,
+                topic=topic, adjustment=teaching_adjustment, now=moment,
+                material_id=material_ids[0] if material_ids else None,
+                conversation_id=conversation_id)
+            if primary and move["move"] not in {"answer_directly", "pause"}:
+                if primary["kind"] == "pause" or decision["rolling_brief"]["deferred"]:
+                    move = {"move": "pause", "questions": 0, "reason": "time_budget"}
+                elif primary["kind"] == "take_retest":
+                    move = {"move": "independent_check", "questions": 1}
+                elif primary["kind"] == "micro_action":
+                    move = {
+                        "move": "short_example" if turn_intent.no_quiz else "active_recall",
+                        "questions": 0 if turn_intent.no_quiz else 1,
+                        "minutes": decision["rolling_brief"]["estimated_minutes"],
+                    }
 
     snapshot = {
         "policy_version": TEACHING_POLICY_VERSION, "teaching_policy": teaching_policy_view(),

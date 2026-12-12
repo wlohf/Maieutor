@@ -8,7 +8,30 @@ import { localDay, toLocalDay } from '../../lib/dates'
 
 export type MasteryStatus = 'not_mastered' | 'partial' | 'mastered'
 export type StatusFilter = 'all' | MasteryStatus
+export type ConsolidationStage =
+  | 'unpracticed'
+  | 'practiced'
+  | 'consolidating'
+  | 'awaiting_verification'
+  | 'verified_passed'
+  | 'needs_recheck'
+export type ConsolidationFilter = 'all' | ConsolidationStage
 export type SortKey = 'recent' | 'due' | 'wrong'
+
+export interface WrongQuestionProgressFields {
+  practice_count?: number | null
+  consolidation_stage?: ConsolidationStage | string | null
+  progress_summary?: string | null
+  verified_attempts?: number | null
+  verified_pass_count?: number | null
+  latest_verified_outcome?: 'passed' | 'failed' | 'none' | string | null
+  latest_verified_passed?: boolean | null
+  manual_status?: MasteryStatus | string | null
+  manual_source?: string | null
+  manual_status_is_not_verification?: boolean | null
+}
+
+export type WrongQuestionWithProgress = WrongQuestionItem & WrongQuestionProgressFields
 
 export const STATUS_META: Record<MasteryStatus, { label: string; tone: 'danger' | 'warning' | 'success'; color: string }> = {
   not_mastered: { label: '未掌握', tone: 'danger', color: 'var(--mx-danger)' },
@@ -17,6 +40,27 @@ export const STATUS_META: Record<MasteryStatus, { label: string; tone: 'danger' 
 }
 
 export const STATUS_ORDER: MasteryStatus[] = ['not_mastered', 'partial', 'mastered']
+
+export const CONSOLIDATION_META: Record<
+  ConsolidationStage,
+  { label: string; tone: 'muted' | 'info' | 'warning' | 'success' | 'danger'; color: string }
+> = {
+  unpracticed: { label: '未练习', tone: 'muted', color: 'var(--mx-text-3, var(--mx-text-2))' },
+  practiced: { label: '已练习', tone: 'info', color: 'var(--mx-evidence, var(--mx-text-2))' },
+  consolidating: { label: '巩固中', tone: 'warning', color: 'var(--mx-warning)' },
+  awaiting_verification: { label: '待独立验证', tone: 'warning', color: 'var(--mx-warning)' },
+  verified_passed: { label: '本次独立通过', tone: 'success', color: 'var(--mx-success)' },
+  needs_recheck: { label: '后续需复核', tone: 'danger', color: 'var(--mx-danger)' },
+}
+
+export const CONSOLIDATION_ORDER: ConsolidationStage[] = [
+  'needs_recheck',
+  'awaiting_verification',
+  'consolidating',
+  'practiced',
+  'unpracticed',
+  'verified_passed',
+]
 
 export const QUESTION_TYPES: Array<{ value: string; label: string }> = [
   { value: 'short_answer', label: '简答题' },
@@ -41,6 +85,131 @@ export const SORTS: Array<{ value: SortKey; label: string }> = [
 
 export function statusOf(item: Pick<WrongQuestionItem, 'mastery_status'>): MasteryStatus {
   return item.mastery_status in STATUS_META ? item.mastery_status : 'not_mastered'
+}
+
+export function practiceCountOf(item: WrongQuestionWithProgress): number {
+  const raw = item.practice_count ?? item.review_count ?? 0
+  return Number.isFinite(Number(raw)) ? Math.max(0, Math.floor(Number(raw))) : 0
+}
+
+export function consolidationStageOf(item: WrongQuestionWithProgress): ConsolidationStage {
+  const raw = item.consolidation_stage
+  if (typeof raw === 'string' && raw in CONSOLIDATION_META) {
+    return raw as ConsolidationStage
+  }
+  const verifiedAttempts = Math.max(0, Number(item.verified_attempts ?? 0) || 0)
+  const verifiedPasses = Math.max(0, Number(item.verified_pass_count ?? 0) || 0)
+  if (verifiedAttempts > 0) {
+    if (item.latest_verified_passed === false || item.latest_verified_outcome === 'failed') {
+      return 'needs_recheck'
+    }
+    if ((item.latest_verified_passed === true || item.latest_verified_outcome === 'passed') && verifiedPasses > 0) {
+      return 'verified_passed'
+    }
+  }
+  return practiceCountOf(item) > 0 ? 'practiced' : 'unpracticed'
+}
+
+export function progressSummaryOf(item: WrongQuestionWithProgress): string {
+  const explicit = item.progress_summary?.trim()
+  if (explicit) return explicit
+  const stage = consolidationStageOf(item)
+  const practices = practiceCountOf(item)
+  const passes = Math.max(0, Number(item.verified_pass_count ?? 0) || 0)
+  if (stage === 'unpracticed') return '尚未练习'
+  if (stage === 'practiced') return `已练习 ${practices} 次`
+  if (stage === 'consolidating') {
+    return practices > 0 ? `复习过 ${practices} 次，正在巩固中，待独立验证` : '正在巩固中，待独立验证'
+  }
+  if (stage === 'awaiting_verification') {
+    return practices > 0 ? `复习过 ${practices} 次，最近能解释关键步骤，待独立验证` : '最近能解释关键步骤，待独立验证'
+  }
+  if (stage === 'verified_passed') {
+    return practices > 0
+      ? `复习过 ${practices} 次，本次独立通过（累计独立通过 ${passes} 次）`
+      : `本次独立通过（累计独立通过 ${passes} 次）`
+  }
+  const prefix = practices > 0 ? `复习过 ${practices} 次，` : ''
+  return passes > 0
+    ? `${prefix}历史独立通过 ${passes} 次，最近核验未通过，后续需复核`
+    : `${prefix}最近核验未通过，后续需复核`
+}
+
+export function isManuallyMarked(item: WrongQuestionWithProgress): boolean {
+  if (item.manual_source === 'user_manual') return true
+  if (item.manual_source != null) return Boolean(item.manual_source.trim())
+  return item.mastery_status === 'mastered' || item.mastery_status === 'partial'
+}
+
+export function manualBadgeLabel(item: WrongQuestionWithProgress): string | null {
+  if (!isManuallyMarked(item)) return null
+  const raw = item.manual_status ?? item.mastery_status
+  const key: MasteryStatus = raw && raw in STATUS_META ? (raw as MasteryStatus) : statusOf(item)
+  return `手动标记：${STATUS_META[key].label}`
+}
+
+export function verifiedBadgeOf(item: WrongQuestionWithProgress): { label: string; color: string } | null {
+  const attempts = Math.max(0, Number(item.verified_attempts ?? 0) || 0)
+  const passes = Math.max(0, Number(item.verified_pass_count ?? 0) || 0)
+  if (attempts === 0) return null
+  if (item.latest_verified_passed === true || item.latest_verified_outcome === 'passed') {
+    return { label: `独立通过 ${passes} 次`, color: 'var(--mx-success)' }
+  }
+  if (item.latest_verified_passed === false || item.latest_verified_outcome === 'failed') {
+    return {
+      label: passes > 0 ? `需复核（历史通过 ${passes} 次）` : '最近核验未通过',
+      color: 'var(--mx-danger)',
+    }
+  }
+  return null
+}
+
+export function countByConsolidationStage(
+  items: WrongQuestionWithProgress[],
+): Record<ConsolidationStage, number> {
+  const counts: Record<ConsolidationStage, number> = {
+    unpracticed: 0,
+    practiced: 0,
+    consolidating: 0,
+    awaiting_verification: 0,
+    verified_passed: 0,
+    needs_recheck: 0,
+  }
+  for (const it of items) counts[consolidationStageOf(it)] += 1
+  return counts
+}
+
+export function summarizeWrongBook(items: WrongQuestionWithProgress[]): {
+  total: number
+  practicedCount: number
+  verifiedCount: number
+  latestVerifiedPassCount: number
+  manualMarkedCount: number
+} {
+  let practicedCount = 0
+  let verifiedCount = 0
+  let latestVerifiedPassCount = 0
+  let manualMarkedCount = 0
+  for (const it of items) {
+    if (practiceCountOf(it) > 0) practicedCount += 1
+    const attempts = Math.max(0, Number(it.verified_attempts ?? 0) || 0)
+    if (attempts > 0) {
+      verifiedCount += 1
+      if (it.latest_verified_passed === true || it.latest_verified_outcome === 'passed') {
+        latestVerifiedPassCount += 1
+      }
+    }
+    if ((it.manual_status ?? (isManuallyMarked(it) ? it.mastery_status : null)) === 'mastered') {
+      manualMarkedCount += 1
+    }
+  }
+  return {
+    total: items.length,
+    practicedCount,
+    verifiedCount,
+    latestVerifiedPassCount,
+    manualMarkedCount,
+  }
 }
 
 export function questionTypeLabel(type: string | null | undefined): string {
@@ -106,7 +275,7 @@ export function isUnclassifiedWrongQuestion(
   return !(it.knowledge_point ?? '').trim() || !(it.error_type ?? '').trim()
 }
 
-function haystack(it: WrongQuestionItem): string {
+function haystack(it: WrongQuestionWithProgress): string {
   return [
     it.content,
     it.answer,
@@ -115,6 +284,7 @@ function haystack(it: WrongQuestionItem): string {
     it.error_type,
     it.tags,
     it.chapter_title,
+    it.progress_summary,
   ]
     .filter(Boolean)
     .join('\n')
@@ -122,15 +292,17 @@ function haystack(it: WrongQuestionItem): string {
 }
 
 export function filterItems(
-  items: WrongQuestionItem[],
+  items: WrongQuestionWithProgress[],
   status: StatusFilter,
   query: string,
   errorType: string | null = null,
   topicTag: string | null = null,
-): WrongQuestionItem[] {
+  stage: ConsolidationFilter = 'all',
+): WrongQuestionWithProgress[] {
   const q = query.trim().toLowerCase()
   return items.filter(it => {
     if (status !== 'all' && statusOf(it) !== status) return false
+    if (stage !== 'all' && consolidationStageOf(it) !== stage) return false
     if (errorType && (it.error_type ?? '').trim() !== errorType) return false
     if (topicTag) {
       const kp = (it.knowledge_point ?? '').trim()

@@ -24,7 +24,12 @@ from app.services.learning_candidates import chapter_candidate, due_candidate, g
 from app.services.learning_decision_kernel import resolve_teaching_move
 from app.services.learning_handoff_service import conversation_position, resolve_handoff_scope
 from app.services.learning_intent import parse_turn_intent
-from app.services.outcome_service import live_retest_question, retest_readiness
+from app.services.outcome_service import (
+    batch_live_retest_question_ids,
+    batch_retest_readiness,
+    live_retest_question,
+    retest_readiness,
+)
 from app.services.coach_redline_service import guard_generated_copy
 from app.services.learning_friction_service import evaluate_commitment_friction
 from app.services.coach_learning_service import build_proactive_calibration_report
@@ -227,7 +232,7 @@ async def _sustained_conversation(db, uid, cid, moment):
 
 
 async def _retest_options(db, uid, goal_ids, task_id, day):
-    """Check actual readiness before letting an independent conversation win."""
+    """Batch-check readiness and live questions in O(1) queries before letting chat win (C10)."""
     query = (select(OutcomeRetest).join(Task, Task.id == OutcomeRetest.task_id)
         .join(Goal, Goal.id == Task.goal_id).join(OutputEvaluation, OutputEvaluation.id == OutcomeRetest.evaluation_id)
         .where(OutcomeRetest.user_id == uid, OutcomeRetest.goal_id == Goal.id, Goal.id.in_(goal_ids),
@@ -235,9 +240,11 @@ async def _retest_options(db, uid, goal_ids, task_id, day):
         .order_by(OutcomeRetest.created_at.desc(), OutcomeRetest.id.desc()))
     if task_id is not None:
         query = query.where(OutcomeRetest.task_id == task_id)
+    rows = list((await db.scalars(query)).all())
     options = []
+    pending_candidates: list[OutcomeRetest] = []
     resolved_tasks = set()
-    for row in await db.scalars(query):
+    for row in rows:
         if row.task_id in resolved_tasks:
             continue
         if row.status in ("passed", "failed", "skipped"):
@@ -245,14 +252,22 @@ async def _retest_options(db, uid, goal_ids, task_id, day):
         if row.status == "failed":
             options.append((0, row, "review_failed_retest"))
         elif row.status in ("scheduled", "needs_question"):
-            ready = await retest_readiness(db, row, today=day)
-            if ready["pending_remediation"]:
-                options.append((1, row, "complete_remediation"))
-            elif ready["ready"] and await live_retest_question(db, row):
-                options.append((2, row, "take_retest"))
-            elif ready["ready"]:
-                options.append((3, row, "select_retest_question"))
-    return options
+            pending_candidates.append(row)
+    readiness_map = await batch_retest_readiness(db, pending_candidates, today=day)
+    ready_candidates = [
+        row for row in pending_candidates
+        if not readiness_map[row.id]["pending_remediation"] and readiness_map[row.id]["ready"]
+    ]
+    live_ids = await batch_live_retest_question_ids(db, ready_candidates)
+    for row in pending_candidates:
+        ready = readiness_map[row.id]
+        if ready["pending_remediation"]:
+            options.append((1, row, "complete_remediation"))
+        elif ready["ready"] and row.id in live_ids:
+            options.append((2, row, "take_retest"))
+        elif ready["ready"]:
+            options.append((3, row, "select_retest_question"))
+    return options, readiness_map
 
 
 def _topic_matches_goal(goal: Goal | None, explicit_topic: str | None) -> bool:
@@ -379,8 +394,9 @@ async def resolve_learning_focus(db: AsyncSession, user_id: int, *, goal_id: int
         day = to_utc(moment).astimezone(ZoneInfo(zone)).date()
         goals = list(await db.scalars(select(Goal).where(Goal.user_id == user_id,
             Goal.status == "active").order_by(Goal.deadline.is_(None), Goal.deadline, Goal.id)))
-        active = await compute_active_focus(db, user_id, moment)
-        goals.sort(key=lambda g: g.id not in active["goal_ids"])
+        if goal_id is None and len(goals) > 1:
+            active = await compute_active_focus(db, user_id, moment)
+            goals.sort(key=lambda g: g.id not in active["goal_ids"])
         checkpoint = recent_cid = None
         position = None
         if goal_id is None and task_id is None:
@@ -410,10 +426,11 @@ async def resolve_learning_focus(db: AsyncSession, user_id: int, *, goal_id: int
         if local_chat:
             goal = None
         options = []
+        readiness_map: dict[int, dict] = {}
         if goal:
             independent = checkpoint and checkpoint["goal_id"] is None
             scope = [g.id for g in goals] if independent else [goal.id]
-            options = await _retest_options(db, user_id, scope, task_id, day)
+            options, readiness_map = await _retest_options(db, user_id, scope, task_id, day)
             if independent:
                 blocking = {row.goal_id for _, row, kind in options if kind != "select_retest_question"}
                 if blocking:
@@ -448,7 +465,11 @@ async def resolve_learning_focus(db: AsyncSession, user_id: int, *, goal_id: int
         review, counts = await due_candidate(db, user_id, moment, materials)
         if avoid_review or _matches_avoid_label(review, avoid_labels):
             review = None
-        if goal and not checkpoint and task_id is None:
+        need_handoff = (
+            goal and not checkpoint and task_id is None
+            and (not options or (turn_intent.available_minutes is not None and 0 < turn_intent.available_minutes < 3))
+        )
+        if need_handoff:
             checkpoint = await current_handoff(db, user_id, goal_id=goal.id, now=moment)
         primary = {"kind": "choose_practice" if goal else "clarify_goal", "priority_tier": "P3",
             "title": _label(goal.title) if goal else "导入第一份想学的资料",
@@ -598,8 +619,10 @@ async def resolve_learning_focus(db: AsyncSession, user_id: int, *, goal_id: int
             primary["task_id"], primary["retest_id"], primary.get("card_id"),
             (primary["handoff_summary"] or {}).get("version")])
         from app.services.rolling_study_service import rolling_study_brief
-        brief = await rolling_study_brief(db, user_id, primary={**primary, "counts": counts}, now=moment,
-                                          available_minutes=turn_intent.available_minutes)
+        brief = await rolling_study_brief(
+            db, user_id, primary={**primary, "counts": counts}, now=moment,
+            available_minutes=turn_intent.available_minutes, preloaded_zone=zone,
+        )
         primary["estimated_minutes"] = brief["estimated_minutes"]
         if brief["deferred"] and primary["kind"] not in {"answer_directly", "explicit_topic"}:
             primary.update(reason=brief["focus"], label="有空再继续")
@@ -620,6 +643,10 @@ async def resolve_learning_focus(db: AsyncSession, user_id: int, *, goal_id: int
                 "lesson": lesson.to_dict(),
                 "active_directives": active_directives,
                 "excluded_reasons": excluded_reasons,
+                "_zone": zone,
+                "_goal": goal,
+                "_task": task,
+                "_retest_readiness": readiness_map.get(primary["retest_id"]) if primary.get("retest_id") else None,
             }
         report = await build_proactive_calibration_report(db, user_id, days=30, now=moment)
         prefer_check = report["calibration"]["prefer_check_over_explore"] and primary["priority_tier"] == "P1"

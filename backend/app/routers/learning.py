@@ -32,6 +32,11 @@ from app.services.task_completion import complete_task
 from app.services.review_due_count import count_due_reviews, due_reviews_where
 from app.services.material_learning_analysis import analyze_material
 from app.services.chapter_mastery_service import get_chapter_masteries, CHAPTER_MASTERY_MODEL_VERSION
+from app.services.open_learning_evidence import compute_wrong_question_metrics
+from app.routers.wrong_questions import (
+    compute_user_wrong_question_metrics,
+    serialize_wrong_question_metrics,
+)
 from app.utils.sync import flush_sync_mutation
 from app.utils.utc import utc_now_db, to_db_utc
 
@@ -336,6 +341,7 @@ async def get_learning_dashboard(
         today_minutes=today_minutes,
         completed_today_count=completed_today_count,
     )
+    wrong_metrics, _ = await compute_user_wrong_question_metrics(db, int(current_user.id))
 
     return {
         "today": str(today),
@@ -349,6 +355,7 @@ async def get_learning_dashboard(
         "today_actual_minutes": evidence.metrics["actual_minutes"],
         "today_duration_unknown_count": evidence.metrics["unknown_actual_duration_count"],
         "evidence_quality": evidence.quality_counts,
+        "wrong_question_metrics": serialize_wrong_question_metrics(wrong_metrics),
         "today_mission": today_mission,
         "recommended_actions": actions,
         "today_tasks": [
@@ -603,9 +610,21 @@ async def get_progress_engine(
     quiz_records = quiz_result.scalars().all()
     wrong_result = await db.execute(
         select(WrongQuestion).where(WrongQuestion.user_id == current_user.id)
-        .options(load_only(WrongQuestion.id, WrongQuestion.question_id, WrongQuestion.mastery_status))
+        .options(
+            load_only(
+                WrongQuestion.id,
+                WrongQuestion.question_id,
+                WrongQuestion.mastery_status,
+                WrongQuestion.review_count,
+                WrongQuestion.concept_id,
+                WrongQuestion.retracted_at,
+            )
+        )
     )
     wrongs = wrong_result.scalars().all()
+    account_wq_metrics, wq_progress_map = await compute_user_wrong_question_metrics(
+        db, int(current_user.id), wrongs
+    )
     # 只查询当前用户相关的输出评估（通过 task_id 关联）
     task_ids = {t.id for t in tasks}
     eval_result = await db.execute(
@@ -641,6 +660,7 @@ async def get_progress_engine(
     questions_by_chapter = {}
     quiz_by_qid = {}
     wrongs_by_chapter = {}
+    all_wrongs_by_chapter = {}
     wrongs_by_chapter_type = {}
     evaluations_by_material = {}
     for question in questions:
@@ -650,9 +670,11 @@ async def get_progress_engine(
     for wrong in wrongs:
         question = q_map.get(wrong.question_id)
         if question is not None:
-            wrongs_by_chapter.setdefault(question.chapter_id, []).append(wrong)
-            key = (int(question.chapter_id), str(question.question_type or "unknown"))
-            wrongs_by_chapter_type.setdefault(key, []).append(wrong)
+            all_wrongs_by_chapter.setdefault(question.chapter_id, []).append(wrong)
+            if wrong.retracted_at is None:
+                wrongs_by_chapter.setdefault(question.chapter_id, []).append(wrong)
+                key = (int(question.chapter_id), str(question.question_type or "unknown"))
+                wrongs_by_chapter_type.setdefault(key, []).append(wrong)
     for evaluation in evaluations:
         evaluations_by_material.setdefault(int(evaluation.material_id or -1), []).append(evaluation)
 
@@ -724,10 +746,15 @@ async def get_progress_engine(
             if chapter_type_scores:
                 question_type_coverage = round(sum(chapter_type_scores) / len(chapter_type_scores), 1)
 
+        m_all_wrongs = [w for chapter_id in m_chapter_ids for w in all_wrongs_by_chapter.get(chapter_id, [])]
         m_wrongs = [w for chapter_id in m_chapter_ids for w in wrongs_by_chapter.get(chapter_id, [])]
+        # Legacy compatibility field ("标记比例"): kept for v1 callers; never conflate with L2 verification.
         wrong_fix_rate = 100.0
         if m_wrongs:
             wrong_fix_rate = round(sum(1 for w in m_wrongs if w.mastery_status == "mastered") / len(m_wrongs) * 100, 1)
+        m_wq_metrics = compute_wrong_question_metrics(
+            [wq_progress_map[int(w.id)] for w in m_all_wrongs]
+        )
 
         m_evals = evaluations_by_material.get(m.id, [])
         output_score = round(sum(int(e.score or 0) for e in m_evals) / len(m_evals), 1) if m_evals else 0.0
@@ -802,6 +829,8 @@ async def get_progress_engine(
                 "practice_correct_rate": correct_rate,
                 "question_type_coverage": question_type_coverage,
                 "wrong_fix_rate": wrong_fix_rate,
+                "wrong_fix_rate_label": "标记比例",
+                "wrong_question_metrics": serialize_wrong_question_metrics(m_wq_metrics),
                 "task_completion_rate": task_completion_rate,
                 "task_type_coverage": task_type_coverage,
                 "task_execution_quality": task_execution_quality,
@@ -825,6 +854,7 @@ async def get_progress_engine(
             "wrong": w_wrong,
             "output": w_output,
         },
+        "wrong_question_metrics": serialize_wrong_question_metrics(account_wq_metrics),
         "materials": materials_out,
     }
 
@@ -854,8 +884,20 @@ async def get_material_learning_plan(
     wrong_result = await db.execute(
         select(WrongQuestion).where(WrongQuestion.user_id == current_user.id)
     )
-    wrongs = wrong_result.scalars().all()
+    all_wrongs = wrong_result.scalars().all()
+    wrongs = [w for w in all_wrongs if w.retracted_at is None]
+    _, wq_progress_map = await compute_user_wrong_question_metrics(
+        db, int(current_user.id), all_wrongs
+    )
     q_map = {q.id: q for q in questions}
+    chapter_id_set = {c.id for c in chapters}
+    mat_all_wrongs = [
+        w for w in all_wrongs
+        if q_map.get(w.question_id) and q_map[w.question_id].chapter_id in chapter_id_set
+    ]
+    mat_wq_metrics = compute_wrong_question_metrics(
+        [wq_progress_map[int(w.id)] for w in mat_all_wrongs]
+    )
 
     # Unknown mastery is not a failing score. Use real wrong-question counts
     # and stable chapter order until a calibrated projection is available.
@@ -919,6 +961,7 @@ async def get_material_learning_plan(
         "material_title": material.title,
         "chapter_path": chapter_path,
         "training_pack": training_pack,
+        "wrong_question_metrics": serialize_wrong_question_metrics(mat_wq_metrics),
     }
 
 
