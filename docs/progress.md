@@ -10,6 +10,8 @@
 
 ## 2026-12-12：学习成长闭环 1.2（用户路径复核，未发布）
 
+第二轮复核已补上独立题库与交接归属、课堂追问和选项完整性、曝光回执时序、解锁唤醒。独立题库关键场景双库 8/8，后续验收仍包括真实模型和 Windows 真机。
+
 [五批修复与用户路径验收](updates/2026/2026-12-12-growth-12-entry-review.md)：`a7d59c4` 的模块验收遗漏了真实业务入口和边界。已将复现的 14 条反例、真实课堂挂卡与分流回流、F5 查询上限及未绑定题批查纳入 `qa_beta_core.sh` 双库门禁。下列各阶段结果保留为历史对照，真模型、Windows 休眠恢复和长期效果另验。
 
 本地基线 `5b36232`，已将 M01–M09 复核结果与三项发布约束并入[产品设计](superpowers/specs/2026-12-12-learning-growth-design.md)和[实施与验收手册](superpowers/plans/2026-12-12-learning-growth-runbook.md)。A–D 内部验收，C 完成就开始连续真机自用。此前 13 项回归及 F1–F9 仅为基线。开工时抽查运行容器：`learning_focus_service.py`、`learning_session_context.py` 与 `6aefd77` 一致，尚无 `learning_candidates.py` 和 `rolling_study_service.py`。不据此推断完整部署版本。
