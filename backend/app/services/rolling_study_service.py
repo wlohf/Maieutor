@@ -25,42 +25,12 @@ from app.utils.error_safety import redact_sensitive_text
 from app.utils.utc import to_db_utc, to_utc_iso
 
 
-_ZH_WINDOW = re.compile(
-    r"(?:我|现在|今天|这次|本次|目前|临时|暂时|一共|大概|就|还|只|总共|最多|能|可以|\s)*"
-    r"(?:有|剩下?|学|用|空出|挤出|安排|给我|留给我|就)\s*"
-    r"(?:(\d{1,4}|[一二两三四五六七八九]?十[一二三四五六七八九]?|[零一二两三四五六七八九])\s*分钟|半(?:个)?小时|一刻钟)"
-    r"(?:的?时间|能学|可以学|可用|左右|了|啦|啊|学习)*\s*(?:接着学|继续学?)?"
-)
-_EN_WINDOW = re.compile(
-    r"(?:today |right now )?(?:i (?:only |just )?have|i(?:'ve| have) (?:only |just )?got|"
-    r"i can (?:study|spare)(?: for)?|only|just) (?:only |just )?(\d{1,4}|ten|five|fifteen)\s*"
-    r"(?:min(?:ute)?s?)(?: left| today| to study| right now| available)*", re.I,
-)
+from app.services.learning_intent import parse_available_minutes
 
 
 def explicit_available_minutes(message: str | None) -> int | None:
     """Parse only a current-turn availability statement, never prior chat or a title."""
-    text = unicodedata.normalize("NFKC", message or "").strip().replace("’", "'")
-    digits = "零一二三四五六七八九"
-    for clause in re.split(r"[,。.!;，！；\n]", text):
-        clause = clause.strip()
-        match = _ZH_WINDOW.fullmatch(clause) or _EN_WINDOW.fullmatch(clause)
-        if not match:
-            continue
-        if not match[1]:
-            return 30 if "半" in clause else 15
-        value = match[1].lower().replace("两", "二")
-        if value.isdecimal():
-            minutes = int(value)
-        elif "十" in value:
-            tens, ones = value.split("十")
-            minutes = digits.index(tens or "一") * 10 + digits.index(ones or "零")
-        elif value in digits:
-            minutes = digits.index(value)
-        else:
-            minutes = {"five": 5, "ten": 10, "fifteen": 15}[value]
-        return minutes if minutes <= MAX_DAILY_MINUTES else None
-    return None
+    return parse_available_minutes(message)
 
 
 async def _scope(db, uid, primary):
@@ -89,7 +59,11 @@ async def _scope(db, uid, primary):
 async def _review_reserve(db, uid, goal, primary, now):
     # Same live eligibility as the decision. The caller can pass its counts
     # alongside the primary to avoid a second read; never pick another action.
-    if primary.get("kind") in {"review_due", "take_retest", "review_failed_retest", "direct_answer", "answer_question"}:
+    if primary.get("kind") in {
+        "review_due", "take_retest", "review_failed_retest",
+        "direct_answer", "answer_question", "answer_directly",
+        "explicit_topic", "pause", "micro_action",
+    }:
         return 0
     counts = primary.get("counts")
     if counts is None:
@@ -108,9 +82,15 @@ def _lesson(primary, minutes, en):
     step = (primary.get("handoff_summary") or {}).get("next_step") if kind == "resume_handoff" else None
     title = redact_sensitive_text(step or primary.get("title"), max_chars=56,
                                   fallback="this topic" if en else "当前内容")
-    if not minutes:
+    if kind == "pause" or not minutes:
         return ("Keep the stopping point and leave this step for the next available window." if en else
                 "这次时间不够，保留断点，等下个空档再继续。")
+    if kind == "micro_action":
+        return (f"Spend {minutes} min on one short check: {title}; you can stop right after." if en else
+                f"先用 {minutes} 分钟做一个极简短练：{title}，做完就可以停，正式复测原样保留。")
+    if kind == "explicit_topic":
+        return (f"Spend up to {minutes} min on {title}; existing commitments stay unchanged." if en else
+                f"本轮用不超过 {minutes} 分钟围绕「{title}」展开，原有学习进度和复测保留。")
     if kind == "take_retest":
         return (f"Allow {minutes} min for one independent attempt, without hints." if en else
                 f"留 {minutes} 分钟独立试一道复测题，先不给提示，做完即可停。")
@@ -120,7 +100,7 @@ def _lesson(primary, minutes, en):
     if kind == "clarify_goal":
         return (f"Start with one question or a passage in {minutes} min." if en else
                 f"用 {minutes} 分钟从一个问题或一小段资料开始。")
-    if kind in {"direct_answer", "answer_question"}:
+    if kind in {"direct_answer", "answer_question", "answer_directly"}:
         return (f"Use up to {minutes} min to answer the current question directly." if en else
                 f"这次用不超过 {minutes} 分钟直接解答当前问题，不加练习。")
     if kind == "resume_handoff" and minutes <= 10:
@@ -164,12 +144,17 @@ async def rolling_study_brief(db: AsyncSession, user_id: int, *, primary: dict, 
     limit = None if available_minutes is None else max(0, min(MAX_DAILY_MINUTES, available_minutes))
     window = min(free, limit) if limit is not None else free
     kind = primary.get("kind")
-    default = 3 if kind in {"take_retest", "review_due", "clarify_goal"} else MIN_BLOCK_MINUTES
+    default = (
+        0 if kind == "pause"
+        else 1 if kind == "micro_action"
+        else 3 if kind in {"take_retest", "review_due", "clarify_goal"}
+        else MIN_BLOCK_MINUTES
+    )
     if primary.get("card_id"):
         default = 1
     estimate = primary.get("estimated_minutes")
     unit = default if estimate is None else max(0, estimate)
-    minutes = min(window, unit)
+    minutes = 0 if kind == "pause" else min(window, unit)
     if kind in {"continue_task", "prepare_task", "complete_remediation"} and budget["task_remaining_minutes"]:
         minutes = min(minutes, budget["task_remaining_minutes"])
     if kind == "take_retest" and minutes < unit:

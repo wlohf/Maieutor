@@ -15,25 +15,27 @@ from app.models.learner_model import LearnerEvidence
 from app.models.learning_event import LearningEvent
 from app.models.outcome import OutcomeRetest
 from app.services.learning_event_service import CanonicalEventType
-from app.services.rolling_study_service import explicit_available_minutes
+from app.services.learning_intent import is_resume_utterance, parse_turn_intent
 
 
 def is_resume_request(text: str) -> bool:
-    return bool(re.search(r"接着学|继续上次|上次学到哪|接下来学什么|今天学什么|从断点|^继续[吧。！!\s]*$|\b(?:resume|continue where we left off)\b", text, re.I))
+    return is_resume_utterance(text)
 
 
 async def teaching_move(db, uid, *, goal_id, task_id, topic, adjustment, now):
     """Choose at most one instructional move; scoped evidence never certifies a whole lesson."""
     text = (topic or "").strip()[:240]
-    minutes = explicit_available_minutes(text)
-    if re.search(r"直接(?:给|说|告诉|回答)|只要答案|别(?:再)?(?:问|考)|不要(?:提问|追问|考我)|just (?:tell|answer)|no quiz", text, re.I):
+    turn = parse_turn_intent(text)
+    if turn.intent == "direct_answer":
         return {"move": "answer_directly", "questions": 0}
-    if re.search(r"累了|先到这|不想复习|学不动|太累|先休息|too tired|stop here", text, re.I):
+    if turn.intent == "stop" or turn.available_minutes == 0:
         return {"move": "pause", "questions": 0}
-    if minutes == 0:
-        return {"move": "pause", "questions": 0}
-    if minutes is not None and minutes <= 10:
-        return {"move": "short_example", "questions": 0, "minutes": minutes}
+    if turn.intent == "explicit_topic" and turn.direct_style:
+        return {"move": "answer_directly", "questions": 0}
+    if turn.available_minutes is not None and turn.available_minutes <= 10:
+        return {"move": "short_example", "questions": 0, "minutes": turn.available_minutes}
+    if turn.intent == "explicit_topic" and turn.no_quiz:
+        return {"move": "worked_example", "questions": 0}
 
     facts = []
     if goal_id:

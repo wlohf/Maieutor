@@ -19,9 +19,11 @@ from app.models.chapter_quiz import ChapterQuizAttempt
 from app.services.learning_session_context import LearningScopeNotFound, _goal_view, _version, _label
 from app.services.learning_recommendation_service import compute_active_focus
 from app.models.material import Chapter
-from app.services.handoff_refinement import current_handoff
+from app.services.handoff_refinement import current_handoff, get_active_directives
 from app.services.learning_candidates import chapter_candidate, due_candidate, goal_material_ids
+from app.services.learning_decision_kernel import resolve_teaching_move
 from app.services.learning_handoff_service import conversation_position, resolve_handoff_scope
+from app.services.learning_intent import parse_turn_intent
 from app.services.outcome_service import live_retest_question, retest_readiness
 from app.services.coach_redline_service import guard_generated_copy
 from app.services.learning_friction_service import evaluate_commitment_friction
@@ -253,11 +255,125 @@ async def _retest_options(db, uid, goal_ids, task_id, day):
     return options
 
 
+def _topic_matches_goal(goal: Goal | None, explicit_topic: str | None) -> bool:
+    if goal is None or not explicit_topic:
+        return False
+    needle = explicit_topic.strip().casefold()
+    if len(needle) < 2:
+        return False
+    title = (goal.title or "").casefold()
+    folder = (goal.folder_path or "").casefold()
+    return needle in title or (len(title) >= 2 and title in needle) or (bool(folder) and needle in folder)
+
+
+def _matches_avoid_label(candidate: dict[str, Any] | None, avoid_labels: list[str]) -> bool:
+    if not candidate or not avoid_labels:
+        return False
+    haystack = " ".join(str(candidate.get(k) or "") for k in ("title", "reason", "evidence_label")).casefold()
+    return any(lbl.casefold() in haystack for lbl in avoid_labels if lbl and len(lbl.strip()) >= 2)
+
+
+async def _pick_safe_micro_action(
+    db: AsyncSession,
+    user_id: int,
+    *,
+    goal: Goal | None,
+    chosen_retest: OutcomeRetest | None,
+    checkpoint: dict[str, Any] | None,
+    review: dict[str, Any] | None,
+    materials: list[int] | None,
+    day: date,
+    available_minutes: int,
+    avoid_review: bool,
+) -> dict[str, Any] | None:
+    """Pick a 1–2 min safe micro-action that never leaks or mutates a reserved formal retest."""
+    reserved_eval_id = chosen_retest.evaluation_id if chosen_retest else None
+    reserved_task_id = chosen_retest.task_id if chosen_retest else None
+    # 1. Safe short Anki card (1 min) unrelated to reserved retest
+    if review and review.get("card_id") and not avoid_review:
+        return {
+            "kind": "micro_action",
+            "priority_tier": "P2",
+            "title": review["title"],
+            "reason": f"现在只有 {available_minutes} 分钟，先做一张 1 分钟回忆卡；正式复测原样保留。",
+            "label": "开始短练",
+            "route": review["route"],
+            "goal_id": goal.id if goal else None,
+            "task_id": None,
+            "retest_id": None,
+            "card_id": review["card_id"],
+            "commitment_id": None,
+            "evidence_label": "微行动 · 短卡回忆",
+            "handoff_summary": None,
+            "estimated_minutes": min(available_minutes, 1),
+            "verification_mode": "practice_only",
+            "deferred_retest_id": chosen_retest.id if chosen_retest else None,
+        }
+    # 2. Fresh checkpoint whose text does not leak the reserved retest prompt/answer
+    if checkpoint and fresh_handoff(checkpoint, day):
+        card = checkpoint.get("handoff") or {}
+        next_lesson = _label(card.get("next_lesson") or card.get("stage") or "上次学习断点")
+        next_step = _label(card.get("next_step") or "用一句话复述上次最核心的差别。")
+        return {
+            "kind": "micro_action",
+            "priority_tier": "P2",
+            "title": next_lesson,
+            "reason": f"现在只有 {available_minutes} 分钟，先做一个不涉复测原题的微回忆；正式复测原样保留。",
+            "label": "开始短练",
+            "route": checkpoint["continue_route"],
+            "goal_id": goal.id if goal else None,
+            "task_id": None,
+            "retest_id": None,
+            "commitment_id": None,
+            "evidence_label": f"微行动 · 断点回忆（{checkpoint['study_date']}）",
+            "handoff_summary": {
+                "study_date": checkpoint["study_date"],
+                "version": checkpoint["version"],
+                **{k: _label(card.get(k)) for k in ("stage", "next_lesson", "next_step")},
+            },
+            "estimated_minutes": min(available_minutes, 2),
+            "verification_mode": "practice_only",
+            "deferred_retest_id": chosen_retest.id if chosen_retest else None,
+            "micro_prompt": next_step,
+        }
+    # 3. Safe chapter candidate in scope (only if material exists and is distinct from reserved retest task)
+    chapter = await chapter_candidate(db, user_id, materials)
+    if chapter and (reserved_task_id is None or chapter.get("task_id") != reserved_task_id):
+        return {
+            "kind": "micro_action",
+            "priority_tier": "P2",
+            "title": chapter["title"],
+            "reason": f"现在只有 {available_minutes} 分钟，先快速回想这一小节的关键点；正式复测原样保留。",
+            "label": "开始短练",
+            "route": chapter["route"],
+            "goal_id": goal.id if goal else None,
+            "task_id": None,
+            "retest_id": None,
+            "commitment_id": None,
+            "evidence_label": "微行动 · 章节回忆",
+            "handoff_summary": None,
+            "estimated_minutes": min(available_minutes, 2),
+            "verification_mode": "practice_only",
+            "deferred_retest_id": chosen_retest.id if chosen_retest else None,
+            "reserved_evaluation_id": reserved_eval_id,
+        }
+    return None
+
+
 async def resolve_learning_focus(db: AsyncSession, user_id: int, *, goal_id: int | None = None,
                                  task_id: int | None = None, topic: str | None = None,
                                  conversation_id: int | None = None,
-                                 now: datetime | None = None, action_only: bool = False) -> dict[str, Any]:
+                                 now: datetime | None = None, action_only: bool = False,
+                                 explicit_minutes: int | None = None,
+                                 skip_review_today: bool = False,
+                                 excluded_action_ids: tuple[str, ...] | list[str] | None = None) -> dict[str, Any]:
     moment = to_db_utc(now) if now else utc_now_db()
+    turn_intent = parse_turn_intent(
+        topic,
+        explicit_minutes=explicit_minutes,
+        skip_review_today=skip_review_today,
+        excluded_action_ids=tuple(excluded_action_ids or ()),
+    )
     with db.no_autoflush:
         zone, _ = await resolve_analysis_time_zone(db, user_id)
         day = to_utc(moment).astimezone(ZoneInfo(zone)).date()
@@ -315,8 +431,24 @@ async def resolve_learning_focus(db: AsyncSession, user_id: int, *, goal_id: int
         materials = await goal_material_ids(db, user_id, goal) if goal else None
         if local_chat or (checkpoint and checkpoint["goal_id"] is None):
             materials = []
+        scope_key = f"goal:{goal.id}" if goal else (f"conversation:{recent_cid}" if recent_cid else None)
+        active_directives = (
+            await get_active_directives(db, user_id, scope_key, day, now=moment)
+            if scope_key else []
+        )
+        avoid_review = turn_intent.skip_review_today or any(
+            d.get("kind") == "avoid" and d.get("target_kind") == "review"
+            for d in active_directives
+        )
+        avoid_labels = [
+            str(d.get("target_label") or "")
+            for d in active_directives
+            if d.get("kind") == "avoid" and d.get("target_kind") != "review" and d.get("target_label")
+        ]
         review, counts = await due_candidate(db, user_id, moment, materials)
-        if goal and not checkpoint and task_id is None and not options:
+        if avoid_review or _matches_avoid_label(review, avoid_labels):
+            review = None
+        if goal and not checkpoint and task_id is None:
             checkpoint = await current_handoff(db, user_id, goal_id=goal.id, now=moment)
         primary = {"kind": "choose_practice" if goal else "clarify_goal", "priority_tier": "P3",
             "title": _label(goal.title) if goal else "导入第一份想学的资料",
@@ -326,38 +458,99 @@ async def resolve_learning_focus(db: AsyncSession, user_id: int, *, goal_id: int
             "task_id": None, "retest_id": None, "commitment_id": None, "evidence_label": "",
             "handoff_summary": None}
         chosen = None
-        if goal:
+        excluded_reasons: list[dict[str, str]] = []
+        # Check explicit stop / zero-minute / direct-answer / unrelated explicit-topic BEFORE forcing blocking retest (C03-C05).
+        explicit_unrelated_topic = (
+            turn_intent.intent == "explicit_topic"
+            and goal_id is None
+            and task_id is None
+            and bool(turn_intent.explicit_topic)
+            and not _topic_matches_goal(goal, turn_intent.explicit_topic)
+        )
+        if turn_intent.intent == "stop" or turn_intent.available_minutes == 0:
+            primary.update(
+                kind="pause", priority_tier="P3", title="先停在这里",
+                reason="保留当前断点，等下个空档再继续。", label="有空再继续",
+                route="", task_id=None, retest_id=None, commitment_id=None,
+                estimated_minutes=0, evidence_label="", handoff_summary=None,
+            )
+            if goal:
+                counts["due_retests"] = sum(kind == "take_retest" for _, _, kind in options)
+        elif turn_intent.intent == "direct_answer":
+            primary.update(
+                kind="answer_directly", priority_tier="P3", title="直接回答当前问题",
+                reason="按你的要求直接给出结论与关键边界，不追加测验。", label="直接回答",
+                route="", task_id=None, retest_id=None, commitment_id=None,
+                evidence_label="", handoff_summary=None,
+            )
+            if goal:
+                counts["due_retests"] = sum(kind == "take_retest" for _, _, kind in options)
+        elif explicit_unrelated_topic:
+            primary.update(
+                kind="explicit_topic", priority_tier="P3", title=_label(turn_intent.explicit_topic),
+                reason="按本轮指定主题展开，原有学习进度与复测原样保留。", label="开始当前主题",
+                route="", goal_id=None, task_id=None, retest_id=None, commitment_id=None,
+                evidence_label="", handoff_summary=None,
+                estimated_minutes=turn_intent.available_minutes if turn_intent.available_minutes is not None else 10,
+            )
+            if goal:
+                counts["due_retests"] = sum(kind == "take_retest" for _, _, kind in options)
+        elif goal:
             counts["due_retests"] = sum(kind == "take_retest" for _, _, kind in options)
             if options:
                 _, chosen, kind = min(options, key=lambda x: (x[0], x[1].due_date, x[1].id))
-                title = {"review_failed_retest": "回看复测错因", "complete_remediation": "完成补学",
-                         "take_retest": "开始复测", "select_retest_question": "选择复测题目"}[kind]
-                primary.update(kind=kind, priority_tier="P1", title=title, reason="先完成尚未兑现的能力承诺",
-                    label=title, task_id=chosen.task_id, retest_id=chosen.id,
-                    commitment_id=f"retest:{chosen.id}", evidence_label="能力承诺 · 复测")
-                if kind == "review_failed_retest":
-                    primary["reason"] = "上次独立复测仍有错。先核对证据、确认错因，再选择少量补学；不能直接标为已掌握。"
-                if (chosen.source_ref or {}).get("flow") == "first_party_outcome_v1":
-                    primary["route"] = f"/practice/{chosen.task_id}?evaluation={chosen.evaluation_id}"
-                if kind == "complete_remediation":
-                    pending = await db.scalar(select(Task).where(Task.goal_id == goal.id,
-                        Task.parent_task_id == chosen.task_id, Task.planner_origin == "remediation",
-                        Task.planning_idempotency_key.like(f"remediation:{chosen.evaluation_id}:%"),
-                        (Task.status != "completed") | Task.completed_at.is_(None))
-                        .order_by(Task.planned_date.asc().nullslast(), Task.id).limit(1))
-                    if pending:
-                        primary.update(task_id=pending.id, overdue=bool(pending.planned_date and pending.planned_date < day),
-                                       title=_label(pending.title), reason="先补上这个知识点，再独立复测。")
-                if kind == "take_retest":
-                    from app.services.review_equivalence import retest_group
-                    primary.update(await retest_group(db, user_id, chosen, moment))
-                    primary["route"] = (primary["route"] + f"&retest_id={chosen.id}"
-                        if (chosen.source_ref or {}).get("flow") == "first_party_outcome_v1"
-                        else f"/roadmap?goal_id={goal.id}&retest_id={chosen.id}")
-                    primary.update(reason="换一道题，不看提示试试自己能否独立完成。", estimated_minutes=3)
-                elif kind == "select_retest_question":
-                    primary.update(reason="这次复测还缺少可核验的题目，先核对题源。")
-        if not chosen:
+                # Time-before-retest (C03 / F3): 1–2 min cannot fit a 3-min independent retest.
+                if (
+                    kind == "take_retest"
+                    and turn_intent.available_minutes is not None
+                    and 0 < turn_intent.available_minutes < 3
+                ):
+                    excluded_reasons.append({"kind": "take_retest", "reason": "insufficient_time"})
+                    micro = await _pick_safe_micro_action(
+                        db, user_id, goal=goal, chosen_retest=chosen,
+                        checkpoint=checkpoint, review=review, materials=materials,
+                        day=day, available_minutes=turn_intent.available_minutes,
+                        avoid_review=avoid_review,
+                    )
+                    if micro is not None:
+                        primary.update(micro)
+                    else:
+                        primary.update(
+                            kind="pause", priority_tier="P3", title="先保留正式复测",
+                            reason="当前可用时间不足以完成正式复测，且暂无不泄题的短练素材；正式复测已保留。",
+                            label="有空再继续", route="", task_id=None, retest_id=None,
+                            commitment_id=None, estimated_minutes=0, evidence_label="", handoff_summary=None,
+                        )
+                    chosen = None
+                else:
+                    title = {"review_failed_retest": "回看复测错因", "complete_remediation": "完成补学",
+                             "take_retest": "开始复测", "select_retest_question": "选择复测题目"}[kind]
+                    primary.update(kind=kind, priority_tier="P1", title=title, reason="先完成尚未兑现的能力承诺",
+                        label=title, task_id=chosen.task_id, retest_id=chosen.id,
+                        commitment_id=f"retest:{chosen.id}", evidence_label="能力承诺 · 复测")
+                    if kind == "review_failed_retest":
+                        primary["reason"] = "上次独立复测仍有错。先核对证据、确认错因，再选择少量补学；不能直接标为已掌握。"
+                    if (chosen.source_ref or {}).get("flow") == "first_party_outcome_v1":
+                        primary["route"] = f"/practice/{chosen.task_id}?evaluation={chosen.evaluation_id}"
+                    if kind == "complete_remediation":
+                        pending = await db.scalar(select(Task).where(Task.goal_id == goal.id,
+                            Task.parent_task_id == chosen.task_id, Task.planner_origin == "remediation",
+                            Task.planning_idempotency_key.like(f"remediation:{chosen.evaluation_id}:%"),
+                            (Task.status != "completed") | Task.completed_at.is_(None))
+                            .order_by(Task.planned_date.asc().nullslast(), Task.id).limit(1))
+                        if pending:
+                            primary.update(task_id=pending.id, overdue=bool(pending.planned_date and pending.planned_date < day),
+                                           title=_label(pending.title), reason="先补上这个知识点，再独立复测。")
+                    if kind == "take_retest":
+                        from app.services.review_equivalence import retest_group
+                        primary.update(await retest_group(db, user_id, chosen, moment))
+                        primary["route"] = (primary["route"] + f"&retest_id={chosen.id}"
+                            if (chosen.source_ref or {}).get("flow") == "first_party_outcome_v1"
+                            else f"/roadmap?goal_id={goal.id}&retest_id={chosen.id}")
+                        primary.update(reason="换一道题，不看提示试试自己能否独立完成。", estimated_minutes=3)
+                    elif kind == "select_retest_question":
+                        primary.update(reason="这次复测还缺少可核验的题目，先核对题源。")
+        if not chosen and primary["kind"] not in {"pause", "answer_directly", "explicit_topic", "micro_action"}:
             if checkpoint and fresh_handoff(checkpoint, day):
                 card = checkpoint["handoff"]
                 primary.update(kind="resume_handoff", priority_tier="P2", title=_label(card["next_lesson"]),
@@ -397,21 +590,37 @@ async def resolve_learning_focus(db: AsyncSession, user_id: int, *, goal_id: int
                 primary.update(kind="prepare_task", title=_label(task.title), task_id=task.id, commitment_id=f"task:{task.id}")
             elif not task_id:
                 chapter = await chapter_candidate(db, user_id, materials)
-                if chapter:
+                if chapter and not _matches_avoid_label(chapter, avoid_labels):
                     primary.update(chapter)
         counts["total_due"] = sum(counts.values())
-        primary["action_id"] = _version("action-", [primary["kind"], primary["goal_id"], primary["route"],
-            primary["task_id"], primary["retest_id"], (primary["handoff_summary"] or {}).get("version")])
-        from app.services.rolling_study_service import explicit_available_minutes, rolling_study_brief
+        action_prefix = "micro-" if primary["kind"] == "micro_action" else "action-"
+        primary["action_id"] = _version(action_prefix, [primary["kind"], primary["goal_id"], primary["route"],
+            primary["task_id"], primary["retest_id"], primary.get("card_id"),
+            (primary["handoff_summary"] or {}).get("version")])
+        from app.services.rolling_study_service import rolling_study_brief
         brief = await rolling_study_brief(db, user_id, primary={**primary, "counts": counts}, now=moment,
-                                          available_minutes=explicit_available_minutes(topic))
+                                          available_minutes=turn_intent.available_minutes)
         primary["estimated_minutes"] = brief["estimated_minutes"]
-        if brief["deferred"]:
+        if brief["deferred"] and primary["kind"] not in {"answer_directly", "explicit_topic"}:
             primary.update(reason=brief["focus"], label="有空再继续")
         elif primary["kind"] == "review_due" and not primary.get("card_id") and brief["estimated_minutes"] != 3:
             primary["label"] = "复习这一项"
+        lesson = resolve_teaching_move(
+            primary_kind=primary["kind"],
+            intent=turn_intent,
+            evidence=None,
+            estimated_minutes=brief["estimated_minutes"],
+            is_micro=primary["kind"] == "micro_action",
+        )
         if action_only:
-            return {"primary_focus": primary, "counts": counts, "rolling_brief": brief}
+            return {
+                "primary_focus": primary,
+                "counts": counts,
+                "rolling_brief": brief,
+                "lesson": lesson.to_dict(),
+                "active_directives": active_directives,
+                "excluded_reasons": excluded_reasons,
+            }
         report = await build_proactive_calibration_report(db, user_id, days=30, now=moment)
         prefer_check = report["calibration"]["prefer_check_over_explore"] and primary["priority_tier"] == "P1"
         result = {"scope_status": "resolved" if goal else "no_active_goal",

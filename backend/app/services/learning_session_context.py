@@ -25,8 +25,10 @@ from app.services.behavior_evidence_service import resolve_analysis_time_zone
 from app.services.adaptive_teaching_service import is_resume_request, scoped_teaching_adjustment, teaching_move
 from app.services.learning_event_service import CanonicalEventType
 from app.services.learning_candidates import count_goal_reviews
+from app.services.learning_intent import parse_turn_intent
 from app.services.learning_snapshot_service import count_due_reviews
 from app.services.outcome_service import ASSESSMENT_MODES, mastery_projection, policy_for, retest_readiness
+from app.services.prompt_assembler import trim_session_context
 from app.services.teaching_policy_service import TEACHING_POLICY_VERSION, teaching_policy_view
 from app.utils.error_safety import redact_sensitive_text
 from app.utils.utc import to_db_utc, to_utc, to_utc_iso, utc_now_db
@@ -268,18 +270,21 @@ async def build_learning_session_context(
 ) -> dict:
     """Build a fresh snapshot. Only allowlisted fields enter the shared model view."""
     moment = to_db_utc(now) if now is not None else utc_now_db()
+    turn_intent = parse_turn_intent(topic)
     with db.no_autoflush:
         primary = None
-        from app.services.rolling_study_service import explicit_available_minutes
+        decision = None
         local_chat = conversation_id is not None and goal_id is None and task_id is None
-        resume = not (topic or "").strip() or is_resume_request(topic or "")
+        resume = turn_intent.intent in {"resume", "seek_advice"}
         if local_chat and not resume:
             try:
                 linked, _ = await resolve_handoff_scope(db, user_id, conversation_id=conversation_id)
             except HandoffError as exc:
                 raise LearningScopeNotFound from exc
             goal_id = linked.id if linked else None
-        if resume or (not local_chat and explicit_available_minutes(topic) is not None):
+        # Only pull unified default focus when resuming / seeking advice (C04/F4: explicit unrelated topic
+        # with a time constraint like "我只有十分钟，今天先讲法语发音" must NOT inject Python retest!).
+        if resume and turn_intent.available_minutes != 0:
             from app.services.learning_focus_service import resolve_learning_focus
             try:
                 decision = await resolve_learning_focus(db, user_id, goal_id=goal_id, task_id=task_id,
@@ -294,10 +299,30 @@ async def build_learning_session_context(
         else:
             goal, task, candidates, more_goals = await _resolve_scope(db, user_id,
                 primary["goal_id"] if primary else goal_id, task_id)
+        # Detach unrelated explicit topic from active goal's blocking retest (C04 / F4) while keeping
+        # ambiguous multi-goal choose_goal intact when goal is None.
+        detached_explicit_topic = False
+        if (
+            turn_intent.intent == "explicit_topic"
+            and goal_id is None
+            and task_id is None
+            and goal is not None
+            and bool(turn_intent.explicit_topic)
+        ):
+            needle = turn_intent.explicit_topic.strip().casefold()
+            g_title = (goal.title or "").casefold()
+            matches_goal = len(needle) >= 2 and (needle in g_title or (len(g_title) >= 2 and g_title in needle))
+            if not matches_goal and (
+                turn_intent.available_minutes is not None
+                or turn_intent.no_quiz
+                or turn_intent.direct_style
+                or bool(re.search(r"今天先|先讲|改学|换(?:成|个)|只讲|只看", topic or ""))
+            ):
+                detached_explicit_topic = True
         zone, _ = await resolve_analysis_time_zone(db, user_id)
         day = to_utc(moment).astimezone(ZoneInfo(zone)).date()
         preferences = await _preferences(db, user_id) if include_preferences else None
-        if independent:
+        if independent or detached_explicit_topic:
             due = 0
         elif goal is None:
             due = await count_due_reviews(db, user_id, moment)
@@ -305,20 +330,21 @@ async def build_learning_session_context(
             due = decision["counts"]["due_reviews"]
         else:
             due = await count_goal_reviews(db, user_id, moment, goal)
-        assessment = await policy_for(db, user_id, goal.id) if goal is not None else None
+        assessment = await policy_for(db, user_id, goal.id) if (goal is not None and not detached_explicit_topic) else None
 
         material_ids = [
             value for value in (assessment.source_material_id if assessment else None,
-                                goal.material_id if goal else None) if value is not None
+                                goal.material_id if (goal and not detached_explicit_topic) else None) if value is not None
         ]
-        if task is not None and task.chapter_id is not None:
+        if task is not None and task.chapter_id is not None and not detached_explicit_topic:
             material_id = await db.scalar(select(Chapter.material_id).where(Chapter.id == task.chapter_id))
             if material_id is not None:
                 material_ids.append(material_id)
         refs, source_status = await _source_refs(db, user_id, material_ids)
         evidence = {"status": "insufficient_evidence", "verified_attempts": 0, "refs": []}
         gaps, retest, teaching_adjustment = [], None, None
-        if goal is not None:
+        teaching_task = None
+        if goal is not None and not detached_explicit_topic and turn_intent.intent not in {"stop", "direct_answer"} and turn_intent.available_minutes != 0:
             evidence, gaps = await _evidence(db, user_id, goal.id, task_id, (topic or "").strip()[:MAX_CONTEXT_TOPIC_CHARS])
             retest = await _retest(db, user_id, goal.id, task_id, day, primary["retest_id"] if primary else None)
             teaching_task = task_id or (task.id if task else None)
@@ -329,13 +355,20 @@ async def build_learning_session_context(
                 db, user_id, goal.id, teaching_task,
                 pending_remediation=(retest or {}).get("pending_remediation", 0),
             )
-        move = await teaching_move(db, user_id, goal_id=goal.id if goal else None,
-            task_id=teaching_task if goal else None, topic=topic, adjustment=teaching_adjustment, now=moment)
+        move = await teaching_move(db, user_id, goal_id=goal.id if (goal and not detached_explicit_topic) else None,
+            task_id=teaching_task if (goal and not detached_explicit_topic) else None,
+            topic=topic, adjustment=teaching_adjustment, now=moment)
         if primary and move["move"] not in {"answer_directly", "pause"}:
-            if decision["rolling_brief"]["deferred"]:
+            if primary["kind"] == "pause" or decision["rolling_brief"]["deferred"]:
                 move = {"move": "pause", "questions": 0, "reason": "time_budget"}
             elif primary["kind"] == "take_retest":
                 move = {"move": "independent_check", "questions": 1}
+            elif primary["kind"] == "micro_action":
+                move = {
+                    "move": "short_example" if turn_intent.no_quiz else "active_recall",
+                    "questions": 0 if turn_intent.no_quiz else 1,
+                    "minutes": decision["rolling_brief"]["estimated_minutes"],
+                }
 
     snapshot = {
         "policy_version": TEACHING_POLICY_VERSION, "teaching_policy": teaching_policy_view(),
@@ -362,6 +395,18 @@ async def build_learning_session_context(
     # ranking the same evidence a second time. Explicit questions retain scope.
     if independent and not primary:
         snapshot["recommended_next_step"] = {"kind": "answer_question"}
+    if detached_explicit_topic:
+        snapshot["recommended_next_step"] = {"kind": "explicit_topic"}
+        snapshot.pop("action_route", None)
+        snapshot.pop("action_id", None)
+        if turn_intent.available_minutes is not None:
+            snapshot["lesson_plan"] = {
+                "estimated_minutes": turn_intent.available_minutes,
+                "focus": f"本轮围绕「{_label(turn_intent.explicit_topic)}」安排不超过 {turn_intent.available_minutes} 分钟，原有学习进度保留。",
+                "month": "",
+                "week": "",
+                "deferred": False,
+            }
     if primary:
         kind = primary["kind"]
         step = {"kind": kind}
@@ -369,18 +414,25 @@ async def build_learning_session_context(
             step["retest_id"] = primary["retest_id"]
         if kind in ("continue_task", "prepare_task", "complete_remediation"):
             step.update(task_id=primary["task_id"], overdue=primary.get("overdue", False))
+        if kind == "micro_action":
+            step.update(goal_id=primary["goal_id"], verification_mode="practice_only")
+            if primary.get("card_id"):
+                step["card_id"] = primary["card_id"]
+            if primary.get("deferred_retest_id"):
+                step["deferred_retest_id"] = primary["deferred_retest_id"]
         if kind == "resume_handoff":
             brief = primary["handoff_summary"]
             step.update(goal_id=primary["goal_id"], study_date=brief["study_date"])
             if primary["goal_id"]:
-                saved = (await read_handoff(db, user_id, primary["goal_id"]))["handoff"]
+                saved = (await read_handoff(db, user_id, primary["goal_id"], timezone=zone, now=moment))["handoff"]
                 if saved:
                     snapshot["teaching_resume"] = resume_pointer(saved)
             else:
                 snapshot["teaching_resume"] = {**brief, "goal_id": None}
         snapshot["recommended_next_step"] = step
         snapshot["action_id"] = primary["action_id"]
-        snapshot["action_route"] = primary["route"]
+        if primary["route"]:
+            snapshot["action_route"] = primary["route"]
         plan = decision["rolling_brief"]
         snapshot["lesson_plan"] = {key: plan[key] for key in ("estimated_minutes", "focus", "month", "week", "deferred")}
     if move["move"] in {"answer_directly", "pause"} and move.get("reason") != "time_budget":
@@ -397,21 +449,17 @@ async def build_learning_session_context(
                 "question": redact_sensitive_text(probes[0].socratic_probe, max_chars=140)}
     if skill:
         snapshot["skill"] = {"id": str(skill["id"])[:48], "version": int(skill.get("revision", 1))}
-    # Truncate whole optional items only, keeping the JSON and mandatory references intact.
-    if len(_json_bytes(snapshot)) > MAX_CONTEXT_BYTES - 112:
-        snapshot.pop("optional_counterexample", None)
-    for key in ("week", "month", "focus"):
-        if len(_json_bytes(snapshot)) > MAX_CONTEXT_BYTES - 112 and "lesson_plan" in snapshot:
-            snapshot["lesson_plan"].pop(key, None)
-            snapshot["truncated"] = True
-    for optional in (gaps, evidence["refs"], refs):
-        while optional and len(_json_bytes(snapshot)) > MAX_CONTEXT_BYTES - 112:
-            optional.pop()
-            snapshot["truncated"] = True
-    if "teaching_resume" in snapshot and len(_json_bytes(snapshot)) > MAX_CONTEXT_BYTES - 112:
-        saved = snapshot["teaching_resume"]
-        snapshot["teaching_resume"] = {k: saved[k] for k in ("goal_id", "study_date", "version")}
+    # Truncate whole optional items via PromptAssembler's trim_session_context (D10: records
+    # even optional_counterexample removal cleanly without copying raw prose).
+    trim_res = trim_session_context(snapshot, byte_budget=MAX_CONTEXT_BYTES, reserve_bytes=112)
+    snapshot = trim_res.snapshot
+    if trim_res.truncated:
         snapshot["truncated"] = True
+        dropped = [d.field for d in trim_res.diagnostics if d.status != "included"]
+        if dropped:
+            candidate = {**snapshot, "trimmed_fields": dropped}
+            if len(_json_bytes(candidate)) <= MAX_CONTEXT_BYTES - 96:
+                snapshot = candidate
     snapshot["context_version"] = _version("ctx-", snapshot)
     snapshot["generated_at"] = to_utc_iso(moment)
     return snapshot

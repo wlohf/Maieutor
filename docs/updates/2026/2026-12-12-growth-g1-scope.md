@@ -21,3 +21,17 @@
 - 基线 `af2c967`。F2 的 SQLite 用例先复现 `/conversations/77` 被无关教材第一章替代。原交接建议超过三日后，仅用已验证本人、未归档的对话位置及标题，重新计算本次学习单元；不把旧交接内容注入新课堂，不新增学习事实。
 - 覆盖第 1、3、4、7、30 天，验证过期日程不再注入、更新的章节断点优先、显式回到原对话与归档拒绝。隔离 SQLite、PostgreSQL 16 和相邻交接回归共 11 项及 7 个子测试通过。无模型调用、无迁移。位置失效时沿用有效章节或已有学习入口。
 - 此项针对无目标长间隔回访。日期指令在交接仍新鲜时的生效、消费和跨日重建由 D02–D04 单独验收。
+
+## D02–D04 用户指令生命周期与交接分离
+
+- 基线 `a08e595`。新增纯函数模块 `learning_directives.py`，将自动建议（`auto_next_step`）与结构化用户指令（`user_directives`）分离，统一 `learning_handoffs.py` 手动编辑与 `chat_turn_persistence.py` 口头指令。
+- 识别中英文分句、肯否、时效与撤销，排除引文、提问、翻译与条件假设；固定创建时当地生效/截止日，跨日重建不复活已过期/已消费指令（修复 F7），GET 读取零写入，写入按 `(directive_id, version, event_id)` 与时间顺序幂等消费；保留旧记录与手写卡片正文。
+- 验证：`test_learning_directives_d02_d04.py` + `test_auto_daily_handoff.py` 24 项通过；`test_learning_handoffs.py` + `test_unified_learning_focus_phase1.py` 21 项通过。
+
+## C03–C05 意图与时间预算冲突、纯函数内核基座
+
+- 新增 0 DB / 0 LLM 纯函数模块 `learning_intent.py`、`learning_decision_kernel.py`（`LearningWorldSnapshot` + `DecisionKernel` + 多端投影）与 `prompt_assembler.py` 本地预算裁剪，接入 `rolling_study_service.py`、`adaptive_teaching_service.py`、`learning_focus_service.py` 与 `learning_session_context.py`。
+- 修复 F3/C03：0 分钟静默停止，1–2 分钟在保留正式复测（3 分钟）原样不动的前提下选择不泄题的安全微行动（独立 `micro-*` 身份）或安全退回，3/10 分钟正常独立复测。
+- 修复 F4/C04–C05：明示无关主题（含时间/禁考修饰）不注入无关目标复测，引文（如“翻译‘我只有两分钟’”）不修改时长，“继续学习 / 接着学 / 继续上次”同义续学产出完全一致。
+- 验证：`test_learning_decision_kernel.py` 52 项（0.22s，含 AST 纯度测试）、SQLite 定向回归 166 项通过、隔离 PostgreSQL 16（`g1_c03_c05_time_intent`、`unified_learning_focus_phase1`、`shared_learning_session_context`）28 项全部通过。本地完成，未发布；下一阶段进入 G2。
+
