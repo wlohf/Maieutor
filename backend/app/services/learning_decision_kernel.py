@@ -1762,6 +1762,10 @@ def decide_learning_action(snapshot: LearningWorldSnapshot, turn: TurnInput) -> 
         concept_id=primary.concept_id,
         concept_name=primary.concept_name,
     )
+    if primary.kind == 'resume_handoff' and chosen.metadata.get('explain_first') and not chosen_is_micro:
+        lesson = LessonSpec(move='short_example' if intent.tired or est <= 10 else 'worked_example',
+                            questions=0, help_level='guided', estimated_minutes=est, protected=lesson.protected,
+                            stop_condition='先讲清上次指定的内容，不重复摸底。')
 
     if not chosen_is_micro and (primary.kind == "take_retest" or chosen.is_formal_retest):
         v_mode: VerificationMode = "verifiable"

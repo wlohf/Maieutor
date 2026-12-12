@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -361,6 +362,8 @@ def _handoff_candidate(checkpoint):
         title=_label(card["next_lesson"]), reason=_label(card["next_step"]), label="继续学习",
         route=route, goal_id=checkpoint["goal_id"], conversation_id=cid, estimated_minutes=25,
         evidence_label=f"学习交接 · {checkpoint['study_date']}",
+        metadata={"explain_first": bool(checkpoint.get('next_step_overridden') and re.search(
+            r'(?:下次|下回|明天|下一次|下一轮|下节课|今天)(?:先|优先)(?:讲|解释|示范)', card['next_step']))},
         handoff_summary={"study_date": checkpoint["study_date"], "version": checkpoint["version"],
                          **{k: _label(card[k]) for k in ("stage", "next_lesson", "next_step")}},
     )

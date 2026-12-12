@@ -192,6 +192,18 @@ class AutoDailyHandoffTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(await current_handoff(db, 1, now=now + timedelta(days=1)))
         self.assertEqual(stub.calls, 0)
 
+    async def test_resume_explains_the_requested_topic_before_any_recall_prompt(self):
+        from app.services.learning_session_context import build_learning_session_context
+        now = datetime(2026, 12, 11, 21)
+        view = await self._checkpoint(now)
+        async with self.sessions.begin() as db:
+            await apply_chat_instruction(db, 1, view, '今天先到这里，下次先讲异常不匹配时会去哪。', now=now)
+        async with self.sessions() as db:
+            ctx = await build_learning_session_context(db, 1, topic='接着学', now=now + timedelta(hours=13))
+            self.assertEqual(ctx['teaching_resume']['next_step'], '下次先讲异常不匹配时会去哪')
+            self.assertEqual(ctx['teaching_move']['move'], 'worked_example')
+            self.assertEqual(ctx['teaching_move']['questions'], 0)
+
     async def test_desktop_reopen_direct_chat_uses_yesterdays_override_without_today_or_ai(self):
         from app.services.learning_session_context import build_learning_session_context
         from app.services.today_primary_action_service import resolve_today_primary_action
