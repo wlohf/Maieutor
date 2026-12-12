@@ -28,8 +28,12 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import httpx
+import pytest
 from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from test_first_party_outcome_loop import (  # noqa: F401
+    bank, isolated_database_url, migrated_database, migrated_database_url, site, submission,
+)
 
 from app.auth import get_current_user
 from app.database import Base, _configure_sqlite_connection, get_db
@@ -38,8 +42,26 @@ from app.models.learner_model import LearnerEvidence
 from app.models.learning_event import LearningEvent
 from app.models.material import Chapter, Material
 from app.models.progress import MaterialProfile
-from app.models.question import WrongQuestion
+from app.models.question import QuizRecord, WrongQuestion
 from app.models.user import User
+
+
+@pytest.mark.asyncio
+async def test_first_party_evidence_only_verifies_the_bound_question(site, bank):
+    async with site.sessions.begin() as db:
+        db.add_all([
+            WrongQuestion(user_id=1, question_id=bank.initial_id),
+            WrongQuestion(user_id=1, question_id=bank.alternate_id, concept_id=bank.concept_id),
+        ])
+    question = (await site.questions(bank))[bank.initial_id]
+    response = await site.submit(bank, submission(question, answer="B"))
+    assert response.status_code == 200, response.text
+    listing = await site.request("GET", "/api/wrong-questions")
+    outcomes = {row["question_id"]: row["latest_verified_outcome"] for row in listing.json()}
+    assert outcomes == {bank.initial_id: "passed", bank.alternate_id: "none"}
+    engine = await site.request("GET", "/api/learning/progress-engine?include_non_textbook=true&w_wrong=1&w_quiz=0&w_output=0&w_chapter=0")
+    assert engine.json()["total_progress"] == 100
+    assert engine.json()["wrong_question_metrics"]["verified_coverage_rate"] == 50
 
 
 class G2WrongQuestionProgressD08Tests(unittest.IsolatedAsyncioTestCase):
@@ -166,6 +188,73 @@ class G2WrongQuestionProgressD08Tests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("wrong_fix_rate", progress["materials"][0])
         self.assertEqual(progress["materials"][0]["wrong_fix_rate_label"], "标记比例")
 
+    async def test_only_verified_results_affect_progress_and_type_coverage(self) -> None:
+        wq = await self._create_wq(content="求两个向量的点积", knowledge_point="点积")
+
+        async def progress():
+            resp = await self.client.get("/api/learning/progress-engine?w_wrong=1&w_quiz=0&w_output=0&w_chapter=0")
+            self.assertEqual(resp.status_code, 200, resp.text)
+            return resp.json()["materials"][0]
+
+        before = await progress()
+        marked = await self.client.put(f"/api/wrong-questions/{wq['id']}", json={"mastery_status": "mastered"})
+        self.assertEqual(marked.status_code, 200)
+        after = await progress()
+        self.assertEqual((before["wrong_fix_rate"], after["wrong_fix_rate"]), (0, 100))
+        self.assertNotEqual(before["legacy_progress"]["overall_progress"], after["legacy_progress"]["overall_progress"])
+        for key in ("question_type_coverage", "overall_progress"):
+            self.assertEqual(before[key], after[key])
+        self.assertIsNone(after["overall_progress"])
+        self.assertEqual(after["question_type_coverage"], 0)
+
+        async def assess(verification, **extra):
+            async with self.sessions.begin() as db:
+                event = LearningEvent(user_id=self.user_id, event_type="outcome.objective_assessed",
+                    event_category="practice", source="outcome_retest", event_data={
+                        "question_id": wq["question_id"], "independent": True, "hint_exposure": "none",
+                        "verification": verification, **extra,
+                    })
+                db.add(event)
+            return event.id
+
+        await assess("verified_correct", hint_exposure="unknown")
+        await assess("verified_correct", independent=False)
+        async with self.sessions.begin() as db:
+            db.add(LearningEvent(user_id=self.user_id, event_type="practice.answered", event_category="practice",
+                                 source="coach_chat", event_data={"concept_id": wq["concept_id"], "verdict": "correct",
+                                 "durable_diagnostic_allowed": False, "user_answer": "B"}))
+        detail = (await self.client.get(f"/api/wrong-questions/{wq['id']}")).json()
+        self.assertEqual(detail["consolidation_stage"], "unpracticed")
+        self.assertIsNone((await progress())["overall_progress"])
+        await assess("verified_correct")
+        passed = await progress()
+        self.assertEqual(passed["overall_progress"], 100)
+        self.assertGreater(passed["question_type_coverage"], after["question_type_coverage"])
+        failed_id = await assess("verified_incorrect")
+        failed = await progress()
+        self.assertEqual(failed["overall_progress"], 0)
+        self.assertEqual(failed["question_type_coverage"], 0)
+        async with self.sessions.begin() as db:
+            db.add(LearningEvent(user_id=self.user_id, event_type="evidence.revoked", event_category="practice",
+                                 source="user_manual", event_data={"event_id": failed_id}))
+        restored = await progress()
+        self.assertEqual(restored["overall_progress"], passed["overall_progress"])
+        self.assertEqual(restored["question_type_coverage"], passed["question_type_coverage"])
+
+    async def test_real_quiz_keeps_coverage_when_mark_changes(self) -> None:
+        wq = await self._create_wq(content="计算 (1,2) 和 (3,4) 的点积")
+        async with self.sessions.begin() as db:
+            db.add(QuizRecord(question_id=wq["question_id"], user_answer="11", is_correct=True))
+        url = "/api/learning/progress-engine?w_wrong=0&w_quiz=1&w_output=0&w_chapter=0"
+        before = (await self.client.get(url)).json()
+        self.assertGreater(before["materials"][0]["question_type_coverage"], 0)
+        self.assertGreater(before["total_progress"], 0)
+        await self.client.put(f"/api/wrong-questions/{wq['id']}", json={"mastery_status": "mastered"})
+        after = (await self.client.get(url)).json()
+        self.assertEqual(after["wrong_question_metrics"]["legacy_marked_rate"], 100)
+        self.assertEqual(before["total_progress"], after["total_progress"])
+        self.assertEqual(before["materials"][0]["question_type_coverage"], after["materials"][0]["question_type_coverage"])
+
     async def test_full_d08_lifecycle_practice_l1_manual_l2_fail_recheck_and_revocation(self) -> None:
         wq = await self._create_wq(
             content="为什么点积为零表示两向量正交？",
@@ -224,6 +313,8 @@ class G2WrongQuestionProgressD08Tests(unittest.IsolatedAsyncioTestCase):
                 event_data={
                     "concept_id": concept_id,
                     "verdict": "partial",
+                    "outcome": "partial",
+                    "durable_diagnostic_allowed": True,
                     "verification": "unverified",
                     "assessment_source": "coach_ai",
                     "turn_seq": 1,
@@ -252,6 +343,8 @@ class G2WrongQuestionProgressD08Tests(unittest.IsolatedAsyncioTestCase):
                 event_data={
                     "concept_id": concept_id,
                     "verdict": "correct",
+                    "outcome": "covered",
+                    "durable_diagnostic_allowed": True,
                     "l1_recent_explained_steps": True,
                     "verification": "unverified",
                     "assessment_source": "coach_ai",
@@ -613,6 +706,8 @@ class G2WrongQuestionProgressD08Tests(unittest.IsolatedAsyncioTestCase):
                     event_data={
                         "concept_id": int(wq_l1["concept_id"]),
                         "verdict": "correct",
+                        "outcome": "covered",
+                        "durable_diagnostic_allowed": True,
                         "verification": "unverified",
                         "assessment_source": "coach_ai",
                     },

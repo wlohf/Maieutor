@@ -146,8 +146,7 @@ _REVOCATION_EVENT_TYPES: frozenset[str] = frozenset(
 _REVIEW_EVENT_TYPES: frozenset[str] = frozenset({"review.completed", "review_complete"})
 _L1_EVENT_TYPES: frozenset[str] = frozenset({"practice.answered", "practice.explanation", "l1.evaluated"})
 _VERIFIED_OUTCOME_VALUES: frozenset[str] = frozenset({"verified_correct", "verified_incorrect"})
-_ASSISTED_HINT_VALUES: frozenset[str] = frozenset({"light", "heavy", "solution_revealed", "assisted"})
-_NON_L2_EVENT_SOURCES: frozenset[str] = frozenset({"anki_router", "coach_chat", "chapter_quiz", "user_manual"})
+_OBJECTIVE_SOURCES = frozenset({"first_party_outcome", "outcome_retest", "retest_grader", "output_evaluation", "retest"})
 
 VALID_CONSOLIDATION_STAGES: tuple[ConsolidationStage, ...] = (
     "unpracticed",
@@ -196,6 +195,23 @@ def _evidence_wrong_question_id(row: LearnerEvidence, payload: dict[str, Any]) -
         if source_id.startswith(prefix):
             return _safe_int(source_id[len(prefix):])
     return None
+
+
+def _conflicts_with_independence(data: dict[str, Any]) -> bool:
+    return (
+        data.get("independent") is False or data.get("answer_revealed_before_attempt") is True
+        or data.get("used_hint") is True or data.get("hint_used") is True
+        or data.get("hint_exposure") not in (None, "none")
+        or data.get("verification") in ("assisted", "unverified", "self_rated")
+    )
+
+
+def _independent_result(data: dict[str, Any]) -> bool:
+    """Missing/unknown help status is not affirmative evidence of independence."""
+    return (
+        data.get("independent") is True and not _conflicts_with_independence(data)
+        and (data.get("hint_exposure") == "none" or data.get("hint_used") is False or data.get("used_hint") is False)
+    )
 
 
 def _normalize_l1_outcome(raw: Any) -> OpenOutcome | None:
@@ -266,6 +282,7 @@ async def load_wrong_question_progress_map(
     uid = int(user_id)
     wq_list = list(items)
     wq_ids = {int(w.id) for w in wq_list}
+    question_ids = {int(w.question_id) for w in wq_list if w.question_id is not None}
     concept_ids = {int(w.concept_id) for w in wq_list if w.concept_id is not None}
     wq_source_ids = {f"question:{wid}" for wid in wq_ids} | {f"wrong_question:{wid}" for wid in wq_ids}
 
@@ -297,6 +314,10 @@ async def load_wrong_question_progress_map(
         ev_filters.append(LearnerEvidence.concept_id.in_(concept_ids))
     if wq_source_ids:
         ev_filters.append(LearnerEvidence.source_id.in_(wq_source_ids))
+    if question_ids:
+        # First-party submissions bind the original question even for a wrong
+        # question that has no concept link. Prefer that to a broader concept.
+        ev_filters.append(LearnerEvidence.payload["question_ref"]["question_id"].as_integer().in_(question_ids))
 
     evidence_rows: list[LearnerEvidence] = []
     if ev_filters:
@@ -329,11 +350,11 @@ async def load_wrong_question_progress_map(
         )
 
     # Check any referenced source_event_id not already in ev_rows for revocation flags.
-    loaded_event_ids = {int(ev.id) for ev in ev_rows}
+    loaded_events = {int(ev.id): ev for ev in ev_rows}
     missing_source_event_ids = {
         int(row.source_event_id)
         for row in evidence_rows
-        if row.source_event_id is not None and int(row.source_event_id) not in loaded_event_ids
+        if row.source_event_id is not None and int(row.source_event_id) not in loaded_events
     }
     extra_events: list[LearningEvent] = []
     if missing_source_event_ids:
@@ -359,6 +380,7 @@ async def load_wrong_question_progress_map(
             ).scalars().all()
         )
 
+    loaded_events.update((int(ev.id), ev) for ev in extra_events)
     # 1. Collect revocations and event -> attempt_id mapping for cross-table dedupe.
     revoked_event_ids: set[int] = set()
     revoked_evidence_ids: set[int] = set()
@@ -387,7 +409,7 @@ async def load_wrong_question_progress_map(
     for row in evidence_rows:
         payload = row.payload if isinstance(row.payload, dict) else {}
         att = str(payload.get("attempt_id") or "").strip()
-        if payload.get("revoked") is True or payload.get("retracted") is True:
+        if row.id in revoked_evidence_ids or payload.get("revoked") is True or payload.get("retracted") is True:
             revoked_evidence_ids.add(int(row.id))
             if row.source_event_id is not None:
                 revoked_event_ids.add(int(row.source_event_id))
@@ -444,34 +466,27 @@ async def load_wrong_question_progress_map(
 
         # Check traceable L2 independent verification on LearningEvent.
         verification = str(data.get("verification") or "").strip()
-        hint_exposure = str(data.get("hint_exposure") or "").strip().lower()
-        hint_free = (
-            data.get("used_hint") is not True
-            and data.get("hint_used") is not True
-            and data.get("answer_revealed_before_attempt") is not True
-            and hint_exposure not in _ASSISTED_HINT_VALUES
+        verified_review = (
+            ev.event_type in _REVIEW_EVENT_TYPES and ev.source in ("review_router", "wrong_questions_router")
+            and data.get("used_hint") is False and data.get("answer_revealed_before_attempt") is False
+            and bool(str(data.get("user_answer") or "").strip())
+            and not _conflicts_with_independence(data)
         )
-        is_l2_event = False
+        verified_objective = (
+            ev.event_type in ("wrong_question.verified", "outcome.objective_assessed")
+            and ev.source in _OBJECTIVE_SOURCES and _independent_result(data)
+        )
         l2_outcome: Literal["passed", "failed"] | None = None
-        if not is_revoked and hint_free and str(ev.source or "") not in _NON_L2_EVENT_SOURCES:
+        if not is_revoked and (verified_review or verified_objective):
             if verification in _VERIFIED_OUTCOME_VALUES:
-                if ev.event_type in _REVIEW_EVENT_TYPES:
-                    has_answer = bool(str(data.get("user_answer") or "").strip()) or data.get("independent") is True
-                    if has_answer:
-                        is_l2_event = True
-                        l2_outcome = "passed" if verification == "verified_correct" else "failed"
-                else:
-                    is_l2_event = True
-                    l2_outcome = "passed" if verification == "verified_correct" else "failed"
-            elif ev.event_type in ("wrong_question.verified", "outcome.objective_assessed") and data.get("independent") is True:
+                l2_outcome = "passed" if verification == "verified_correct" else "failed"
+            elif verified_objective and not verification:
                 if isinstance(data.get("passed"), bool):
-                    is_l2_event = True
                     l2_outcome = "passed" if data["passed"] else "failed"
                 elif data.get("score") in (0, 100):
-                    is_l2_event = True
                     l2_outcome = "passed" if int(data["score"]) == 100 else "failed"
 
-        if is_l2_event and l2_outcome is not None:
+        if l2_outcome is not None:
             l2_entry: L2Tuple = ((ev_ts, ev_id, 0), ev_dedupe, l2_outcome)
             if ev_wq_id is not None:
                 l2_by_wq.setdefault(ev_wq_id, []).append(l2_entry)
@@ -486,10 +501,15 @@ async def load_wrong_question_progress_map(
             source_str = str(ev.source or "")
             assess_src = str(data.get("assessment_source") or "")
             source_type_str = str(data.get("source_type") or "")
+            coach_feedback = source_str in ("coach_chat", "coach_practice_feedback") or assess_src == "coach_ai"
+            if data.get("durable_diagnostic_allowed") is False or (
+                coach_feedback and data.get("durable_diagnostic_allowed") is not True
+            ):
+                continue
             is_open_l1_only = (
-                source_str == "coach_chat"
+                coach_feedback
                 or source_type_str == "l1_open"
-                or assess_src in ("coach_ai", "chapter_quiz_ai", "l1_open")
+                or assess_src in ("chapter_quiz_ai", "l1_open")
             )
             if not is_open_l1_only:
                 if ev_wq_id is not None:
@@ -555,7 +575,7 @@ async def load_wrong_question_progress_map(
         if row_id in revoked_evidence_ids:
             continue
         src_ev_id = int(row.source_event_id) if row.source_event_id is not None else None
-        if src_ev_id is not None and src_ev_id in revoked_event_ids:
+        if src_ev_id is not None and (src_ev_id in revoked_event_ids or src_ev_id not in loaded_events):
             continue
         payload = row.payload if isinstance(row.payload, dict) else {}
         att = str(payload.get("attempt_id") or "").strip() or (
@@ -563,18 +583,23 @@ async def load_wrong_question_progress_map(
         )
         if att and att in revoked_attempt_ids:
             continue
-        if not counts_as_ability(row):
+        # Reviews were handled above from the canonical event, including its
+        # answer and reveal flags. A projection cannot override those checks.
+        if row.source_type not in _OBJECTIVE_SOURCES or not counts_as_ability(row) or not _independent_result(payload):
+            continue
+        source_event = loaded_events.get(src_ev_id)
+        if source_event is None and not row.source_id:
+            continue
+        source_data = (source_event.event_data or {}) if source_event else {}
+        if source_event is not None and (
+            source_event.source not in _OBJECTIVE_SOURCES or _conflicts_with_independence(source_data)
+        ):
             continue
 
         verification = str(payload.get("verification") or "").strip()
-        is_verified_row = verification in _VERIFIED_OUTCOME_VALUES or (
-            row.evidence_category == "direct"
-            and row.source_type in ("outcome_retest", "output_evaluation", "retest")
-            and payload.get("independent") is True
-            and payload.get("hint_used") is not True
-            and payload.get("used_hint") is not True
-        )
-        if not is_verified_row:
+        if verification not in _VERIFIED_OUTCOME_VALUES and (
+            verification or row.evidence_category != "direct" or row.score is None
+        ):
             continue
 
         if verification == "verified_correct":
@@ -592,8 +617,15 @@ async def load_wrong_question_progress_map(
         le_entry: L2Tuple = ((_safe_utc(row.observed_at), src_ev_id or 0, row_id), le_dedupe, le_outcome)
 
         le_wq_id = _evidence_wrong_question_id(row, payload)
+        question_ref = payload.get("question_ref")
+        le_q_id = _safe_int(question_ref.get("question_id")) if isinstance(question_ref, dict) else None
+        if source_event is not None:
+            le_wq_id = le_wq_id or _event_wrong_question_id(source_event, source_data)
+            le_q_id = le_q_id or _safe_int(source_data.get("question_id"))
         if le_wq_id is not None:
             l2_by_wq.setdefault(le_wq_id, []).append(le_entry)
+        elif le_q_id is not None:
+            l2_by_q.setdefault(le_q_id, []).append(le_entry)
         elif row.concept_id is not None:
             l2_by_concept.setdefault(int(row.concept_id), []).append(le_entry)
 

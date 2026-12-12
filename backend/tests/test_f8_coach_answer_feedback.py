@@ -62,14 +62,14 @@ class CoachAnswerFeedbackTests(unittest.IsolatedAsyncioTestCase):
             db.add(prior)
             await db.flush()
             current = ChatMessage(conversation_id=conv.id, role="user", turn_id=self.turn,
-                                  content="对应分量相乘再求和。", status="completed")
+                                  content="我会先逐对相乘，最后把乘积加起来。", status="completed")
             db.add(current)
             db.add(ChatTurn(id=self.turn, user_id=a.id, conversation_id=conv.id,
                             request_hash="f8-test", status="streaming", updated_at=utc_now_db()))
             await db.flush()
             self.prior, self.current = prior.id, current.id
             await db.commit()
-        self.args = dict(question="请解释点积的计算方法。", user_answer="对应分量相乘再求和。",
+        self.args = dict(question="请解释点积的计算方法。", user_answer="我会先逐对相乘，最后把乘积加起来。",
                          verdict="correct", concept="dot product", chapter_id=self.chapter_id,
                          reference_answer="对应分量相乘再求和。", reference_quote="点积是对应分量相乘再求和。",
                          confidence="high")
@@ -91,6 +91,7 @@ class CoachAnswerFeedbackTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(await db.get(UserConceptState, (self.uid, self.cid)))
             self.assertEqual(await db.scalar(select(func.count()).select_from(LearnerEvidence)), 0)
             self.assertTrue(first["recorded"])
+            self.assertFalse(first["durable_diagnostic_allowed"])
             self.assertEqual(first["verdict"], "correct")
             self.assertIsNone(first["evidence_id"])
             event = await db.get(LearningEvent, first["event_id"])
@@ -107,6 +108,8 @@ class CoachAnswerFeedbackTests(unittest.IsolatedAsyncioTestCase):
     async def test_registered_tool_runs_without_draft_and_returns_durable_record(self):
         calls = 0
         records = []
+        arguments = {**self.args, "facets": [{"facet": "mechanism", "attributed_to": "learner",
+                                              "verdict": "covered", "evidence_quote": "先逐对相乘，最后把乘积加起来"}]}
         provider = SimpleNamespace(codec=ChatCompletionsCodec(), model="fake-model",
             model_profile=resolve_profile("", "fake-model"), record_last_usage=lambda **kw: None)
 
@@ -115,7 +118,7 @@ class CoachAnswerFeedbackTests(unittest.IsolatedAsyncioTestCase):
             calls += 1
             if calls == 1:
                 yield NormalizedEvent("ToolCallDone", {"id": "f8-call", "name": "record_practice_result",
-                                                       "arguments": self.args})
+                                                       "arguments": arguments})
                 yield NormalizedEvent("Stop", {"reason": "tool_use"})
             else:
                 yield NormalizedEvent("TextDelta", {"text": "✅ 正确"})
@@ -133,7 +136,9 @@ class CoachAnswerFeedbackTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("✅ 正确", chunks)
         self.assertFalse(any(isinstance(item, dict) and item.get("type") == "draft_created" for item in chunks))
         async with self.sessions() as db:
-            self.assertEqual(len(await list_coach_practice_feedback(db, self.uid, self.conv)), 1)
+            feedback, = await list_coach_practice_feedback(db, self.uid, self.conv)
+            self.assertTrue(feedback["durable_diagnostic_allowed"])
+            self.assertEqual(feedback["facets"][0]["evidence_quote"], arguments["facets"][0]["evidence_quote"])
 
     async def test_concurrent_rephrased_tool_calls_keep_one_answer(self):
         results = await asyncio.gather(*[

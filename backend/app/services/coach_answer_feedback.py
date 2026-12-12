@@ -6,6 +6,7 @@ from datetime import datetime
 import hashlib
 import re
 from typing import Any, Literal
+import unicodedata
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
@@ -25,13 +26,11 @@ from app.services.learning_candidates import goal_material_ids
 from app.services.learning_event_service import record_learning_event
 from app.services.learner_model_service import recompute_concept_state
 from app.services.open_learning_evidence import (
-    FacetObservation,
     HintExposure,
     OpenLearningMode,
     RubricPointInput,
     RubricPointStatus,
     UnderstandingFacet,
-    aggregate_l15_facets,
     classify_open_learning_mode,
     evaluate_l1_rubric_points,
 )
@@ -48,7 +47,9 @@ English: Start with "✅ Correct", "🟡 Partly correct", or "❌ Not quite"; ex
 苏格拉底式追问不能替代结论。普通聊天、用户提问、AI自己的例子都不是用户作答。
 仅当本轮可用工具包含record_practice_result且用户实际作答后才调用；question逐字摘自上一轮练习，user_answer逐字摘自本轮用户答案。
 工具不可用或未返回recorded=true时，只反馈对错，不得声称已经记录；撤销后的记录不得重建。
-有资料依据时提供chapter_id、reference_quote（章节原文）、reference_answer；无法核对标准或信心不足用confidence=low。即使信心高也只记录本次练习，不宣称已独立通过或掌握。
+教材核对提供chapter_id、reference_quote（本章连续原文）、reference_answer（引文中的答案片段）；rubric_points逐项摘录引文作label，source_ref省略或填chapter:章节ID。探索讨论不强套判据；无法核对或信心不足用confidence=low。
+仅当学员自己解释时才填facets，明确attributed_to=learner，evidence_quote逐字摘自user_answer中的理由。例如“逐项相乘再相加，所以只得到一个数”可作mechanism依据；只选B、关键词、照抄原文或教练补出的理由均不填。即使信心高也不宣称已独立通过或掌握。
+明确讲错机制时用mechanism的contradicted，misconception_key按同一误解沿用稳定短名；讲清关键差别后用covered并引用纠正理由。hint_exposure如实填写，不明用unknown。
 自动记录可撤销，不出记录草案。答错时另用add_wrong_question提出待确认草案，用户确认前不收入错题本。
 不得据此创建目标或任务。
 """.strip()
@@ -68,10 +69,10 @@ English: Start with "✅ Correct", "🟡 Partly correct", or "❌ Not quite"; ex
 class RubricPointArgument(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     point_id: str = Field(min_length=1, max_length=80)
-    label: str = Field(min_length=1, max_length=200)
+    label: str = Field(min_length=1, max_length=200, description="从 reference_quote 逐字摘录的本项判据")
     status: RubricPointStatus
     has_source_grounding: bool | None = None
-    source_ref: str | None = Field(default=None, max_length=200)
+    source_ref: str | None = Field(default=None, max_length=200, description="省略，或 chapter:<本章ID>")
     quote_only: bool = False
     keyword_only: bool = False
 
@@ -80,7 +81,8 @@ class FacetObservationArgument(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     facet: UnderstandingFacet
     verdict: Literal["covered", "partial", "contradicted", "unknown"]
-    attributed_to: Literal["learner", "model", "unknown"] = "learner"
+    attributed_to: Literal["learner", "model", "unknown"] = "unknown"
+    evidence_quote: str | None = Field(default=None, max_length=1000, description="本轮 user_answer 中学员本人解释该维度的连续原话，不能只引用选项或术语")
     hint_exposure: HintExposure | None = None
     quote_only: bool = False
 
@@ -92,8 +94,8 @@ class PracticeResultArguments(BaseModel):
     verdict: Literal["correct", "partial", "wrong"]
     concept: str | None = Field(default=None, max_length=80)
     chapter_id: int | None = Field(default=None, gt=0)
-    reference_answer: str | None = Field(default=None, max_length=1000)
-    reference_quote: str | None = Field(default=None, max_length=1000)
+    reference_answer: str | None = Field(default=None, max_length=1000, description="教材核对时摘自 reference_quote 的答案片段")
+    reference_quote: str | None = Field(default=None, max_length=1000, description="已绑定章节中包含各项判据的连续原文")
     confidence: Literal["high", "low"] = "low"
     # Optional G2 D05-D07 open-ended L1/L1.5 fields (safe defaults when omitted).
     mode: OpenLearningMode | None = None
@@ -104,7 +106,7 @@ class PracticeResultArguments(BaseModel):
     rubric_points: list[RubricPointArgument] | None = None
     facets: list[FacetObservationArgument] | None = None
     hint_exposure: HintExposure = "unknown"
-    misconception_key: str | None = Field(default=None, max_length=120)
+    misconception_key: str | None = Field(default=None, max_length=120, description="同一机制误解沿用同一短名，例如 concat_instead_of_sum；缺少具体解释时省略")
     dimension: str | None = Field(default=None, max_length=80)
     attempt_id: str | None = Field(default=None, max_length=128)
     turn_seq: int | None = Field(default=None, ge=0)
@@ -144,6 +146,72 @@ class ResolvedOpenConcept:
 
 def _text(value: str | None) -> str:
     return " ".join((value or "").split())
+
+
+_CHOICE_WORDS = re.compile(
+    r"我|认为|觉得|猜|的|正确|最终|答案|应该|就是|是|选项|选择|选|第|个|项|吧|了|为|答|这道题|这题|"
+    r"\b(?:i|think|choose|pick|my|the|correct|final|answer|is|option|choice|and|or)\b",
+    re.IGNORECASE,
+)
+_QUOTE_PREFIX = re.compile(r"^(?:原文|教材|书中|题目|你)(?:里|上)?(?:写着|说过|说|写道|指出|是)?[：:\s]*")
+
+
+def _substantive_answer(text: str, chapter_text: str, prompt: str) -> bool:
+    """Reject non-explanations even when the tool calls them learner reasoning."""
+    normalized = unicodedata.normalize("NFKC", text)
+    compact = re.sub(r"[\W_]", "", normalized)
+    if len(compact) < 5:
+        return False
+    if re.fullmatch(r"[\W_a-h0-9一二三四五六七八九]*", _CHOICE_WORDS.sub("", normalized), re.IGNORECASE):
+        return False
+    excerpt = _QUOTE_PREFIX.sub("", text).strip(" \"'“”‘’《》「」.。!！")
+    if re.fullmatch(r"[a-zA-Z0-9_]+", unicodedata.normalize("NFKC", excerpt)):
+        return False
+    return excerpt not in chapter_text and excerpt not in prompt
+
+
+def learner_facet_quote(
+    answer: str | None, facet: dict[str, Any], *, chapter_text: str = "", prompt: str = "",
+) -> str | None:
+    """Only an explicitly attributed, substantive span of this answer is evidence."""
+    if facet.get("attributed_to") != "learner" or facet.get("quote_only") or facet.get("keyword_only"):
+        return None
+    raw = facet.get("evidence_quote")
+    if not all(isinstance(value, str) for value in (raw, answer, chapter_text, prompt)):
+        return None
+    quote = _text(raw)
+    if not quote or quote not in answer or not _substantive_answer(quote, chapter_text, prompt):
+        return None
+    return quote
+
+
+def _rubric_inputs(
+    body: PracticeResultArguments, verified_quote: str, chapter_id: int | None,
+) -> list[RubricPointInput]:
+    """Validate every criterion separately; a real sibling never grounds a fabricated one."""
+    source = f"chapter:{chapter_id}" if chapter_id is not None else None
+    points = body.rubric_points
+    if not points:
+        status = {"wrong": "contradicted", "partial": "partial", "correct": "covered"}[body.verdict]
+        answer = _text(body.reference_answer)
+        grounded = len(re.sub(r"[\W_]", "", answer)) >= 2 and answer in verified_quote
+        return [RubricPointInput(
+            point_id="core", label=answer, raw_status=status, has_source_grounding=grounded,
+            source_ref=source if grounded else None, quote_only=body.quote_only, keyword_only=body.keyword_only,
+        )]
+    inputs = []
+    for point in points:
+        label = _text(point.label)
+        grounded = (
+            point.has_source_grounding is not False and point.source_ref in (None, source)
+            and len(re.sub(r"[\W_]", "", label)) >= 2 and label in verified_quote
+        )
+        inputs.append(RubricPointInput(
+            point_id=point.point_id, label=label, raw_status=point.status, has_source_grounding=grounded,
+            source_ref=source if grounded else None, quote_only=point.quote_only or body.quote_only,
+            keyword_only=point.keyword_only or body.keyword_only,
+        ))
+    return inputs
 
 
 def _parse_utc_datetime(value: datetime | str | None) -> datetime | None:
@@ -727,7 +795,7 @@ def _feedback(event: LearningEvent) -> dict[str, Any]:
         "criterion_version": data.get("criterion_version"),
         "mode": data.get("mode"),
         "outcome": data.get("outcome"),
-        "durable_diagnostic_allowed": bool(data.get("durable_diagnostic_allowed", False)),
+        "durable_diagnostic_allowed": bool(data.get("durable_diagnostic_allowed") and not data.get("revoked")),
         "misconception_key": data.get("misconception_key"),
         "dimension": data.get("dimension"),
         "covered_points": list(data.get("covered_points") or ()),
@@ -905,22 +973,15 @@ async def record_coach_practice_result(
     quote = _text(body.reference_quote)
     chapter_text = _text(chapter.content) if chapter is not None else ""
     ref_answer = _text(body.reference_answer)
-    # An exact quotation grounds the feedback, not the model's answer key or
-    # whether the learner answered unaided. Keep the event out of direct evidence.
-    quote_verified = bool(chapter and quote and len(quote) >= 4 and quote in chapter_text)
-    grounded = bool(quote_verified and ref_answer)
-
-    # If explicit rubric_points are supplied with an owned chapter and no fabricated quote,
-    # allow source-grounded points to determine verifiable reference availability.
-    if body.rubric_points:
-        if chapter is None or (quote and not quote_verified):
-            has_verifiable_reference = False
-        else:
-            has_verifiable_reference = bool(chapter_text) and any(
-                (pt.has_source_grounding is not False) for pt in body.rubric_points
-            )
-    else:
-        has_verifiable_reference = grounded
+    quote_verified = (
+        chapter is not None and len(re.sub(r"[\W_]", "", quote)) >= 4 and quote in chapter_text
+        and body.source_chapter_id in (None, chapter.id)
+        and conv.chapter_id in (None, chapter.id)
+        and conv.material_id in (None, chapter.material_id)
+        and effective_material_id == chapter.material_id
+    )
+    point_inputs = _rubric_inputs(body, quote if quote_verified else "", chapter.id if chapter else None)
+    has_verifiable_reference = any(pt.has_source_grounding for pt in point_inputs)
 
     # D06 mode routing strictly by task intent (never by file extension).
     mode_decision = classify_open_learning_mode(
@@ -931,102 +992,51 @@ async def record_coach_practice_result(
         file_extension=body.file_extension,
     )
 
-    # D06 L1 rubric point evaluation (omitted != wrong; quote/keyword-only != covered;
-    # exploratory reasonable disagreement never graded wrong; ungrounded stays unknown).
-    if body.rubric_points:
-        point_inputs = [
-            RubricPointInput(
-                point_id=pt.point_id,
-                label=pt.label,
-                raw_status=pt.status,
-                has_source_grounding=(
-                    has_verifiable_reference
-                    if pt.has_source_grounding is None
-                    else bool(pt.has_source_grounding and has_verifiable_reference)
-                ),
-                source_ref=pt.source_ref or (f"chapter:{chapter.id}" if chapter is not None else None),
-                quote_only=bool(pt.quote_only or body.quote_only),
-                keyword_only=bool(pt.keyword_only or body.keyword_only),
-            )
-            for pt in body.rubric_points
-        ]
-    else:
-        verdict_to_status: dict[str, RubricPointStatus] = {
-            "wrong": "contradicted",
-            "partial": "partial",
-            "correct": "covered",
-        }
-        point_inputs = [
-            RubricPointInput(
-                point_id="core",
-                label=(concept.name if concept is not None else question[:80]),
-                raw_status=verdict_to_status[body.verdict],
-                has_source_grounding=grounded,
-                source_ref=(f"chapter:{chapter.id}" if chapter is not None else None),
-                quote_only=bool(body.quote_only),
-                keyword_only=bool(body.keyword_only),
-            )
-        ]
-
+    prompt = _text(previous.content)
+    substantive = _substantive_answer(answer, chapter_text, prompt)
     l1_eval = evaluate_l1_rubric_points(
         point_inputs,
         mode=mode_decision.mode,
         has_verifiable_reference=has_verifiable_reference,
         reasonable_disagreement=bool(body.reasonable_disagreement),
+        substantive_answer=substantive,
     )
 
     # When no explicit rubric_points were passed, require high confidence + grounding
     # to emit a durable L1 outcome (preserves conservative F8 low-confidence guard).
-    durable_diagnostic_allowed = bool(l1_eval.durable_diagnostic_allowed and mapped)
+    durable_diagnostic_allowed = bool(l1_eval.durable_diagnostic_allowed and mapped and not body.revoked)
     effective_outcome = l1_eval.overall_outcome
     if not body.rubric_points and body.confidence != "high":
         durable_diagnostic_allowed = False
         effective_outcome = "unknown"
     if not mapped:
-        durable_diagnostic_allowed = False
-        if mode_decision.mode == "exploratory_open":
-            effective_outcome = "unknown"
+        effective_outcome = "unknown"
 
     now_utc = to_utc(utc_now_db())
     obs_dt = _parse_utc_datetime(body.observed_at) or now_utc
     eval_dt = _parse_utc_datetime(body.evaluated_at) or now_utc
     turn_seq = int(body.turn_seq) if body.turn_seq is not None else int(current.id)
 
-    # D06/L1.5: ONLY learner-attributed facets may be credited and persisted.
-    raw_facet_obs: list[FacetObservation] = []
-    for facet_arg in body.facets or ():
-        raw_facet_obs.append(
-            FacetObservation(
-                facet=facet_arg.facet,
-                verdict=facet_arg.verdict,
-                attributed_to=facet_arg.attributed_to,
-                event_id=attempt_id,
-                turn_seq=turn_seq,
-                observed_at=obs_dt,
-                hint_exposure=facet_arg.hint_exposure or body.hint_exposure,
-                criterion_version=body.criterion_version,
-                quote_only=bool(facet_arg.quote_only or body.quote_only),
-                revoked=bool(body.revoked),
-                attempt_id=attempt_id,
-            )
-        )
-    facet_summary = aggregate_l15_facets(raw_facet_obs)
-    learner_facets_payload = [
-        {
-            "facet": obs.facet,
-            "verdict": ("partial" if obs.verdict == "covered" and obs.quote_only else obs.verdict),
+    # The answer was already matched to this turn. Never borrow another answer
+    # from the same message, or count the assistant's example as an explanation.
+    learner_facets_payload = []
+    for facet in body.facets or ():
+        evidence = learner_facet_quote(answer, facet.model_dump(), chapter_text=chapter_text, prompt=prompt)
+        if not durable_diagnostic_allowed or evidence is None:
+            continue
+        learner_facets_payload.append({
+            "facet": facet.facet,
+            "verdict": facet.verdict,
             "attributed_to": "learner",
-            "event_id": obs.event_id,
-            "attempt_id": obs.attempt_id,
-            "turn_seq": obs.turn_seq,
-            "observed_at": to_utc_iso(obs.observed_at),
-            "hint_exposure": obs.hint_exposure,
-            "criterion_version": obs.criterion_version,
-            "quote_only": obs.quote_only,
-        }
-        for obs in raw_facet_obs
-        if obs.attributed_to == "learner"
-    ]
+            "evidence_quote": evidence,
+            "event_id": attempt_id,
+            "attempt_id": attempt_id,
+            "turn_seq": turn_seq,
+            "observed_at": to_utc_iso(obs_dt),
+            "hint_exposure": facet.hint_exposure or body.hint_exposure,
+            "criterion_version": body.criterion_version,
+            "quote_only": False,
+        })
 
     scope_key = build_open_scope_key(
         goal_id=effective_goal_id,
@@ -1042,20 +1052,12 @@ async def record_coach_practice_result(
         reason = "unmatched_concept"
     elif not has_verifiable_reference:
         reason = "unverified_reference"
+    elif not substantive:
+        reason = "insufficient_learner_evidence"
     elif not body.rubric_points and body.confidence != "high":
         reason = "low_confidence"
     else:
         reason = "ai_feedback_only"
-
-    can_bind_concept = bool(
-        concept is not None
-        and mapped
-        and (
-            (grounded and body.confidence == "high")
-            or (bool(body.rubric_points) and has_verifiable_reference and durable_diagnostic_allowed)
-            or (bool(learner_facets_payload) and mode_decision.mode == "verifiable_textbook" and has_verifiable_reference)
-        )
-    )
 
     payload = {
         "conversation_id": effective_conv_id,
@@ -1067,11 +1069,11 @@ async def record_coach_practice_result(
         "verdict": body.verdict,
         "answer_start": start,
         "answer_end": end,
-        "concept_id": int(concept.id) if can_bind_concept else None,
+        "concept_id": int(concept.id) if durable_diagnostic_allowed else None,
         "concept_name": concept.name if concept is not None else None,
         "concept_resolution_source": resolved_concept.resolution_source,
         "assessment_source": "coach_ai",
-        "assessment_version": "coach-practice-v2",
+        "assessment_version": "coach-practice-v3",
         "evidence_tier": COACH_L1_EVIDENCE_TIER,
         "hint_exposure": body.hint_exposure,
         "verification": "unverified",
@@ -1108,7 +1110,7 @@ async def record_coach_practice_result(
             for pt in l1_eval.points
         ],
         "facets": learner_facets_payload,
-        "ignored_model_facets": int(facet_summary.ignored_model_attributed_count),
+        "ignored_model_facets": sum(f.attributed_to == "model" for f in body.facets or ()),
         "scope_key": scope_key,
         "goal_id": effective_goal_id,
         "material_id": effective_material_id,

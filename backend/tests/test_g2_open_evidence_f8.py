@@ -27,6 +27,7 @@ from app.models.progress import OutputEvaluation
 from app.models.question import Question, ReviewSchedule
 from app.models.user import User
 from app.services.adaptive_teaching_service import teaching_move
+from app.services.classroom_interleaving_service import evaluate_concept_review_triage
 from app.services.coach_answer_feedback import (
     record_coach_practice_result,
     resolve_concept_for_open_turn,
@@ -201,7 +202,7 @@ class G2OpenEvidenceF8Tests(unittest.IsolatedAsyncioTestCase):
                     "concept": "点积",
                     "chapter_id": self.chapter_id,
                     "reference_answer": "对应分量相乘再求和得到标量；正交向量点积为零。",
-                    "reference_quote": "点积是对应分量相乘再求和，结果是一个标量",
+                    "reference_quote": "点积是对应分量相乘再求和，结果是一个标量；两个正交向量的点积为零。",
                     "confidence": "high",
                     "hint_exposure": "none",
                     "misconception_key": "dot_product_returns_vector",
@@ -210,8 +211,8 @@ class G2OpenEvidenceF8Tests(unittest.IsolatedAsyncioTestCase):
                     "observed_at": t0 + timedelta(minutes=1),
                     "evaluated_at": t0 + timedelta(minutes=1, seconds=5),
                     "rubric_points": [
-                        {"point_id": "scalar_sum", "label": "分量相乘再求和得标量", "status": "contradicted"},
-                        {"point_id": "orthogonal_zero", "label": "正交向量点积为零", "status": "omitted"},
+                        {"point_id": "scalar_sum", "label": "分量相乘再求和，结果是一个标量", "status": "contradicted"},
+                        {"point_id": "orthogonal_zero", "label": "正交向量的点积为零", "status": "omitted"},
                     ],
                 },
             )
@@ -245,7 +246,7 @@ class G2OpenEvidenceF8Tests(unittest.IsolatedAsyncioTestCase):
                     "concept": "dot product",
                     "chapter_id": self.chapter_id,
                     "reference_answer": "对应分量相乘再求和得到标量；正交向量点积为零。",
-                    "reference_quote": "点积是对应分量相乘再求和，结果是一个标量",
+                    "reference_quote": "点积是对应分量相乘再求和，结果是一个标量；两个正交向量的点积为零。",
                     "confidence": "high",
                     "hint_exposure": "light",
                     "misconception_key": "dot_product_returns_vector",
@@ -254,8 +255,8 @@ class G2OpenEvidenceF8Tests(unittest.IsolatedAsyncioTestCase):
                     "observed_at": t0 + timedelta(minutes=4),
                     "evaluated_at": t0 + timedelta(minutes=4, seconds=5),
                     "rubric_points": [
-                        {"point_id": "scalar_sum", "label": "分量相乘再求和得标量", "status": "contradicted"},
-                        {"point_id": "orthogonal_zero", "label": "正交向量点积为零", "status": "omitted"},
+                        {"point_id": "scalar_sum", "label": "分量相乘再求和，结果是一个标量", "status": "contradicted"},
+                        {"point_id": "orthogonal_zero", "label": "正交向量的点积为零", "status": "omitted"},
                     ],
                 },
             )
@@ -289,7 +290,7 @@ class G2OpenEvidenceF8Tests(unittest.IsolatedAsyncioTestCase):
 
             # Round 3: core covered with omitted boundary + model-attributed facet ignored -> fade_support
             turn3 = await self._add_practice_turn(
-                db, conv_id=self.conv_id, answer="点积是对应分量相乘再求和，结果是一个标量。",
+                db, conv_id=self.conv_id, answer="先把两个向量相同位置的数相乘，再把乘积加起来就得到一个标量。",
             )
             res3 = await record_coach_practice_result(
                 db,
@@ -298,12 +299,12 @@ class G2OpenEvidenceF8Tests(unittest.IsolatedAsyncioTestCase):
                 turn3,
                 {
                     "question": "请解释点积的计算方法和几何边界。",
-                    "user_answer": "点积是对应分量相乘再求和，结果是一个标量。",
+                    "user_answer": "先把两个向量相同位置的数相乘，再把乘积加起来就得到一个标量。",
                     "verdict": "partial",
                     "concept": "点积",
                     "chapter_id": self.chapter_id,
                     "reference_answer": "对应分量相乘再求和得到标量；正交向量点积为零。",
-                    "reference_quote": "点积是对应分量相乘再求和，结果是一个标量",
+                    "reference_quote": "点积是对应分量相乘再求和，结果是一个标量；两个正交向量的点积为零。",
                     "confidence": "high",
                     "hint_exposure": "none",
                     "attempt_id": "f8-att-3",
@@ -311,11 +312,12 @@ class G2OpenEvidenceF8Tests(unittest.IsolatedAsyncioTestCase):
                     "observed_at": t0 + timedelta(minutes=7),
                     "evaluated_at": t0 + timedelta(minutes=7, seconds=5),
                     "rubric_points": [
-                        {"point_id": "scalar_sum", "label": "分量相乘再求和得标量", "status": "covered"},
-                        {"point_id": "orthogonal_zero", "label": "正交向量点积为零", "status": "omitted"},
+                        {"point_id": "scalar_sum", "label": "分量相乘再求和，结果是一个标量", "status": "covered"},
+                        {"point_id": "orthogonal_zero", "label": "正交向量的点积为零", "status": "omitted"},
                     ],
                     "facets": [
-                        {"facet": "mechanism", "verdict": "covered", "attributed_to": "learner"},
+                        {"facet": "mechanism", "verdict": "covered", "attributed_to": "learner",
+                         "evidence_quote": "再把乘积加起来就得到一个标量"},
                         {"facet": "conditions", "verdict": "covered", "attributed_to": "model"},
                     ],
                 },
@@ -470,7 +472,7 @@ class G2OpenEvidenceF8Tests(unittest.IsolatedAsyncioTestCase):
                         "verdict": "wrong",
                         "concept": "注意力机制",
                         "chapter_id": free_ch.id,
-                        "reference_answer": "通过查询与键点积缩放后经 softmax 得到权重。",
+                        "reference_answer": "查询与键的点积缩放后经 softmax 归一化",
                         "reference_quote": "查询与键的点积缩放后经 softmax 归一化",
                         "confidence": "high",
                         "attempt_id": f"free-att-{idx}",
@@ -662,6 +664,177 @@ class G2OpenEvidenceF8Tests(unittest.IsolatedAsyncioTestCase):
     # ------------------------------------------------------------------
     # D06: Exploratory Open Mode, Quote/Keyword Downgrade, Omitted != Wrong, Ungrounded
     # ------------------------------------------------------------------
+    async def test_d19_real_explanations_trigger_repair_then_clarification_and_revocations_recompute(self):
+        scope = f"goal:{self.goal_id}"
+        async with self.sessions() as db:
+            async def assess(index, answer, *, correct=False, attribution="learner", quote=None,
+                             facet="mechanism", hint="none", key="concat_instead_of_sum"):
+                turn = await self._add_practice_turn(db, conv_id=self.conv_id, answer=answer)
+                observation = {"facet": facet, "verdict": "covered" if correct else "contradicted",
+                               "evidence_quote": answer if quote is None else quote}
+                if attribution:
+                    observation["attributed_to"] = attribution
+                return await record_coach_practice_result(db, self.uid, self.conv_id, turn, {
+                    "question": "请解释点积的计算方法和几何边界。", "user_answer": answer,
+                    "concept_id": self.concept_id, "chapter_id": self.chapter_id, "goal_id": self.goal_id,
+                    "reference_quote": "点积是对应分量相乘再求和，结果是一个标量",
+                    "reference_answer": "对应分量相乘再求和", "confidence": "high",
+                    "attempt_id": f"d19-{index}", "observed_at": self.base_now + timedelta(minutes=index),
+                    "hint_exposure": hint, "verdict": "correct" if correct else "wrong",
+                    "misconception_key": None if correct else key, "facets": [observation],
+                })
+
+            async def triage(*, at=None, target=scope, owner=self.uid):
+                return await evaluate_concept_review_triage(
+                    db, owner, concept_id=self.concept_id, scope_key=target,
+                    now=at or self.base_now + timedelta(minutes=30), tz_name="Asia/Shanghai",
+                )
+
+            await assess(1, "把两个向量拼在一起，结果应该是更长的向量。")
+            self.assertEqual((await triage())["triage"], "normal")
+            for i, options in enumerate([{"attribution": None}, {"attribution": "model"}, {"quote": ""},
+                                         {"quote": "它们应该首尾拼接"}, {"facet": "conditions"},
+                                         {"hint": "unknown"}, {"key": "different_error"}], 2):
+                await assess(i, f"我把两个向量接起来得到一个向量，第{i}次尝试。", **options)
+                self.assertEqual((await triage())["triage"], "normal", options)
+
+            second = await assess(10, "分量应该按原顺序首尾相接，所以结果还是向量。")
+            repair = await triage()
+            self.assertEqual(repair["triage"], "repair")
+            self.assertEqual(repair["basis_attempt_ids"], ["d19-1", "d19-10"])
+            self.assertTrue(repair["temporarily_pause_repetitive_flashcards"])
+            self.assertEqual((await triage(target=f"material:{self.mat_id}"))["triage"], "normal")
+            self.assertEqual((await triage(owner=self.other_uid))["triage"], "normal")
+            self.assertTrue((await triage(at=self.base_now + timedelta(hours=7)))["expired_to_normal"])
+            for i, options in enumerate([{"quote": ""}, {"attribution": None}, {"facet": "conditions"}], 11):
+                await assess(i, "两个向量正交时才得到零。", correct=True, **options)
+                self.assertEqual((await triage())["triage"], "repair")
+
+            fixed = await assess(15, "不是把分量拼起来，而是把各对分量的乘积相加，所以得到一个数。", correct=True)
+            self.assertEqual((await triage())["reason"], "repaired_explained_key_difference")
+            await revoke_coach_practice_evidence(db, self.uid, event_id=fixed["event_id"])
+            self.assertEqual((await triage())["triage"], "repair")
+            await revoke_coach_practice_evidence(db, self.uid, event_id=second["event_id"])
+            self.assertEqual((await triage())["triage"], "normal")
+            await self._assert_no_l2_or_fsrs_writes(db)
+
+    async def test_d19_triage_filters_before_loading_history_and_requires_answer_quotes(self):
+        scope = f"material:{self.mat_id}"
+        async with self.sessions() as db:
+            for i in range(180):
+                db.add(LearningEvent(
+                    user_id=self.uid, event_type="practice.answered", source="coach_chat",
+                    timestamp=to_db_utc(self.base_now - timedelta(days=60 if i < 120 else 0)),
+                    event_data={"scope_key": scope if i < 150 else "goal:111",
+                                "concept_id": self.concept_id if i < 120 or i >= 150 else 999,
+                                "hint_exposure": "none", "misconception_key": "fake"},
+                ))
+            for i, facet in enumerate([{}, {"attributed_to": "model"}, {"attributed_to": "learner", "evidence_quote": ""}]):
+                db.add(LearningEvent(
+                    user_id=self.uid, event_type="practice.answered", source="coach_chat",
+                    timestamp=to_db_utc(self.base_now), event_data={
+                        "attempt_id": f"empty-{i}", "scope_key": scope, "concept_id": self.concept_id,
+                        "user_answer": "", "hint_exposure": "none", "durable_diagnostic_allowed": True,
+                        "outcome": "contradicted", "misconception_key": "concat", "explicit_non_understanding": True,
+                        "has_corroborating_explanation_evidence": True, "rubric_points": [{}],
+                        "facets": [{"facet": "mechanism", "verdict": "contradicted", **facet}],
+                    },
+                ))
+            await db.flush()
+            loaded = []
+            event.listen(db.sync_session, "loaded_as_persistent", lambda _, row: loaded.append(row))
+            result = await evaluate_concept_review_triage(db, self.uid, concept_id=self.concept_id,
+                                                          scope_key=scope, now=self.base_now)
+            self.assertLessEqual(len(loaded), 3)
+            self.assertEqual(result["triage"], "normal")
+
+    async def test_d06_only_learner_reason_in_this_answer_can_support_a_facet(self) -> None:
+        answer = "对应位置的数先相乘，把这些积加起来就只剩一个数。"
+        reason = "把这些积加起来就只剩一个数"
+        async with self.sessions() as db:
+            turn = await self._add_practice_turn(db, conv_id=self.conv_id, answer=answer + "第二题：两向量垂直时结果为零。")
+            result = await record_coach_practice_result(db, self.uid, self.conv_id, turn, {
+                "question": "请解释点积的计算方法和几何边界。", "user_answer": answer,
+                "verdict": "correct", "concept_id": self.concept_id, "chapter_id": self.chapter_id,
+                "reference_quote": "点积是对应分量相乘再求和，结果是一个标量",
+                "rubric_points": [
+                    {"point_id": "sum", "label": "对应分量相乘再求和", "status": "covered"},
+                    {"point_id": "invented", "label": "正交向量的点积为零", "status": "contradicted"},
+                ],
+                "facets": [
+                    {"facet": "mechanism", "verdict": "covered", "attributed_to": "learner", "evidence_quote": reason},
+                    {"facet": "counterexample", "verdict": "covered", "evidence_quote": reason},
+                    {"facet": "conditions", "verdict": "covered", "attributed_to": "learner",
+                     "evidence_quote": "两向量垂直时结果为零"},
+                    {"facet": "tradeoff", "verdict": "covered", "attributed_to": "learner",
+                     "evidence_quote": "权衡速度和精度"},
+                    {"facet": "tradeoff", "verdict": "covered", "attributed_to": "learner"},
+                ],
+            })
+            self.assertTrue(result["durable_diagnostic_allowed"])
+            self.assertEqual(result["covered_points"], ["sum"])
+            self.assertEqual(result["contradicted_points"], [])
+            self.assertEqual(result["rubric_points"][0]["source_ref"], f"chapter:{self.chapter_id}")
+            self.assertEqual(result["rubric_points"][1]["status"], "unknown")
+            event = await db.get(LearningEvent, result["event_id"])
+            self.assertEqual([(f["facet"], f["evidence_quote"]) for f in event.event_data["facets"]],
+                             [("mechanism", reason)])
+            await self._assert_no_l2_or_fsrs_writes(db)
+
+    async def test_d06_choice_and_unverified_points_stay_local_even_with_confident_flags(self) -> None:
+        explanation = "我先将同一位置的两个数相乘，再累加所有乘积。"
+        quote = "点积是对应分量相乘再求和，结果是一个标量"
+        point = {"point_id": "sum", "label": "对应分量相乘再求和", "status": "covered",
+                 "source_ref": f"chapter:{self.chapter_id}", "has_source_grounding": True}
+        async with self.sessions() as db:
+            for answer, reference, rubric in [
+                ("B", quote, [point]), ("我选择 B 选项。", quote, [point]),
+                ("我猜应该选Ｂ吧。", quote, [point]), ("原文写着‘对应分量相乘再求和’。", quote, [point]),
+                ("The correct answer is B.", quote, [point]), ("B、D", quote, None),
+                ("标量", quote, [point]), ("点积是对应分量相乘再求和", quote, [point]),
+                (explanation, None, [point]), (explanation, "未出现的原文", [point]),
+                (explanation, quote, [{**point, "source_ref": "missing:123"}]),
+                (explanation, quote, [{**point, "source_ref": f"chapter:{self.chapter_id + 1}"}]),
+                (explanation, quote, [{**point, "label": "点积就是向量的长度"}]),
+                (explanation, quote, [{**point, "has_source_grounding": False}]),
+            ]:
+                with self.subTest(answer=answer, reference=reference, rubric=rubric):
+                    turn = await self._add_practice_turn(db, conv_id=self.conv_id, answer=answer)
+                    result = await record_coach_practice_result(db, self.uid, self.conv_id, turn, {
+                        "question": "请解释点积的计算方法和几何边界。", "user_answer": answer,
+                        "verdict": "correct", "concept_id": self.concept_id, "chapter_id": self.chapter_id,
+                        "mode": "verifiable_textbook", "reference_quote": reference, "confidence": "high",
+                        "reference_answer": "对应分量相乘再求和", "rubric_points": rubric,
+                        "facets": [{"facet": "mechanism", "verdict": "covered", "attributed_to": "learner",
+                                    "evidence_quote": answer}],
+                    })
+                    self.assertTrue(result["recorded"])
+                    self.assertFalse(result["durable_diagnostic_allowed"])
+                    self.assertIsNone(result["concept_id"])
+                    self.assertNotIn(result["outcome"], ("covered", "contradicted"))
+                    self.assertEqual(result["covered_points"], [])
+                    self.assertEqual(result["facets"], [])
+            await self._assert_no_l2_or_fsrs_writes(db)
+
+    async def test_d06_cannot_borrow_another_owned_chapters_quote(self) -> None:
+        async with self.sessions() as db:
+            other = Chapter(material_id=self.mat_id, title="另章", content="投影的长度等于点积除以方向向量长度。")
+            db.add(other)
+            await db.flush()
+            db.add(ConceptLink(user_id=self.uid, concept_id=self.concept_id,
+                               target_type="chapter", target_id=other.id))
+            turn = await self._add_practice_turn(db, conv_id=self.conv_id)
+            result = await record_coach_practice_result(db, self.uid, self.conv_id, turn, {
+                "question": "请解释点积的计算方法和几何边界。", "user_answer": "点积返回的是一个向量。",
+                "verdict": "wrong", "concept_id": self.concept_id, "chapter_id": other.id,
+                "mode": "verifiable_textbook", "reference_quote": other.content,
+                "rubric_points": [{"point_id": "projection", "label": "点积除以方向向量长度",
+                                   "source_ref": f"chapter:{other.id}", "status": "contradicted"}],
+            })
+            self.assertEqual(result["outcome"], "unknown")
+            self.assertFalse(result["durable_diagnostic_allowed"])
+            self.assertIsNone(result["rubric_points"][0]["source_ref"])
+
     async def test_d06_exploratory_quote_keyword_omitted_and_ungrounded_guards(self) -> None:
         t0 = self.base_now
         async with self.sessions() as db:
@@ -740,14 +913,14 @@ class G2OpenEvidenceF8Tests(unittest.IsolatedAsyncioTestCase):
                     "concept": "点积",
                     "chapter_id": self.chapter_id,
                     "reference_answer": "标量与正交",
-                    "reference_quote": "点积是对应分量相乘再求和",
+                    "reference_quote": "点积是对应分量相乘再求和，结果是一个标量；两个正交向量的点积为零。",
                     "confidence": "high",
                     "attempt_id": "d06-omitted-1",
                     "turn_seq": 3,
                     "observed_at": t0 + timedelta(minutes=2),
                     "rubric_points": [
                         {"point_id": "scalar_sum", "label": "分量相乘再求和", "status": "omitted"},
-                        {"point_id": "orthogonal_zero", "label": "正交为零", "status": "omitted"},
+                        {"point_id": "orthogonal_zero", "label": "正交向量的点积为零", "status": "omitted"},
                     ],
                 },
             )
@@ -799,6 +972,7 @@ class G2OpenEvidenceF8Tests(unittest.IsolatedAsyncioTestCase):
                 },
             )
             self.assertEqual(r_quote["outcome"], "partial")
+            self.assertFalse(r_quote["durable_diagnostic_allowed"])
             self.assertEqual(r_quote["covered_points"], [])
             self.assertEqual(r_quote["rubric_points"][0]["downgraded_reason"], "quote_only_cannot_prove_understanding")
 
@@ -833,6 +1007,7 @@ class G2OpenEvidenceF8Tests(unittest.IsolatedAsyncioTestCase):
                 },
             )
             self.assertEqual(r_kw["outcome"], "partial")
+            self.assertFalse(r_kw["durable_diagnostic_allowed"])
             self.assertEqual(r_kw["covered_points"], [])
             self.assertEqual(r_kw["rubric_points"][0]["downgraded_reason"], "keyword_only_cannot_prove_understanding")
 
@@ -1224,7 +1399,7 @@ class G2OpenEvidenceF8Tests(unittest.IsolatedAsyncioTestCase):
                     "verdict": "wrong",
                     "concept": "点积",
                     "chapter_id": self.chapter_id,
-                    "reference_answer": "正交向量点积为零",
+                    "reference_answer": "正交向量的点积为零",
                     "reference_quote": "两个正交向量的点积为零",
                     "confidence": "high",
                     "dimension": "geometric_meaning",
@@ -1266,7 +1441,7 @@ class G2OpenEvidenceF8Tests(unittest.IsolatedAsyncioTestCase):
                     "concept_id": self.concept_id,
                     "source_chapter_id": self.chapter_id,
                     "source_material_id": self.mat_id,
-                    "reference_answer": "返回标量值",
+                    "reference_answer": "标量",
                     "reference_quote": "结果是一个标量",
                     "confidence": "high",
                     "source_kind": "codebase",

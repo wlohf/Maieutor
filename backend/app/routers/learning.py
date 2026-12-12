@@ -546,6 +546,15 @@ async def get_mastery_map(
     }
 
 
+def _weighted_progress(metrics: list[tuple[float | None, float]]) -> float | None:
+    # Missing evidence must not silently turn another score into the entire result.
+    active = [(value, weight) for value, weight in metrics if weight > 0]
+    if not active or any(value is None for value, _ in active):
+        return None
+    total = sum(weight for _, weight in active)
+    return round(sum(value * (weight / total) for value, weight in active), 1)
+
+
 @router.get("/progress-engine")
 async def get_progress_engine(
     include_non_textbook: bool = Query(False),
@@ -710,16 +719,19 @@ async def get_progress_engine(
         if m_quiz:
             correct_rate = round(sum(1 for r in m_quiz if r.is_correct) / len(m_quiz) * 100, 1)
 
-        # 题型掌握覆盖：按章节题型计算掌握得分后取平均
+        # Compare against v1 on the same sample, but keep manual marks out of v2.
         question_type_coverage = 0.0
+        legacy_coverage = 0.0
         if m_questions:
             chapter_type_scores: List[float] = []
+            legacy_chapter_scores: List[float] = []
             for ch in m_chapters:
                 ch_questions = questions_by_chapter.get(ch.id, [])
                 if not ch_questions:
                     continue
                 types = sorted({str(q.question_type or "unknown") for q in ch_questions})
                 type_scores: List[float] = []
+                legacy_type_scores: List[float] = []
                 for qt in types:
                     q_ids = [int(q.id) for q in ch_questions if str(q.question_type or "unknown") == qt]
                     recs = [rec for qid in q_ids for rec in quiz_by_qid.get(qid, [])]
@@ -733,18 +745,23 @@ async def get_progress_engine(
                         mastered_ratio = 1.0
 
                     attempt_factor = min(1.0, attempts / 3.0)
-                    type_score = (
-                        accuracy * 100 * 0.6
-                        + attempt_factor * 100 * 0.2
-                        + mastered_ratio * 100 * 0.2
+                    quiz_score = accuracy * 100 * 0.6 + attempt_factor * 100 * 0.2
+                    legacy_type_scores.append(quiz_score + mastered_ratio * 100 * 0.2)
+                    verified_rate = compute_wrong_question_metrics(
+                        [wq_progress_map[w.id] for w in type_wrongs]
+                    ).latest_verified_pass_rate
+                    # An empty type earns no free points for having no wrong questions.
+                    type_scores.append(
+                        quiz_score / 0.8 if verified_rate is None else quiz_score + verified_rate * 0.2
                     )
-                    type_scores.append(type_score)
 
                 if type_scores:
                     chapter_type_scores.append(sum(type_scores) / len(type_scores))
+                    legacy_chapter_scores.append(sum(legacy_type_scores) / len(legacy_type_scores))
 
             if chapter_type_scores:
                 question_type_coverage = round(sum(chapter_type_scores) / len(chapter_type_scores), 1)
+                legacy_coverage = round(sum(legacy_chapter_scores) / len(legacy_chapter_scores), 1)
 
         m_all_wrongs = [w for chapter_id in m_chapter_ids for w in all_wrongs_by_chapter.get(chapter_id, [])]
         m_wrongs = [w for chapter_id in m_chapter_ids for w in wrongs_by_chapter.get(chapter_id, [])]
@@ -774,23 +791,21 @@ async def get_progress_engine(
 
             task_execution_quality = round(task_completion_rate * 0.7 + task_type_coverage * 0.3, 1)
 
-        # 综合评分：任务计划 + 题型掌握驱动（支持前端可配置权重）
+        # v2: only actual quiz attempts enter the quiz component. Task execution
+        # stays visible separately and cannot stand in for a verified correction.
         chapter_metric = round(chapter_progress * 0.7 + chapter_completion * 0.3, 1) if chapter_known else None
-        quiz_metric = round(correct_rate * 0.6 + question_type_coverage * 0.4, 1)
-        wrong_metric = round(wrong_fix_rate * 0.7 + task_execution_quality * 0.3, 1)
-        metrics = [
+        overall = _weighted_progress([
             (chapter_metric, w_chapter),
-            (quiz_metric, w_quiz if (m_quiz or m_questions) else 0.0),
-            (wrong_metric, w_wrong if (m_wrongs or m_tasks) else 0.0),
+            (round(correct_rate * 0.6 + question_type_coverage * 0.4, 1), w_quiz if m_quiz else 0.0),
+            (m_wq_metrics.latest_verified_pass_rate, w_wrong if m_wrongs else 0.0),
             (output_score, w_output if m_evals else 0.0),
-        ]
-        active_weight = sum(w for _, w in metrics if w > 0)
-        # Preserve the chosen weights: unknown evidence is neither zero nor a
-        # reason to silently reweight a lone AI score into overall progress.
-        if active_weight <= 0 or any(value is None and weight > 0 for value, weight in metrics):
-            overall = None
-        else:
-            overall = round(sum(v * (w / active_weight) for v, w in metrics if w > 0), 1)
+        ])
+        legacy_overall = _weighted_progress([
+            (chapter_metric, w_chapter),
+            (round(correct_rate * 0.6 + legacy_coverage * 0.4, 1), w_quiz if m_questions else 0.0),
+            (round(wrong_fix_rate * 0.7 + task_execution_quality * 0.3, 1), w_wrong if (m_wrongs or m_tasks) else 0.0),
+            (output_score, w_output if m_evals else 0.0),
+        ])
 
         structure = {}
         if profile and profile.structure_json:
@@ -836,6 +851,11 @@ async def get_progress_engine(
                 "task_execution_quality": task_execution_quality,
                 "output_quality": output_score,
                 "overall_progress": overall,
+                "legacy_progress": {
+                    "version": "progress-marked-v1",
+                    "overall_progress": legacy_overall,
+                    "question_type_coverage": legacy_coverage,
+                },
                 "chapter_items": chapter_items,
                 "structure": structure,
             }
@@ -847,6 +867,7 @@ async def get_progress_engine(
 
     return {
         "total_progress": total_progress,
+        "progress_version": "progress-verified-v2",
         "material_count": len(materials_out),
         "weights": {
             "chapter": w_chapter,

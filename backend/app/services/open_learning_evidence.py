@@ -222,6 +222,7 @@ def evaluate_l1_rubric_points(
     mode: OpenLearningMode = "verifiable_textbook",
     has_verifiable_reference: bool = True,
     reasonable_disagreement: bool = False,
+    substantive_answer: bool = True,
 ) -> L1EvaluationResult:
     """Evaluate L1 rubric points while strictly enforcing D06 invariants.
 
@@ -272,6 +273,7 @@ def evaluate_l1_rubric_points(
 
     evaluated_list: list[EvaluatedRubricPoint] = []
     grounded_count = 0
+    has_learner_evidence = False
 
     for point in points:
         if not has_verifiable_reference or not point.has_source_grounding:
@@ -298,6 +300,12 @@ def evaluate_l1_rubric_points(
         elif status == "covered" and point.keyword_only:
             status = "partial"
             downgraded_reason = "keyword_only_cannot_prove_understanding"
+        elif status in ("covered", "partial", "contradicted"):
+            if not substantive_answer or point.quote_only or point.keyword_only:
+                status = "unknown"
+                downgraded_reason = "insufficient_learner_evidence"
+            else:
+                has_learner_evidence = True
 
         # Strict invariant: omitted != contradicted.
         counts_as_error = status == "contradicted"
@@ -365,7 +373,7 @@ def evaluate_l1_rubric_points(
         mode=mode,
         points=tuple(evaluated_list),
         overall_outcome=overall,
-        durable_diagnostic_allowed=durable_allowed,
+        durable_diagnostic_allowed=durable_allowed and has_learner_evidence,
         covered_point_ids=covered,
         omitted_point_ids=omitted,
         contradicted_point_ids=contradicted,
