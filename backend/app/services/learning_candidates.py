@@ -86,7 +86,7 @@ async def due_candidate(db, uid, now, material_ids=None):
     return None, counts
 
 
-async def chapter_candidate(db, uid, material_ids=None):
+async def chapter_candidate(db, uid, material_ids=None, *, newer_than=None):
     """Prefer the last valid stop, then an active discussion or an unstarted roadmap chapter."""
     if material_ids is not None and not material_ids:
         return None
@@ -97,7 +97,9 @@ async def chapter_candidate(db, uid, material_ids=None):
         owned.append(Material.id.in_(material_ids))
     current = (await db.execute(select(state, Chapter.title, Material.id, Material.title)
         .join(Chapter, Chapter.id == state.chapter_id).join(Material, Material.id == Chapter.material_id)
-        .where(*owned, state.user_id == uid, or_(state.last_conversation_id.is_(None),
+        .where(*owned, state.user_id == uid,
+               *([state.updated_at > newer_than] if newer_than is not None else []),
+               or_(state.last_conversation_id.is_(None),
             select(conv.id).where(conv.user_id == uid, conv.is_archived.is_(False),
                 conv.id == state.last_conversation_id, conv.chapter_id == state.chapter_id).exists()))
         .order_by(state.updated_at.desc(), state.id.desc()).limit(1))).first()
@@ -111,6 +113,10 @@ async def chapter_candidate(db, uid, material_ids=None):
         if not stop and checkpoint.pending_checks:
             stop = str(checkpoint.pending_checks[0])
         reason = f"上次学到：{stop}" if stop else f"接着《{material}》的进度往下学。"
+    elif newer_than is not None:
+        # The caller already has a verified conversation. A pin, a rename or
+        # merely importing another book does not constitute a newer stop.
+        return None
     else:
         chat = (await db.execute(select(conv.id, Chapter.id, Chapter.title, Material.id)
             .join(Chapter, Chapter.id == conv.chapter_id).join(Material, Material.id == Chapter.material_id)

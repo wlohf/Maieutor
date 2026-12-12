@@ -13,7 +13,7 @@ from test_proactive_coach_v2 import policy
 from app.models.coach import CoachNudge
 from app.models.chat import ChatConversation, ChatMessage
 from app.models.anki import AnkiCard
-from app.models.material import Chapter, Material
+from app.models.material import Chapter, ChapterLearningState, Material
 from app.models.concept import Concept, ConceptEdge
 from app.models.goal import Goal, Task
 from app.models.learning_event import LearningEvent
@@ -24,7 +24,7 @@ from app.models.session import StudySession
 from app.schemas.learning_handoff import HandoffSave
 from app.services.learning_focus_service import resolve_learning_focus, LearningScopeNotFound
 from app.services.learning_handoff_service import save_handoff
-from app.services.handoff_refinement import prepare_handoff
+from app.services.handoff_refinement import apply_chat_instruction, prepare_handoff
 from app.services.learning_session_context import build_learning_session_context
 from app.services.mcp_today_brief_service import get_today_brief, MAX_CARD_CHARS
 from app.services.today_primary_action_service import resolve_today_primary_action
@@ -129,6 +129,44 @@ async def test_unbound_handoff_beats_unrelated_first_chapter_everywhere(site):
         launches = (await db.scalars(select(LearningEvent).where(LearningEvent.event_type == "learning.action_started"))).all()
         assert len(launches) == 1
     assert launches[0].event_data == {"action_id": card["action_id"], "target_type": "conversation", "target_id": 77}
+
+
+async def test_long_return_keeps_position_without_replaying_expired_instructions(site, clock):
+    now = clock.now()
+    async with site.sessions.begin() as db:
+        book = Material(user_id=1, title="Other material")
+        db.add(book)
+        await db.flush()
+        chapter = Chapter(material_id=book.id, title="Unrelated first chapter")
+        db.add_all([chapter, ChatConversation(id=77, user_id=1, title="Dot product", updated_at=now)])
+        await db.flush()
+        db.add(ChatMessage(conversation_id=77, role="user", content="Explain dot product", created_at=now))
+        await db.flush()
+        handoff = await prepare_handoff(db, 1, conversation_id=77, now=now)
+        await apply_chat_instruction(db, 1, handoff, "明天先做旧项目", now=now)
+    async with site.sessions() as db:
+        for days in (1, 3, 4, 7, 30):
+            later = now + timedelta(days=days)
+            ctx = await build_learning_session_context(db, 1, topic="接着学", now=later)
+            assert ctx["action_route"] == "/conversations/77"
+            if days > 3:
+                assert "旧项目" not in json.dumps(ctx, ensure_ascii=False)
+                assert "teaching_resume" not in ctx
+                assert "Dot product" in ctx["lesson_plan"]["focus"]
+    async with site.sessions.begin() as db:
+        db.add(ChapterLearningState(user_id=1, chapter_id=chapter.id, current_stop_point="New stop",
+                                    updated_at=now + timedelta(days=5)))
+    async with site.sessions.begin() as db:
+        later = now + timedelta(days=7)
+        action = (await resolve_today_primary_action(db, 1, now=later))["primary_action"]
+        assert action["meta"]["chapter_id"] == chapter.id
+        explicit = await build_learning_session_context(db, 1, conversation_id=77, topic="接着学", now=later)
+        assert explicit["action_route"] == "/conversations/77"
+        (await db.get(ChatConversation, 77)).is_archived = True
+    async with site.sessions() as db:
+        with pytest.raises(LearningScopeNotFound):
+            await build_learning_session_context(db, 1, conversation_id=77, topic="接着学", now=later)
+        assert (await resolve_today_primary_action(db, 1, now=later))["primary_action"]["meta"]["chapter_id"] == chapter.id
 
 
 async def test_incidental_chat_cannot_displace_blocking_work_but_can_resume_in_place(site, bank, clock):

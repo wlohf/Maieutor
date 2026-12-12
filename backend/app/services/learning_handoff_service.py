@@ -283,6 +283,17 @@ def _handoff_material_goal(goals, material_id, title) -> Goal | None:
     return matches[0] if len(matches) == 1 else None
 
 
+async def conversation_position(db: AsyncSession, uid: int, cid: int, now: datetime):
+    """Recover location from an owned live conversation, not its dated instructions."""
+    from app.models.chat import ChatConversation
+
+    row = (await db.execute(_handoff_conversations(uid).where(ChatConversation.id == cid)
+                            .add_columns(_handoff_activity_at().label("activity_at")))).first()
+    if row is None or row.activity_at is None or row.activity_at > now:
+        return None
+    return row
+
+
 def _active_handoff_goals(uid: int):
     from app.models.material import Material
 

@@ -21,7 +21,7 @@ from app.services.learning_recommendation_service import compute_active_focus
 from app.models.material import Chapter
 from app.services.handoff_refinement import current_handoff
 from app.services.learning_candidates import chapter_candidate, due_candidate, goal_material_ids
-from app.services.learning_handoff_service import resolve_handoff_scope
+from app.services.learning_handoff_service import conversation_position, resolve_handoff_scope
 from app.services.outcome_service import live_retest_question, retest_readiness
 from app.services.coach_redline_service import guard_generated_copy
 from app.services.learning_friction_service import evaluate_commitment_friction
@@ -266,6 +266,7 @@ async def resolve_learning_focus(db: AsyncSession, user_id: int, *, goal_id: int
         active = await compute_active_focus(db, user_id, moment)
         goals.sort(key=lambda g: g.id not in active["goal_ids"])
         checkpoint = recent_cid = None
+        position = None
         if goal_id is None and task_id is None:
             recent_goal, recent_cid = await resolve_handoff_scope(db, user_id, conversation_id=conversation_id)
             if conversation_id is not None and recent_goal:
@@ -276,6 +277,8 @@ async def resolve_learning_focus(db: AsyncSession, user_id: int, *, goal_id: int
                     if recent_goal:
                         goals.sort(key=lambda g: g.id != recent_goal.id)
                 else:
+                    if checkpoint and not recent_goal and (conversation_id is not None or not goals):
+                        position = await conversation_position(db, user_id, recent_cid, moment)
                     checkpoint = None
         task = None
         if task_id is not None:
@@ -366,6 +369,17 @@ async def resolve_learning_focus(db: AsyncSession, user_id: int, *, goal_id: int
                     primary["conversation_id"] = int(checkpoint["scope_key"].split(":")[1])
                 elif checkpoint["continue_route"].startswith("/conversations/"):
                     primary["conversation_id"] = int(checkpoint["continue_route"].split("/")[-1])
+            elif position is not None and (local_chat or not review):
+                newer = None if local_chat else await chapter_candidate(
+                    db, user_id, materials, newer_than=position.activity_at)
+                if newer:
+                    primary.update(newer)
+                else:
+                    primary.update(kind="continue_chapter", conversation_id=position.id,
+                        title=_label(position.title or position.chapter_title or "上次的学习对话"),
+                        label="继续学习", reason="先回到上次的问题，从这里继续。",
+                        evidence_label="上次学习位置", route=f"/conversations/{position.id}")
+                    materials = []
             elif local_chat:
                 primary.update(kind="answer_question", title="继续当前对话", reason="从当前问题接着聊。",
                                label="继续对话", conversation_id=conversation_id,
