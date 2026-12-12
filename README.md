@@ -167,6 +167,8 @@
 > 请针对 Maieutor 运行完整质量检查：在 backend/ 用虚拟环境跑 pytest 回归测试；在 frontend/ 依次运行 tsc --noEmit、vitest、npm run i18n:audit、npm run css:audit 和 vite build，汇总任何报错并修复。
 > ```
 
+后端全量回归请在 Git 克隆目录或独立 worktree 中运行。记忆评测会用 `git rev-parse HEAD` 核对基线，直接在 `git archive` 解压目录运行会因缺少提交信息而失败。
+
 ### 场景四：Windows 桌面版（免环境双击安装）
 
 前往 [GitHub Releases](https://github.com/wlohf/Maieutor/releases/latest) 下载最新的 **`Maieutor-Setup-x.y.z.exe`** 安装包，双击即可本地运行（内置 SQLite 与后端服务，无需安装 Python / Node.js / Docker）。
