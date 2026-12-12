@@ -170,14 +170,14 @@ async def additional_rule_candidates(db: AsyncSession, user_id: int, now: dateti
     candidates: list[dict[str, Any]] = []
     goal_ids = [int(g.id) for g in goals]
     from app.models.outcome import OutcomeRetest
-    from app.services.outcome_service import retest_readiness
+    from app.services.outcome_service import live_retest_question, retest_readiness
     retests = await db.scalars(select(OutcomeRetest).join(Goal, Goal.id == OutcomeRetest.goal_id)
         .where(OutcomeRetest.user_id == user_id, Goal.user_id == user_id,
                Goal.status == "active", OutcomeRetest.status.in_(("scheduled", "needs_question")))
         .order_by(OutcomeRetest.id))
     for row in retests:
         readiness = await retest_readiness(db, row, today=day)
-        if readiness["ready"] and not readiness["pending_remediation"]:
+        if readiness["ready"] and not readiness["pending_remediation"] and await live_retest_question(db, row):
             candidates.append(_candidate(
                 f"retest_ready:{row.id}", "retest_ready", "learning.priority_detected",
                 "补学已完成，可以进行独立复测", [f"retest:{row.id}"],

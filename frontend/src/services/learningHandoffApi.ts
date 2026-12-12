@@ -25,6 +25,9 @@ export interface AutoDailyHandoffResponse {
   goal_id: number | null
   goal_title: string | null
   continue_route: string
+  action_id?: string
+  action_label?: string | null
+  refining?: boolean
   handoff: HandoffContent | null
 }
 

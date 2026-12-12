@@ -70,10 +70,14 @@ function DailyHandoff({ owner }: { owner: number | undefined }) {
     queryKey,
     queryFn: () => getAutoDailyHandoff(false),
     staleTime: 60_000,
-    refetchOnWindowFocus: false,
+    refetchOnWindowFocus: true,
+    refetchInterval: query => query.state.data?.refining && !editing && !busy ? 60_000 : false,
   })
 
   const latest = autoQuery.data
+  useEffect(() => {
+    if (latest?.action_id) void qc.invalidateQueries({ queryKey: ['today', 'primary-action', owner] })
+  }, [latest?.action_id, owner, qc])
   // Keep the draft with its original card even if the active scope or study day changes.
   const moved = draft && (!latest?.handoff || !sameHandoff(draft.source, latest))
   const data = moved ? draft?.source : latest
@@ -226,7 +230,7 @@ function DailyHandoff({ owner }: { owner: number | undefined }) {
             disabled={editing || busy === 'restore'}
             onClick={() => navigate(data.continue_route || '/')}
           >
-            {tr('直接续学')}
+            {tr(data.action_label || '直接续学')}
           </Button>
         </div>
       </header>

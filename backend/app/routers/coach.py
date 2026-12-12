@@ -414,12 +414,7 @@ async def get_next_coach_action(
         raise HTTPException(404, "学习目标或任务不存在") from exc
 
     primary = focus["primary_focus"]
-    result = {key: primary[key] for key in ("kind", "reason", "label", "route")}
-    # Keep the legacy inspector's failed-assessment destination. The new focus
-    # API (and MCP) expose the exact first-party practice deep link.
-    if primary["kind"] == "review_failed_retest" and primary["goal_id"]:
-        result["route"] = f"/roadmap?view=goal:{primary['goal_id']}"
-    return result
+    return {key: primary[key] for key in ("kind", "reason", "label", "route", "action_id")}
 
 
 @router.get("/focus")

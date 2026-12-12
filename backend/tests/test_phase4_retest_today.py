@@ -352,5 +352,5 @@ async def test_t42_today_primary_action_strict_priority_and_auto_handoff(db_fact
         res_due = await resolve_today_primary_action(db, user_id, now=now)
         assert res_due["primary_action"]["kind"] == "due_retest"
         assert res_due["primary_action"]["cta"] == "用 3 分钟完成复测"
-        assert res_due["primary_action"]["route"] == "/review?start=1"
+        assert res_due["primary_action"]["route"] == f"/review?start=1&task_id={res_due['primary_action']['meta']['review_id']}"
         assert "可变默认参数和闭包晚绑定" in res_due["primary_action"]["handoff"]

@@ -61,7 +61,7 @@ async def test_coach_owner_scope_overdue_and_retest_readiness(connector_api):
     reply = await api.client.get(url, headers=login(), params={"goal_id": goal})
     assert reply.status_code == 200, reply.text
     assert reply.json()["kind"] == "continue_task"
-    assert reply.json()["route"] == f"/roadmap?view=goal:{goal}"
+    assert reply.json()["route"] == f"/practice/{task}"
     assert "之前未完成" in reply.json()["reason"]
     assert (await api.client.get(url, headers=login(), params={"goal_id": foreign_goal})).status_code == 404
     assert (await api.client.get(url, headers=login(2), params={"task_id": task})).status_code == 404

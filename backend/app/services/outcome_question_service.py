@@ -144,12 +144,13 @@ async def retest_question(
     *,
     question_id: int | None = None,
     evaluation_id: int,
+    lock_source: bool = True,
 ) -> tuple[OutcomeQuestion, list[int]] | None:
     def normalized_prompt(text: str) -> str:
         return " ".join(text.casefold().split())
 
     candidates = await outcome_questions(
-        db, user_id, task, goal, policy, question_id=question_id, lock_source=question_id is not None,
+        db, user_id, task, goal, policy, question_id=question_id, lock_source=lock_source and question_id is not None,
     )
     if not candidates:
         return None

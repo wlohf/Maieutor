@@ -62,7 +62,7 @@ async def get_today_brief(db, user_id: int) -> dict:
     refs = []
     if primary["kind"] != "clarify_goal":
         lines.append(f"当前学习焦点：{primary['title']}\n{primary['reason']}\n{primary['route']}")
-        refs.append(primary["commitment_id"] or f"goal:{primary['goal_id']}")
+        refs.append(primary["commitment_id"] or primary["action_id"])
     if focus["due_reviews_count"]:
         lines.append(f"今天待复习：{focus['due_reviews_count']} 项")
         refs.append("review_schedule:due")

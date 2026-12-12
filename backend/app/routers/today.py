@@ -17,5 +17,5 @@ async def get_today_primary_action(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """按「到期脉络变式复测 > 继续上次未完章节 > 开始 AI 路线下一节」返回唯一主行动与自动交接语。"""
+    """将教练的统一学习焦点映射为今日主行动。"""
     return await resolve_today_primary_action(db, int(current_user.id))

@@ -76,7 +76,7 @@ export function TodayPage() {
     queryKey: ['today', 'primary-action', userId],
     queryFn: () => getTodayPrimaryAction(),
     enabled: userId != null,
-    staleTime: 25_000,
+    staleTime: 0,
     refetchOnWindowFocus: true,
   })
   const todayPlan = useQuery({

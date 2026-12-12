@@ -89,7 +89,8 @@ async def _resolve_scope(db: AsyncSession, user_id: int, goal_id: int | None, ta
         goal = active[0]
     task = await db.scalar(select(Task).where(
         Task.goal_id == goal.id, Task.status.in_(_OPEN_TASKS),
-    ).options(load_only(*_TASK_VIEW_COLUMNS, raiseload=True)).order_by(Task.planned_date.is_(None), Task.planned_date, Task.id).limit(1))
+    ).options(load_only(*_TASK_VIEW_COLUMNS, raiseload=True)).order_by(
+        Task.status != "in_progress", Task.planned_date.is_(None), Task.planned_date, Task.id).limit(1))
     return goal, task, [], False
 
 
@@ -195,7 +196,7 @@ async def _evidence(db: AsyncSession, user_id: int, goal_id: int, task_id: int |
     ]
 
 
-async def _retest(db: AsyncSession, user_id: int, goal_id: int, task_id: int | None, now: datetime):
+async def _retest(db: AsyncSession, user_id: int, goal_id: int, task_id: int | None, day, retest_id=None):
     pending = OutcomeRetest.status.in_(_PENDING_RETESTS)
     query = (
         select(OutcomeRetest)
@@ -213,6 +214,8 @@ async def _retest(db: AsyncSession, user_id: int, goal_id: int, task_id: int | N
     )
     if task_id is not None:
         query = query.where(OutcomeRetest.task_id == task_id)
+    if retest_id is not None:
+        query = query.where(OutcomeRetest.id == retest_id)
     row = await db.scalar(query.order_by(
         case((pending, 0), else_=1), case((pending, OutcomeRetest.due_date)),
         OutcomeRetest.completed_at.desc(), OutcomeRetest.id.desc(),
@@ -222,7 +225,7 @@ async def _retest(db: AsyncSession, user_id: int, goal_id: int, task_id: int | N
     status = row.status if row.status in (*_PENDING_RETESTS, "passed", "failed") else "unknown"
     view = {"id": row.id, "status": status, "mastery_status": mastery_projection(row)}
     if row.status in ("scheduled", "needs_question"):
-        readiness = await retest_readiness(db, row, today=now.date())
+        readiness = await retest_readiness(db, row, today=day)
         view.update(ready=readiness["ready"], effective_due_date=readiness["effective_due_date"],
                     pending_remediation=readiness["pending_remediation"])
     return view
@@ -265,7 +268,17 @@ async def build_learning_session_context(
     """Build a fresh snapshot. Only allowlisted fields enter the shared model view."""
     moment = to_db_utc(now) if now is not None else utc_now_db()
     with db.no_autoflush:
-        goal, task, candidates, more_goals = await _resolve_scope(db, user_id, goal_id, task_id)
+        primary = None
+        if not (topic or "").strip():
+            from app.services.learning_focus_service import resolve_learning_focus
+            decision = await resolve_learning_focus(db, user_id, goal_id=goal_id, task_id=task_id,
+                                                    now=moment, action_only=True)
+            primary = decision["primary_focus"]
+        if primary and primary.get("conversation_id") and not primary["goal_id"]:
+            goal, task, candidates, more_goals = None, None, [], False
+        else:
+            goal, task, candidates, more_goals = await _resolve_scope(db, user_id,
+                primary["goal_id"] if primary else goal_id, task_id)
         zone, _ = await resolve_analysis_time_zone(db, user_id)
         day = to_utc(moment).astimezone(ZoneInfo(zone)).date()
         preferences = await _preferences(db, user_id) if include_preferences else None
@@ -285,7 +298,7 @@ async def build_learning_session_context(
         gaps, retest, teaching_adjustment = [], None, None
         if goal is not None:
             evidence, gaps = await _evidence(db, user_id, goal.id, task_id, (topic or "").strip()[:MAX_CONTEXT_TOPIC_CHARS])
-            retest = await _retest(db, user_id, goal.id, task_id, moment)
+            retest = await _retest(db, user_id, goal.id, task_id, day, primary["retest_id"] if primary else None)
             teaching_adjustment = await scoped_teaching_adjustment(
                 db, user_id, goal.id, task_id,
                 pending_remediation=(retest or {}).get("pending_remediation", 0),
@@ -309,18 +322,31 @@ async def build_learning_session_context(
         "evidence_summary": evidence, "suspected_gaps": gaps, "retest": retest,
         "due_reviews": {"count": due, "scope": "account"},
         "source_status": source_status, "source_refs": refs,
-        "recommended_next_step": _next_step(goal, task, retest, today=day, due_count=due, needs_goal_choice=bool(candidates)),
+        "recommended_next_step": {} if primary else _next_step(goal, task, retest, today=day, due_count=due, needs_goal_choice=bool(candidates)),
         "allowed_actions": ["read"],
     }
-    if goal is not None and task_id is None and not (topic or "").strip():
-        saved = (await read_handoff(db, user_id, goal.id))["handoff"]
-        from app.services.learning_focus_service import fresh_handoff, P1_KINDS
-        if saved:
-            pointer = resume_pointer(saved)
-            snapshot["teaching_resume"] = pointer
-            if fresh_handoff(saved, day) and snapshot["recommended_next_step"]["kind"] not in P1_KINDS:
-                snapshot["recommended_next_step"] = {"kind": "resume_handoff", "goal_id": goal.id,
-                                                     "study_date": saved["study_date"]}
+    # For an unqualified continuation, consume the shared decision rather than
+    # ranking the same evidence a second time. Explicit questions retain scope.
+    if primary:
+        kind = primary["kind"]
+        if not candidates or primary["goal_id"] is None:
+            step = {"kind": kind}
+            if primary["retest_id"]:
+                step["retest_id"] = primary["retest_id"]
+            if kind in ("continue_task", "prepare_task", "complete_remediation"):
+                step.update(task_id=primary["task_id"], overdue=primary.get("overdue", False))
+            if kind == "resume_handoff":
+                brief = primary["handoff_summary"]
+                step.update(goal_id=primary["goal_id"], study_date=brief["study_date"])
+                if primary["goal_id"]:
+                    saved = (await read_handoff(db, user_id, primary["goal_id"]))["handoff"]
+                    if saved:
+                        snapshot["teaching_resume"] = resume_pointer(saved)
+                else:
+                    snapshot["teaching_resume"] = {**brief, "goal_id": None}
+            snapshot["recommended_next_step"] = step
+            snapshot["action_id"] = primary["action_id"]
+            snapshot["action_route"] = primary["route"]
     if skill:
         snapshot["skill"] = {"id": str(skill["id"])[:48], "version": int(skill.get("revision", 1))}
     # Truncate whole optional items only, keeping the JSON and mandatory references intact.

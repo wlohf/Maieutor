@@ -17,9 +17,11 @@ from app.models.concept import Concept, ConceptEdge
 from app.models.chapter_quiz import ChapterQuizAttempt
 from app.services.learning_session_context import LearningScopeNotFound, _goal_view, _version, _label
 from app.services.learning_recommendation_service import compute_active_focus
-from app.services.learning_snapshot_service import count_due_reviews
-from app.services.learning_handoff_service import read_handoff
-from app.services.outcome_service import retest_readiness
+from app.models.material import Material
+from app.services.handoff_refinement import current_handoff
+from app.services.learning_candidates import chapter_candidate, due_candidate
+from app.services.learning_handoff_service import resolve_handoff_scope
+from app.services.outcome_service import live_retest_question, retest_readiness
 from app.services.coach_redline_service import guard_generated_copy
 from app.services.learning_friction_service import evaluate_commitment_friction
 from app.services.coach_learning_service import build_proactive_calibration_report
@@ -31,7 +33,7 @@ P1_KINDS = {"review_failed_retest", "complete_remediation", "take_retest", "sele
 
 def fresh_handoff(saved, day):
     try:
-        return -1 <= (day - date.fromisoformat(saved["study_date"])).days <= 3
+        return 0 <= (day - date.fromisoformat(saved["study_date"])).days <= 3
     except (ValueError, TypeError, KeyError):
         return False
 
@@ -192,7 +194,7 @@ async def _hooks(db, uid, moment, primary, retest, *, prefer_check=False):
 
 async def resolve_learning_focus(db: AsyncSession, user_id: int, *, goal_id: int | None = None,
                                  task_id: int | None = None, topic: str | None = None,
-                                 now: datetime | None = None) -> dict[str, Any]:
+                                 now: datetime | None = None, action_only: bool = False) -> dict[str, Any]:
     moment = to_db_utc(now) if now else utc_now_db()
     with db.no_autoflush:
         zone, _ = await resolve_analysis_time_zone(db, user_id)
@@ -201,6 +203,16 @@ async def resolve_learning_focus(db: AsyncSession, user_id: int, *, goal_id: int
             Goal.status == "active").order_by(Goal.deadline.is_(None), Goal.deadline, Goal.id)))
         active = await compute_active_focus(db, user_id, moment)
         goals.sort(key=lambda g: g.id not in active["goal_ids"])
+        checkpoint = None
+        if goal_id is None and task_id is None:
+            recent_goal, recent_cid = await resolve_handoff_scope(db, user_id)
+            if recent_cid is not None:
+                checkpoint = await current_handoff(db, user_id, conversation_id=recent_cid, now=moment)
+                if checkpoint and fresh_handoff(checkpoint, day):
+                    if recent_goal:
+                        goals.sort(key=lambda g: g.id != recent_goal.id)
+                else:
+                    checkpoint = None
         task = None
         if task_id is not None:
             task = await db.scalar(select(Task).join(Goal, Goal.id == Task.goal_id).where(
@@ -208,17 +220,30 @@ async def resolve_learning_focus(db: AsyncSession, user_id: int, *, goal_id: int
             if task is None or (goal_id is not None and task.goal_id != goal_id):
                 raise LearningScopeNotFound
             goal_id = task.goal_id
-        goal = await db.scalar(select(Goal).where(Goal.user_id == user_id, Goal.id == goal_id)) if goal_id is not None else (goals[0] if goals else None)
+        goal = next((g for g in goals if g.id == goal_id), None) if goal_id is not None else (goals[0] if goals else None)
+        if checkpoint and not checkpoint["goal_id"]:
+            goal = None
         if goal_id is not None and goal is None:
             raise LearningScopeNotFound
         if goal and not task:
             task = await db.scalar(select(Task).join(Goal, Goal.id == Task.goal_id).where(
                 Goal.user_id == user_id, Task.goal_id == goal.id, Task.status.in_(("pending", "in_progress")))
                 .order_by((Task.status != "in_progress"), Task.planned_date.is_(None), Task.planned_date, Task.id).limit(1))
-        due = await count_due_reviews(db, user_id, moment)
+        materials = None
+        if goal:
+            materials = [goal.material_id] if goal.material_id else []
+            if goal.folder_path and not goal.material_id:
+                from app.services.project_folder_service import material_matches_folder
+                materials = [mid for mid, title in await db.execute(select(Material.id, Material.title)
+                    .where(Material.user_id == user_id)) if material_matches_folder(title, goal.folder_path)]
+        review, counts = await due_candidate(db, user_id, moment, materials if goal and materials else None)
+        if goal and not checkpoint and task_id is None and not topic:
+            checkpoint = await current_handoff(db, user_id, goal_id=goal.id, now=moment)
         primary = {"kind": "choose_practice" if goal else "clarify_goal", "priority_tier": "P3",
-            "title": _label(goal.title) if goal else "明确学习目标", "reason": "选择一个小练习开始", "label": "开始学习",
-            "route": f"/roadmap?view=goal:{goal.id}" if goal else "/goals", "goal_id": goal.id if goal else None,
+            "title": _label(goal.title) if goal else "导入第一份想学的资料",
+            "reason": "选择一个小练习开始" if goal else "上传教材，或直接向教练提问。",
+            "label": "开始学习" if goal else "导入资料开始学",
+            "route": f"/roadmap?view=goal:{goal.id}" if goal else "/materials", "goal_id": goal.id if goal else None,
             "task_id": None, "retest_id": None, "commitment_id": None, "evidence_label": "",
             "handoff_summary": None}
         chosen = None
@@ -231,17 +256,25 @@ async def resolve_learning_focus(db: AsyncSession, user_id: int, *, goal_id: int
                     *([OutcomeRetest.task_id == task_id] if task_id is not None else []))
                 .order_by(OutcomeRetest.created_at.desc(), OutcomeRetest.id.desc()))
             options = []
+            resolved_tasks = set()
             for row in rows:
+                if row.task_id in resolved_tasks:
+                    continue
+                if row.status in ("passed", "failed", "skipped"):
+                    resolved_tasks.add(row.task_id)
                 if row.status == "failed":
                     options.append((0, row, "review_failed_retest"))
                 elif row.status in ("scheduled", "needs_question"):
                     ready = await retest_readiness(db, row, today=day)
                     if ready["pending_remediation"]:
                         options.append((1, row, "complete_remediation"))
+                    elif ready["ready"] and await live_retest_question(db, row):
+                        options.append((2, row, "take_retest"))
+                        counts["due_retests"] += 1
                     elif ready["ready"]:
-                        options.append((2, row, "select_retest_question" if row.status == "needs_question" else "take_retest"))
+                        options.append((3, row, "select_retest_question"))
             if options:
-                _, chosen, kind = min(options, key=lambda x: x[0])
+                _, chosen, kind = min(options, key=lambda x: (x[0], x[1].due_date, x[1].id))
                 title = {"review_failed_retest": "回看复测错因", "complete_remediation": "完成补学",
                          "take_retest": "开始复测", "select_retest_question": "选择复测题目"}[kind]
                 primary.update(kind=kind, priority_tier="P1", title=title, reason="先完成尚未兑现的能力承诺",
@@ -251,29 +284,58 @@ async def resolve_learning_focus(db: AsyncSession, user_id: int, *, goal_id: int
                     primary["reason"] = "上次独立复测仍有错。先核对证据、确认错因，再选择少量补学；不能直接标为已掌握。"
                 if (chosen.source_ref or {}).get("flow") == "first_party_outcome_v1":
                     primary["route"] = f"/practice/{chosen.task_id}?evaluation={chosen.evaluation_id}"
-            else:
-                saved = (await read_handoff(db, user_id, goal.id))["handoff"]
-                if saved and fresh_handoff(saved, day):
-                    lesson = _label(saved.get("next_lesson")) if saved.get("next_lesson") else "接着上次继续"
-                    primary.update(kind="resume_handoff", priority_tier="P2", title=lesson,
-                        reason=f"延续上次学习断点（{saved.get('stage') or saved.get('study_date') or '近期交接'}）",
-                        label="继续学习", evidence_label=f"学习交接 · {saved.get('study_date') or ''}".strip(" ·"),
-                        handoff_summary={k: saved.get(k) for k in ("stage", "next_lesson", "next_step", "study_date", "version")})
-                elif task and (task.status == "in_progress" or task.planned_date is None or task.planned_date <= day):
-                    overdue = bool(task.planned_date and task.planned_date < day)
-                    primary.update(kind="continue_task", title=_label(task.title), task_id=task.id,
-                        commitment_id=f"task:{task.id}", overdue=overdue, label="继续学习",
-                        reason=f"{'从之前未完成的任务继续' if overdue else '继续当前任务'}「{_label(task.title)}」。",
-                        evidence_label="学习任务")
-                elif due:
-                    primary.update(kind="review_due", title="到期复习", route="/review", evidence_label="复习计划")
-                elif task:
-                    primary.update(kind="prepare_task", title=_label(task.title), task_id=task.id, commitment_id=f"task:{task.id}")
+                if kind == "complete_remediation":
+                    pending = await db.scalar(select(Task).where(Task.goal_id == goal.id,
+                        Task.parent_task_id == chosen.task_id, Task.planner_origin == "remediation",
+                        Task.planning_idempotency_key.like(f"remediation:{chosen.evaluation_id}:%"),
+                        (Task.status != "completed") | Task.completed_at.is_(None))
+                        .order_by(Task.planned_date.asc().nullslast(), Task.id).limit(1))
+                    if pending:
+                        primary.update(task_id=pending.id, overdue=bool(pending.planned_date and pending.planned_date < day),
+                                       title=_label(pending.title), reason="先补上这个知识点，再独立复测。")
+                if kind == "take_retest":
+                    primary["route"] = (primary["route"] + f"&retest_id={chosen.id}"
+                        if (chosen.source_ref or {}).get("flow") == "first_party_outcome_v1"
+                        else f"/roadmap?goal_id={goal.id}&retest_id={chosen.id}")
+                    primary.update(reason="换一道题，不看提示试试自己能否独立完成。", estimated_minutes=3)
+                elif kind == "select_retest_question":
+                    primary.update(reason="这次复测还缺少可核验的题目，先核对题源。")
+        if not chosen:
+            if checkpoint and fresh_handoff(checkpoint, day):
+                card = checkpoint["handoff"]
+                primary.update(kind="resume_handoff", priority_tier="P2", title=_label(card["next_lesson"]),
+                    reason=_label(card["next_step"]), label="继续学习", route=checkpoint["continue_route"],
+                    evidence_label=f"学习交接 · {checkpoint['study_date']}",
+                    handoff_summary={"study_date": checkpoint["study_date"], "version": checkpoint["version"],
+                        **{k: _label(card[k]) for k in ("stage", "next_lesson", "next_step")}})
+                if not goal:
+                    primary["conversation_id"] = int(checkpoint["scope_key"].split(":")[1])
+            elif task and task.status in ("pending", "in_progress") and (
+                    task.status == "in_progress" or task.planned_date is None or task.planned_date <= day):
+                overdue = bool(task.planned_date and task.planned_date < day)
+                primary.update(kind="continue_task", title=_label(task.title), task_id=task.id,
+                    commitment_id=f"task:{task.id}", overdue=overdue, label="继续学习",
+                    reason=f"{'从之前未完成的任务继续' if overdue else '继续当前任务'}「{_label(task.title)}」。",
+                    evidence_label="学习任务", route=f"/practice/{task.id}")
+            elif review and not task_id:
+                primary.update(review)
+            elif task and task.status == "pending":
+                primary.update(kind="prepare_task", title=_label(task.title), task_id=task.id, commitment_id=f"task:{task.id}")
+            elif not task_id:
+                chapter = await chapter_candidate(db, user_id, materials)
+                if chapter:
+                    primary.update(chapter)
+        counts["total_due"] = sum(counts.values())
+        primary["action_id"] = _version("action-", [primary["kind"], primary["goal_id"], primary["route"],
+            primary["task_id"], primary["retest_id"], (primary["handoff_summary"] or {}).get("version")])
+        if action_only:
+            return {"primary_focus": primary, "counts": counts}
         report = await build_proactive_calibration_report(db, user_id, days=30, now=moment)
         prefer_check = report["calibration"]["prefer_check_over_explore"] and primary["priority_tier"] == "P1"
         result = {"scope_status": "resolved" if goal else "no_active_goal",
             "goal_summary": _goal_view(goal) if goal else None, "goal_candidates": [_goal_view(g) for g in goals[:3]],
-            "more_goals": len(goals) > 3, "due_reviews_count": due, "primary_focus": primary,
+            "more_goals": len(goals) > 3, "due_reviews_count": counts["total_due"], "primary_focus": primary,
+            "counts": counts,
             "friction": await evaluate_commitment_friction(db, user_id, goal=goal, task=task,
                 retest=chosen, primary=primary, moment=moment),
             "calibration_status": report["calibration"]["status"],

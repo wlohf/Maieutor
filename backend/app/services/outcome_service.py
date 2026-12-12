@@ -227,6 +227,41 @@ async def schedule_bounded_remediation(
             "reason": "scheduled"}
 
 
+async def live_retest_question(db: AsyncSession, row: OutcomeRetest):
+    """Resolve a due question without mutating its pinned identity on read."""
+    ref = row.source_ref or {}
+    if row.status not in ("scheduled", "needs_question") or row.response_text is not None:
+        return None
+    if ref.get("flow") != FIRST_PARTY_OUTCOME:
+        if not row.question_id or not row.question_text:
+            return None
+        question = await db.scalar(select(Question).join(Chapter, Chapter.id == Question.chapter_id)
+            .join(Material, Material.id == Chapter.material_id).where(Question.user_id == row.user_id,
+                Material.user_id == row.user_id, Question.id == row.question_id))
+        if question and question.content[:4000] == row.question_text:
+            return {"question_id": question.id, "question_text": row.question_text}
+        return None
+    record = (await db.execute(select(Task, Goal, OutputEvaluation).select_from(Task)
+        .join(Goal, Goal.id == Task.goal_id).join(OutputEvaluation, OutputEvaluation.task_id == Task.id)
+        .where(Task.id == row.task_id, Goal.id == row.goal_id, Goal.user_id == row.user_id,
+               OutputEvaluation.id == row.evaluation_id, OutputEvaluation.user_id == row.user_id))).first()
+    if not record:
+        return None
+    task, goal, original = record
+    policy = await policy_for(db, row.user_id, goal.id)
+    meta = original.assessment_meta or {}
+    if not policy or meta.get("flow") != FIRST_PARTY_OUTCOME or not original.source_ref:
+        return None
+    candidate = await retest_question(db, row.user_id, task, goal, policy, original.source_ref,
+        meta.get("concept_ids", []), question_id=row.question_id, evaluation_id=original.id, lock_source=False)
+    if not candidate:
+        return None
+    source = candidate[0]
+    if row.question_id and (source.revision != ref.get("revision") or row.question_text != source.question.content[:4000]):
+        return None
+    return source.view()
+
+
 async def retest_readiness(db: AsyncSession, row: OutcomeRetest, *, today: date | None = None) -> dict:
     """Use completion evidence, not planned calendar dates, to unlock a retest.
 

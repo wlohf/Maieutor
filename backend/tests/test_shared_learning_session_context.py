@@ -341,4 +341,4 @@ async def test_failed_independent_retest_is_exposed_to_coach_without_false_maste
     assert coach.status_code == 200, coach.text
     assert coach.json()["kind"] == "review_failed_retest"
     assert "错因" in coach.json()["reason"]
-    assert coach.json()["route"].startswith("/roadmap")
+    assert coach.json()["route"] == context["action_route"]
