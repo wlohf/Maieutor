@@ -87,7 +87,7 @@ _EN_TIME_EXPR_RE = re.compile(
 
 # Stop / pause cues.
 _STOP_RE = re.compile(
-    r"(?:^|\b)(?:先停(?:一下|吧)?|停一下|暂停(?:学习|一下)?|先到这(?:里|儿)?|今天(?:就)?到这(?:里|儿)?|"
+    r"(?:^|\b)(?:先停(?:一下|吧)?|停一下|暂停(?:学习|一下)?|先到这(?:里|儿)?|今天(?:就先|就|先)?到这(?:里|儿)?|"
     r"先休息(?:一下)?|不想学了|今天不学了|停下来|结束(?:学习|吧)|"
     r"stop\s+here|let'?s\s+stop|pause(?:\s+for\s+now)?|take\s+a\s+break|done\s+for\s+(?:today|now))",
     re.I,
@@ -113,7 +113,7 @@ _NO_QUIZ_RE = re.compile(
     re.I,
 )
 _DIRECT_ANSWER_RE = re.compile(
-    r"(?:只要答案|直接(?:告诉我|告诉|回答|给(?:我)?(?:个)?(?:答案|结果)|说(?:答案|结果)?)(?!讲|解释)|"
+    r"(?:^只查词(?=[:：\s]|$)|只要答案|直接(?:告诉我|告诉|回答|给(?:我)?(?:个)?(?:答案|结果)|说(?:答案|结果)?)(?!讲|解释)|"
     r"\b(?:just\s+(?:tell\s+me|tell|answer|give\s+(?:me\s+)?the\s+answer)|answer\s+directly|direct\s+answer)\b)",
     re.I,
 )

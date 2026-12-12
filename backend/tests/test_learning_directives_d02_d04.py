@@ -71,6 +71,18 @@ class _StubProvider:
 class PureDirectiveParserAndLifecycleTests(unittest.TestCase):
     """Pure domain tests: 0 DB, 0 LLM, 0 implicit clock."""
 
+    def test_signoff_pauses_now_and_leaves_only_the_next_lesson_instruction(self):
+        from app.services.learning_intent import parse_turn_intent
+
+        for ending in ("今天先到这里", "今天就先到这儿吧", "今天到这了"):
+            text = ending + "，下次先讲异常不匹配时会去哪。"
+            turn = parse_turn_intent(text)
+            self.assertEqual((turn.intent, turn.allow_questions), ("stop", 0))
+            self.assertEqual([(d.timing, d.target_label) for d in parse_user_directives(text)],
+                             [("next_time", "异常不匹配时会去哪")])
+        self.assertNotEqual(parse_turn_intent('解释“今天先到这里”这句话').intent, 'stop')
+        self.assertEqual(parse_turn_intent('只查词：traceback 在 Python 里是什么意思？').intent, 'direct_answer')
+
     def test_d02_parses_cn_en_prefixed_multisentece_and_negations(self):
         p1 = parse_user_directive("好，那明天先做我的项目吧")
         self.assertIsNotNone(p1)

@@ -145,6 +145,12 @@ async def test_c04_c05_f4_explicit_topic_quotes_and_resume_synonyms(site, bank, 
         assert stop_ctx["recommended_next_step"] == {"kind": "pause"}
         assert "action_route" not in stop_ctx
 
+        for query, move in (("今天先到这里，下次先讲异常不匹配时会去哪。", "pause"),
+                            ("只查词：traceback 在 Python 里是什么意思？只给一句中文，不要出题，也别追问。", "answer_directly")):
+            ctx = await build_learning_session_context(db, 1, task_id=bank.task_id, topic=query, now=now)
+            assert ctx["teaching_move"] == {"move": move, "questions": 0}
+            assert ctx["retest"] is None and "action_route" not in ctx
+
         direct_ctx = await build_learning_session_context(db, 1, topic="只要答案", now=now)
         assert direct_ctx["teaching_move"] == {"move": "answer_directly", "questions": 0}
         assert direct_ctx["recommended_next_step"] == {"kind": "answer_directly"}

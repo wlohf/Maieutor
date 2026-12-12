@@ -622,6 +622,9 @@ def _classify_target(raw_target: str) -> tuple[DirectiveTargetKind, int | str | 
 
 
 def _parse_cn_clause(clause: str, raw_text: str) -> ParsedDirective | None:
+    # A sign-off can share the sentence with a separate next-session instruction.
+    if re.fullmatch(r"今天(?:就先|就|先)?到这(?:里|儿)?(?:吧|了)?[。！!. ]*", clause):
+        return None
     m_lt = _CN_LONG_TERM_RE.match(clause)
     if m_lt:
         body = _clean_target_text(m_lt.group(2))
