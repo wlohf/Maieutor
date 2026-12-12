@@ -14,20 +14,25 @@ from app.models.goal import Goal, Task
 from app.models.learning_event import EventCategory, LearningEvent
 from app.models.outcome import OutcomeRetest
 from app.models.progress import OutputEvaluation
+from app.models.question import Question
 from app.services.evaluation_service import evaluation_item
 from app.services.learner_model_service import record_evidence
 from app.services.learning_event_service import CanonicalEventType, record_learning_event
 from app.services.outcome_question_service import (
-    FIRST_PARTY_OUTCOME, OBJECTIVE_QUESTION_TYPES, OBJECTIVE_SCORING_VERSION, OutcomeQuestion, outcome_questions,
-    question_concepts, retest_question,
+    FIRST_PARTY_OUTCOME, OBJECTIVE_QUESTION_TYPES, OBJECTIVE_SCORING_VERSION, OutcomeQuestion,
+    extract_question_transfer_metadata, outcome_questions, question_concepts, retest_question,
 )
 from app.services.outcome_service import (
     live_retest_question, objective_answer_aliases, objective_answer_matches, policy_for,
     retest_readiness, schedule_bounded_remediation,
 )
 from app.services.review_equivalence import credit_due_reviews
+from app.services.transfer_verification_service import (
+    QuestionTransferMetadata,
+    classify_db_transfer_attempt,
+)
 from app.utils.sync import _canonical_json
-from app.utils.utc import utc_now_db
+from app.utils.utc import to_utc_iso, utc_now_db
 
 logger = logging.getLogger(__name__)
 _EVENT_SOURCE = "first_party_outcome"
@@ -233,6 +238,7 @@ async def submit_attempt(
             "concept_ids": concepts,
             "assessment_mode": policy.mode if policy else "goal_based",
             "task_title": task.title,
+            "submitted_at": to_utc_iso(submitted_at),
         },
     )
     db.add(evaluation)
@@ -327,6 +333,8 @@ async def submit_first_party_retest(
             **source.reference(), "flow": FIRST_PARTY_OUTCOME, "concept_ids": concepts,
             "options": source.public_options,
         }
+        if source.has_transfer_metadata():
+            reference.update(source.transfer_metadata())
     elif question_text:
         reference = {"flow": FIRST_PARTY_OUTCOME, "type": "learner_provided", "trusted_answer_key": False}
         retest.question_text = question_text.strip()
@@ -356,15 +364,95 @@ async def _record_outcome_event(
     if retest is None:
         source, concept_ids = evaluation.source_ref, evaluation.assessment_meta["concept_ids"]
         key = f"evaluation:{evaluation.id}"
+        score = evaluation.score
+        prompt_text = source.get("question_text") if isinstance(source, dict) else None
+        observed_at = utc_now_db()
+        exclude_evals = (evaluation.id,)
+        exclude_retests: tuple[int, ...] = ()
     else:
         source, concept_ids = retest.source_ref, retest.source_ref["concept_ids"]
         key = f"retest:{retest.id}"
+        score = retest.response_score
+        prompt_text = retest.question_text or (source.get("question_text") if isinstance(source, dict) else None)
+        observed_at = retest.completed_at or utc_now_db()
+        exclude_evals = (retest.linked_evaluation_id,) if retest.linked_evaluation_id is not None else ()
+        exclude_retests = (retest.id,)
+
+    question_id = source.get("question_id") if isinstance(source, dict) else None
+    question = (
+        await db.scalar(select(Question).where(Question.id == question_id, Question.user_id == user_id))
+        if question_id is not None else None
+    )
+    if prompt_text is None and question is not None:
+        prompt_text = question.content
+    raw_meta = extract_question_transfer_metadata(
+        question,
+        source_metadata=source if isinstance(source, dict) else None,
+    )
+    transfer_meta = QuestionTransferMetadata(
+        question_family=raw_meta["question_family"],
+        scenario_key=raw_meta["scenario_key"],
+        constraints=raw_meta["constraints"],
+        criterion_version=raw_meta["criterion_version"] or OBJECTIVE_SCORING_VERSION,
+        method_hint_hidden=raw_meta["method_hint_hidden"],
+        tags_verified=raw_meta["tags_verified"],
+        metadata_source=raw_meta["metadata_source"],
+        capability_ids=tuple(int(cid) for cid in (concept_ids or ())),
+    )
+    material_id = source.get("material_id") if isinstance(source, dict) else None
+    classification = await classify_db_transfer_attempt(
+        db,
+        user_id,
+        goal_id=goal_id,
+        capability_ids=concept_ids or (),
+        question_id=question_id,
+        prompt_text=prompt_text,
+        metadata=transfer_meta,
+        material_ids=(material_id,) if material_id is not None else (),
+        hint_exposure="none",
+        passed=(score == 100) if score in (0, 100) else None,
+        has_credible_criterion=True,
+        observed_at=observed_at,
+        exclude_evaluation_ids=exclude_evals,
+        exclude_retest_ids=exclude_retests,
+    )
+    transfer_fields = {
+        "evidence_dimension": classification.evidence_dimension,
+        "recorded_dimensions": list(classification.recorded_dimensions),
+        "novelty_status": classification.novelty_status,
+        "exposure_checked": classification.exposure_checked,
+        "question_family": classification.question_family,
+        "scenario_key": classification.scenario_key,
+        "criterion_version": classification.criterion_version,
+        "strict_unfamiliar_eligible": classification.strict_unfamiliar_eligible,
+        "strict_unfamiliar_transfer": classification.strict_unfamiliar_transfer,
+        "normal_independent_verified": classification.normal_independent_verified,
+        "hint_exposure": classification.hint_exposure,
+        "passed": classification.passed,
+        "delay_days": classification.delay_days,
+        "different_question_id": classification.different_question_id,
+        "classification_reasons": list(classification.reasons),
+    }
+    has_transfer_meta = any((
+        raw_meta["question_family"] is not None,
+        raw_meta["scenario_key"] is not None,
+        bool(raw_meta["constraints"]),
+        raw_meta["criterion_version"] is not None,
+        raw_meta["method_hint_hidden"] is not None,
+        raw_meta["tags_verified"],
+        raw_meta["metadata_source"] not in ("", "none"),
+    ))
+    event_payload = {
+        "evaluation_id": evaluation.id,
+        "retest_id": retest.id if retest is not None else None,
+        "concept_ids": concept_ids,
+    }
+    if has_transfer_meta:
+        event_payload.update({"question_id": question_id, **transfer_fields})
     event = await record_learning_event(
         db, user_id, CanonicalEventType.OUTCOME_OBJECTIVE_ASSESSED, source=_EVENT_SOURCE,
-        payload={
-            "evaluation_id": evaluation.id, "retest_id": retest.id if retest is not None else None,
-            "concept_ids": concept_ids,
-        },
+        payload=event_payload,
+        metadata={"transfer_classification": transfer_fields, **transfer_fields},
         event_category=EventCategory.PRACTICE, goal_id=goal_id, task_id=evaluation.task_id,
         material_id=source["material_id"], chapter_id=source["chapter_id"], dedupe_key=key,
     )
@@ -417,17 +505,28 @@ async def project_objective_outcome(
     if concept_id is not None:
         targets = targets.where(Concept.id == concept_id)
     owned = list(await db.scalars(targets.order_by(Concept.id)))
+    transfer_source = payload if "novelty_status" in payload else (
+        event.extra_metadata if isinstance(event.extra_metadata, dict) else {}
+    )
     for target in owned:
+        evidence_payload = {
+            "scoring_version": OBJECTIVE_SCORING_VERSION, "hint_exposure": "none",
+            "verification": "verified_correct" if score == 100 else "verified_incorrect",
+            "independent": True, "hint_used": False,
+            "question_ref": {key: source[key] for key in ("material_id", "chapter_id", "question_id", "revision")},
+            "evaluation_id": evaluation.id, "retest_id": retest_id,
+        }
+        for transfer_key in (
+            "evidence_dimension", "novelty_status", "exposure_checked",
+            "question_family", "scenario_key", "criterion_version",
+            "strict_unfamiliar_transfer",
+        ):
+            if transfer_key in transfer_source:
+                evidence_payload[transfer_key] = transfer_source[transfer_key]
         await record_evidence(
             db, event.user_id, target, "answer", score=score / 100, reliability=0.8,
             source_event_id=event.id, source_type=source_type, source_id=source_id,
             dimension="objective_answer", observed_at=event.timestamp,
-            payload={
-                "scoring_version": OBJECTIVE_SCORING_VERSION, "hint_exposure": "none",
-                "verification": "verified_correct" if score == 100 else "verified_incorrect",
-                "independent": True, "hint_used": False,
-                "question_ref": {key: source[key] for key in ("material_id", "chapter_id", "question_id", "revision")},
-                "evaluation_id": evaluation.id, "retest_id": retest_id,
-            },
+            payload=evidence_payload,
         )
     return len(owned)
