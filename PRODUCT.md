@@ -28,6 +28,7 @@ Avoid marketing hero layouts, decorative card grids, generic AI chatbot dashboar
 - Dense but scannable: support serious study workflows with compact hierarchy, predictable controls, and clear grouping.
 - Low-noise autonomy: automation should reduce cognitive load, not create another inbox of suggestions.
 - Coach-led learning: use evidence to change the next explanation, question, timing or decision to stay quiet. Prepare continuity and practice in the background; let learners correct the result without requiring setup forms. Self-ratings can inform scheduling, but cannot prove independent mastery. See the [learning design](docs/superpowers/specs/2026-12-12-coach-led-learning-design.md).
+- Learning growth: adapt to real answers even without a question bank. Treat explanations and independent performance as separate evidence. Keep retrieval lapses in review; route conceptual misunderstandings back to teaching. Open-ended exploration need not follow a textbook rubric. Honor explicit timers; suggest breaks at natural pauses. See the [1.2 design](docs/superpowers/specs/2026-12-12-learning-growth-design.md) and [acceptance criteria](docs/superpowers/plans/2026-12-12-learning-growth-runbook.md).
 
 ## Accessibility & Inclusion
 

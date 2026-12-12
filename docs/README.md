@@ -21,7 +21,12 @@
 
 根目录的 [README](../README.md) 是项目总览，[PRODUCT.md](../PRODUCT.md) 是产品说明；Windows 本地启动请看 [启动指南](../启动指南.md)。
 
-## 2026-12-12 无感学习与自主教学（方向已确认，待实施）
+## 2026-12-12 学习成长闭环 1.2（G1–G7，当前实施定稿）
+
+- [从接着学到独立解决问题](superpowers/specs/2026-12-12-learning-growth-design.md)：七条原则、四个内部里程碑、发布边界、L1.5 深度理解、复习与教学修复分流、双轨计时及开放探索。
+- [实施与验收手册](superpowers/plans/2026-12-12-learning-growth-runbook.md)：五段式架构、F1–F9 复现样本、C01–C35、D01–D21、X01–X06 三层验收、冷启动与长期指标。按[路线图](roadmap.md)从 G1/C01 开始。
+
+## 2026-12-12 无感学习与自主教学（M01–M09，本地实现，未发布）
 
 - [产品设计](superpowers/specs/2026-12-12-coach-led-learning-design.md)：从一条跨日学习体验说明教练如何使用证据、哪些操作静默执行、哪些选择留给用户。
 - [实施与验收手册](superpowers/plans/2026-12-12-coach-led-learning-runbook.md)：基线反例、工作包 M01–M09、验收 A01–A17。阶段状态以[路线图](roadmap.md)为准。
