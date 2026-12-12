@@ -35,8 +35,9 @@ import { usePageChrome } from '../../app/shell/shellStore'
 import { qk } from '../../app/queryClient'
 import { parseServerTime, shortDate } from '../../lib/dates'
 import { Page, PageHeader } from '../../ui'
-import { AnswerReveal, RecallGrades, gradeForKey, recallStyles } from './Recall'
+import { AnswerReveal, RecallGrades, gradeForKey, recallStyles, useRecallAnswer } from './Recall'
 import { ConceptLineageBar, honestMetaOf } from './ConceptLineageBar'
+import { STATUS_META, type MasteryStatus } from '../wrong/wrongModel'
 import s from './review.module.css'
 import { nextReviewLabel, reviewSummary } from './reviewFeedback'
 import { ConceptProgress } from '../../ui/ConceptProgress'
@@ -45,7 +46,7 @@ import { tr, trf } from '../../i18n'
 import { useRecallHotkeys } from '../../hooks/useRecallHotkeys'
 
 interface SessionResult {
-  quality: number; title: string; score?: number; feedback?: string; next?: string | null; before?: string | null; after?: string | null
+  quality: number; title: string; score?: number; feedback?: string; next?: string | null; honestStatus?: string | null; markerChange?: string
   key?: number; chapterTitle?: string; progressBefore?: ChapterProgressSnapshot | null; progressAfter?: ChapterProgressSnapshot | null
 }
 
@@ -66,13 +67,10 @@ function chapterChanges(results: SessionResult[]) {
 type Scope = 'due' | 'all'
 type Kind = 'all' | 'question' | 'chapter'
 
-const MASTERY: Record<string, { label: string; tone: 'danger' | 'warning' | 'success' | 'evidence' }> = {
-  not_mastered: { label: '待 48h 独立复测', tone: 'evidence' },
-  partial: { label: '提示后答对', tone: 'warning' },
-  mastered: { label: '已独立掌握', tone: 'success' },
-  pending_independent_retest: { label: '待 48h 独立复测', tone: 'evidence' },
-  assisted_correct: { label: '提示后答对', tone: 'warning' },
-  independent_mastered: { label: '已独立掌握', tone: 'success' },
+function markerChange(saved?: ReviewTaskItem | null) {
+  const before = STATUS_META[saved?.mastery_status_before as MasteryStatus]?.label
+  const after = STATUS_META[saved?.mastery_status_after as MasteryStatus]?.label
+  if (before && after && before !== after) return trf('标记：{0} → {1}', [tr(before), tr(after)])
 }
 
 function when(iso?: string | null) {
@@ -206,7 +204,7 @@ export function ReviewPage() {
           title={scope === 'due' ? '今天没有到期的复习' : '还没有复习任务'}
           body={
             scope === 'due'
-              ? '间隔复习的节奏由你每次的打分决定。今天可以去巩固薄弱章节，或者做几张记忆卡。'
+              ? '今天可以去巩固薄弱章节，或者做几张记忆卡。'
               : '答错的题和学完的章节会自动排进复习队列。'
           }
           actions={
@@ -225,6 +223,7 @@ export function ReviewPage() {
           {list.map(t => {
             const next = when(t.next_review_at ?? t.scheduled_date)
             const overdue = next ? next.getTime() < Date.now() - 86_400_000 : false
+            const honest = honestMetaOf(t.honest_status, t.mastery_status)
             return (
               <li key={t.task_id} className={s.row}>
                 <span className={s.rowIcon} data-kind={t.item_type} aria-hidden>
@@ -237,12 +236,7 @@ export function ReviewPage() {
                   <span className={s.rowMeta}>
                     <span>{t.item_type === 'chapter' ? '章节复习' : '错题复习'}</span>
                     {t.chapter_title && t.chapter_title !== t.content && <span>{t.chapter_title}</span>}
-                    {(() => {
-                      const honest = t.item_type === 'chapter' && !t.honest_status
-                        ? { label: '待 48h 独立复测', tone: 'evidence' as const }
-                        : honestMetaOf(t.honest_status, t.mastery_status)
-                      return <Badge tone={honest.tone}>{honest.label}</Badge>
-                    })()}
+                    <Badge tone={honest.tone}>{honest.label}</Badge>
                     {t.wrong_count > 0 && <span>错过 {t.wrong_count} 次</span>}
                     <span data-overdue={overdue || undefined}>{relative(next)}</span>
                   </span>
@@ -321,7 +315,7 @@ function ReviewSession({
   const advance = (quality?: number, saved?: ReviewTaskItem | null, chapter?: ReviewResult) => {
     if (quality !== undefined) setResults(r => [...r, {
       quality, title: current.content, next: saved?.next_review_at ?? saved?.scheduled_date,
-      before: saved?.mastery_status_before, after: saved?.mastery_status_after,
+      honestStatus: saved?.honest_status, markerChange: markerChange(saved),
       key: current.task_id, chapterTitle: current.chapter_title,
       progressBefore: saved?.progress_before, progressAfter: saved?.progress_after,
       score: chapter?.score, feedback: chapter?.feedback,
@@ -331,6 +325,8 @@ function ReviewSession({
   }
 
   if (finished) {
+    const ratings = results.filter(r => r.score === undefined).map(r => r.quality)
+    const chapters = results.length - ratings.length
     return (
       <div className={s.card}>
         <div className={s.done}>
@@ -340,11 +336,22 @@ function ReviewSession({
           </span>
           <h2 className={s.doneTitle}>这一轮复习做完了</h2>
           <p className={s.doneBody} data-feedback="result">
-            {results.length > 0
-              ? reviewSummary(results.map(r => r.quality))
-              : '复习结果已经记录，下一次复习时间已按你的表现调整。'}
+            {ratings.length > 0 && reviewSummary(ratings)}
+            {chapters > 0 && trf('完成了 {0} 项章节复习。', [chapters])}
+            {results.length === 0 && tr('本轮没有提交复习结果。')}
           </p>
-          <ul className={s.feedbackList} data-feedback="change">{results.map((r, i) => <li key={i}>{r.title.slice(0, 80)} · {r.quality}/5{r.score !== undefined ? ` · ${r.score}分` : ''} · {nextReviewLabel(r.next)}{r.before && r.after && r.before !== r.after ? ` · ${tr(MASTERY[r.before]?.label ?? r.before)} → ${tr(MASTERY[r.after]?.label ?? r.after)}` : null}{r.feedback && <p>{r.feedback}</p>}</li>)}</ul>
+          <ul className={s.feedbackList} data-feedback="change">
+            {results.map((r, i) => (
+              <li key={i}>
+                {r.title.slice(0, 80)} · {r.score !== undefined
+                  ? trf('{0}/5 · {1}分', [r.quality, r.score])
+                  : `${trf('自评 {0}/5', [r.quality])} · ${honestMetaOf(r.honestStatus).label}`}
+                {' · '}{nextReviewLabel(r.next)}
+                {r.markerChange && ` · ${r.markerChange}`}
+                {r.feedback && <p>{r.feedback}</p>}
+              </li>
+            ))}
+          </ul>
           {chapterChanges(results).map(change => <ConceptProgress key={change.key} className={s.doneProgress}
             title={change.title} before={change.before} after={change.after} playKey={change.key} />)}
           <Button data-feedback="next" variant="primary" onClick={onExit}>
@@ -400,12 +407,11 @@ function QuestionReview({
   onRetracted?: () => void
 }) {
   const navigate = useNavigate()
-  const [attempt, setAttempt] = useState('')
+  const { attempt, setAttempt, answer, reveal } = useRecallAnswer()
   const [lineageNote, setLineageNote] = useState('')
   const [usedHint, setUsedHint] = useState(false)
-  const [showHint, setShowHint] = useState(false)
   const [reviewContent, setReviewContent] = useState<ReviewContent | null>(null)
-  const [revealed, setRevealed] = useState(false)
+  const revealed = answer !== null
   const [saving, setSaving] = useState(false)
   const [retracting, setRetracting] = useState(false)
   const [feedback, setFeedback] = useState<{quality: number; saved: ReviewTaskItem | null} | null>(null)
@@ -436,14 +442,15 @@ function QuestionReview({
   }, [task.task_id])
 
   const grade = async (quality: number) => {
-    if (grading.current) return
+    if (grading.current || answer === null) return
     grading.current = true
     setSaving(true)
     try {
-      const opts = usedHint || lineageNote.trim()
-        ? { used_hint: usedHint, lineage_explanation: lineageNote.trim() || undefined }
-        : undefined
-      const saved = await completeReviewTask(task.task_id, quality, coachAttemptId, attempt, opts)
+      const saved = await completeReviewTask(task.task_id, quality, coachAttemptId, answer, {
+        used_hint: usedHint,
+        answer_revealed_before_attempt: !answer,
+        lineage_explanation: lineageNote.trim() || undefined,
+      })
       if (!mounted.current) return
       const value = {quality, saved}
       setFeedback(value)
@@ -460,7 +467,7 @@ function QuestionReview({
     if (feedback && gradeForKey(e.key)) { e.preventDefault(); finish(feedback); return }
     if (!revealed && (e.key === ' ' || e.key === 'Enter')) {
       e.preventDefault()
-      setRevealed(true)
+      reveal()
     } else if (revealed && !saving) {
       const g = gradeForKey(e.key)
       if (g) { e.preventDefault(); void grade(g.quality) }
@@ -474,7 +481,7 @@ function QuestionReview({
           错题
         </Badge>
         {task.chapter_title && <Badge>{task.chapter_title}</Badge>}
-        <Badge tone={honestBadge.tone}>{honestBadge.label}</Badge>
+        {!feedback && <Badge tone={honestBadge.tone}>{honestBadge.label}</Badge>}
         {wrong?.source_conversation_id && (
           <Button
             size="sm"
@@ -541,8 +548,8 @@ function QuestionReview({
         <>
           <p className={s.recallHint}>
             {reviewContent?.variant_question?.is_variant
-              ? 'Step 2 · 换情境变式复测：不看提示独立作答并说清原因，通过后才会记为「已独立掌握」。'
-              : '先在心里（或下面）回答一遍。说不出来也没关系，那正好暴露了需要补的地方。'}
+              ? 'Step 2 · 换个情境试一试。先说说你的判断和理由，再对照参考答案。'
+              : '可以在心里回答，记一次自评。想核对答案，请在揭晓前作答。'}
           </p>
           {reviewContent?.variant_question?.type === 'choice' && reviewContent.variant_question.options?.length ? (
             <div className={s.attempt}>
@@ -573,22 +580,19 @@ function QuestionReview({
                 size="sm"
                 variant="ghost"
                 icon={<Lightbulb />}
-                onClick={() => {
-                  setUsedHint(true)
-                  setShowHint(true)
-                }}
+                onClick={() => setUsedHint(true)}
               >
-                {showHint ? '已查看提示（本次最高记为「提示后答对」）' : '我卡住了，给我一点提示'}
+                {usedHint ? '已查看提示' : '我卡住了，给我一点提示'}
               </Button>
             </div>
           )}
-          {showHint && reviewContent?.variant_question?.hint && (
+          {usedHint && reviewContent?.variant_question?.hint && (
             <div className={s.hintBox} role="note">
               {reviewContent.variant_question.hint}
             </div>
           )}
           <div className={s.actions}>
-            <Button variant="primary" icon={<Eye />} onClick={() => setRevealed(true)}>
+            <Button variant="primary" icon={<Eye />} onClick={reveal}>
               显示答案
             </Button>
             <span className={s.spacer} />
@@ -599,15 +603,15 @@ function QuestionReview({
         </>
       ) : (
         <>
-          {attempt.trim() && <div className={recallStyles.reveal}><p className={recallStyles.answerLabel}>你的回答</p><p className={recallStyles.answer}>{attempt}</p></div>}
+          {answer && <div className={recallStyles.reveal}><p className={recallStyles.answerLabel}>你的回答</p><p className={recallStyles.answer}>{answer}</p></div>}
           <AnswerReveal
-            answer={reviewContent?.variant_question?.reference_answer || wrong?.answer}
-            explanation={reviewContent?.variant_question?.explanation || wrong?.explanation}
+            answer={reviewContent?.variant_question?.reference_answer || reviewContent?.variant_question?.correct_answer || (!reviewContent?.variant_question?.is_variant ? wrong?.answer : null)}
+            explanation={reviewContent?.variant_question?.explanation || (!reviewContent?.variant_question?.is_variant ? wrong?.explanation : null)}
           />
           {usedHint && !feedback && (
             <div className={s.honestNotice}>
               <Badge tone="warning">已使用提示</Badge>
-              <span className={s.keyHint}>本次答对将诚实记为「提示后答对」，并在 48 小时后保留一次独立复测。</span>
+              <span className={s.keyHint}>本次按辅助练习记录，下次再试试不看提示。</span>
             </div>
           )}
           {feedback ? (
@@ -615,8 +619,8 @@ function QuestionReview({
               <div className={s.honestNotice}>
                 <p data-feedback="result">✓ 记下了</p>
                 {(() => {
-                  const resMeta = honestMetaOf(feedback.saved?.honest_status, feedback.saved?.mastery_status_after ?? feedback.saved?.mastery_status)
-                  return <Badge tone={resMeta.tone}>{feedback.saved?.honest_status_label || resMeta.label}</Badge>
+                  const resMeta = honestMetaOf(feedback.saved?.honest_status)
+                  return <Badge tone={resMeta.tone}>{resMeta.label}</Badge>
                 })()}
               </div>
               <p data-feedback="change">{trf('记下了 · 下次：{0}', [nextReviewLabel(feedback.saved?.next_review_at ?? feedback.saved?.scheduled_date)])}</p>
@@ -702,7 +706,7 @@ function ChapterReview({
         <Badge tone="ink" icon={<BookOpen />}>
           章节脉络复测
         </Badge>
-        <Badge tone="evidence">{task.honest_status_label || '待 48h 独立复测'}</Badge>
+        <Badge tone="evidence">{honestMetaOf(task.honest_status, task.mastery_status).label}</Badge>
         <span className={s.cardTopEnd}>{step === 'questions' ? '检验' : step === 'result' ? '结果' : '回顾脉络'}</span>
       </div>
       <h2 className={s.question}>{task.content}</h2>

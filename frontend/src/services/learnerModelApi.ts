@@ -48,6 +48,7 @@ export interface LearnerEvidence {
   concept_id: number
   evidence_type: string
   evidence_category: EvidenceCategory
+  feedback_only?: boolean
   dimension?: string | null
   score: number
   reliability: number

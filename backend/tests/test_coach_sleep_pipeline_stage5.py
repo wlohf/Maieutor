@@ -94,6 +94,39 @@ async def test_one_model_call_persists_a_and_idempotent(dummy_factory, monkeypat
 
 
 @pytest.mark.asyncio
+async def test_quiz_grades_and_review_activity_do_not_create_or_stage_ability_claims(dummy_factory, monkeypatch):
+    from app.models.chapter_quiz import ChapterQuizAttempt
+    from app.models.question import ReviewSchedule
+    from app.services import coach_sleep_model as sleep_model
+
+    stamp = datetime(2026, 11, 13, 16)
+    async with dummy_factory.begin() as db:
+        db.add(ReviewSchedule(user_id=1, item_type="chapter", item_id=1, status="completed", completed_at=stamp))
+        for status in ("completed", "grading_failed"):
+            db.add(ChapterQuizAttempt(user_id=1, chapter_id=1, attempt_id=status, status=status,
+                submitted_at=stamp, score=100, grade_json={"feedback": "独立掌握索引", "hint_used": False}))
+    async with dummy_factory() as db:
+        evidence = await sleep_model.replay_evidence(db, 1, stamp.date(), "UTC")
+    assert [e["source"].split(":")[0] for e in evidence] == ["chapter_quiz", "review"]
+    assert "独立掌握" not in evidence[0]["quote"] and "100" not in evidence[0]["quote"]
+    refs = [{k: e[k] for k in ("source", "version", "quote")} for e in evidence]
+    fake = FakeProvider(json.dumps({"candidates": [
+        {"key": "索引", "value": "独立掌握索引", "category": "progress", "evidence_refs": refs, "reason": "满分"},
+        {"key": "排序", "value": "排序薄弱", "category": "weakness", "evidence_refs": refs, "reason": "两条记录"},
+    ], "journal": "独立掌握索引"}))
+    monkeypatch.setattr(sleep_model.settings, "UNDERSTANDING_DAILY_MODEL_CALLS", 20)
+    monkeypatch.setattr(sleep_model.settings, "UNDERSTANDING_DAILY_TOKENS", 100000)
+    assert await process_sleep_day(dummy_factory, 1, stamp.date(), "UTC", provider_override=fake) == "done"
+    assert fake.calls == 1
+    async with dummy_factory() as db:
+        run = await db.scalar(select(MemorySleepRun))
+        assert not run.created_memory_ids and not run.staged_memory_ids
+        assert not (await db.scalars(select(UserMemory))).all()
+        journal = await db.scalar(select(CoachJournalEntry))
+        assert "章节小测1条" in journal.body and "复习1条" in journal.body
+
+
+@pytest.mark.asyncio
 async def test_invalid_or_failed_model_is_template_only(dummy_factory, monkeypatch):
     import app.services.coach_sleep_model as sleep_model
     monkeypatch.setattr(sleep_model, "replay_evidence", lambda *args, **kwargs: _async_facts())

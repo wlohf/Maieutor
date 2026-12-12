@@ -217,6 +217,9 @@
   "根据活跃目标、任务状态和最近学习快照综合选择": "Chosen using the active goal, task status and recent learning records.",
   "计划参数无效": "Invalid plan settings.",
   "已独立掌握": "Independently mastered",
+  "借助提示或答案练习": "Practiced with hints or the answer",
+  "已自评": "Self-rated",
+  "待独立验证": "Awaiting independent verification",
   "提示后答对": "Correct with hints",
   "待 48h 独立复测": "Awaiting an independent retest after 48 hours"
 }

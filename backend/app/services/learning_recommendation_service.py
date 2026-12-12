@@ -16,6 +16,7 @@ from app.models.learner_model import LearnerEvidence, UserConceptState
 from app.models.material import Chapter
 from app.models.question import ReviewSchedule
 from app.services.concept_graph_service import get_prerequisite_gaps
+from app.services.learner_model_service import counts_as_ability
 
 
 RECOMMENDATION_MODEL_VERSION = "explainable-learning-rules-v1"
@@ -299,7 +300,8 @@ async def list_learning_recommendations(
         correct_count = int(state.correct_count or 0) if state is not None else 0
         recent_errors = sum(
             1 for row in evidence_by_concept.get(concept_id, [])
-            if row.evidence_category == "direct" and row.evidence_type != "hint_count" and float(row.score) < 0.6
+            if row.evidence_category == "direct" and counts_as_ability(row)
+            and row.evidence_type != "hint_count" and float(row.score) < 0.6
         )
         error_frequency = max(recent_errors / 3.0, (attempt_count - correct_count) / max(attempt_count, 1))
 

@@ -27,7 +27,7 @@ from app.models.learning_event import LearningEvent
 from app.models.material import Chapter, Material
 from app.models.outcome import OutcomeRetest
 from app.models.progress import OutputEvaluation
-from app.models.question import Question
+from app.models.question import Question, ReviewSchedule, WrongQuestion
 from app.models.sync import SyncReceipt
 from app.models.user import User
 from app.services import outcome_attempt_service, outcome_service, task_completion
@@ -320,6 +320,70 @@ async def test_concurrent_duplicate_attempts_preserve_original_and_receipt_priva
             await db.flush()
     items, state = await objective_facts(site, bank)
     assert len(items) == state.correct_count == state.attempt_count == 1
+
+
+@pytest.mark.parametrize("hints,expected", [("none", 100), ("assisted", None), ("unknown", None)])
+async def test_same_bound_answer_requires_independent_evidence(site, bank, hints, expected):
+    initial = (await site.questions(bank))[bank.initial_id]
+    submitted = await site.submit(bank, submission(initial, answer="B", hints=hints))
+    assert submitted.status_code == 200, submitted.text
+    result = submitted.json()
+    assert result["score"] == expected
+    assert (result["source_event_id"] is not None) == (expected == 100)
+    evidence, _ = await objective_facts(site, bank)
+    assert len(evidence) == int(expected == 100)
+
+
+async def test_assisted_practice_only_earns_evidence_on_later_independent_variant(site, bank, clock):
+    initial = (await site.questions(bank))[bank.initial_id]
+    assisted = await site.submit(bank, submission(initial, answer="B", hints="assisted"))
+    assert assisted.status_code == 200, assisted.text
+    original = assisted.json()
+    assert original["score"] is None and original["concepts"] == []
+    assert (await objective_facts(site, bank))[0] == []
+    plan = await site.remediate(original["evaluation_id"])
+    assert plan["retest"]["question_id"] == bank.alternate_id
+    await finish_remediation(site, plan)
+    clock.advance(4)
+    url = f"{BASE}/retests/{plan['retest']['id']}/answer"
+    graded = await site.request("POST", url, json={"answer_text": "TypeError", "without_hints": True})
+    assert graded.status_code == 200, graded.text
+    assert graded.json()["status"] == "passed"
+    async with site.sessions.begin() as db:
+        await replay_projections(db, 1, concept_id=bank.concept_id)
+    evidence, state = await objective_facts(site, bank)
+    assert state.attempt_count == state.correct_count == len(evidence) == 1
+    assert evidence[0].source_type == "outcome_retest"
+    assert evidence[0].payload["verification"] == "verified_correct"
+    assert evidence[0].payload["independent"] and not evidence[0].payload["hint_used"]
+
+
+@pytest.mark.parametrize("entry", ["review", "notebook"])
+async def test_self_rating_does_not_become_a_pass_on_replay(site, bank, entry):
+    async with site.sessions.begin() as db:
+        wrong = WrongQuestion(user_id=1, question_id=bank.initial_id, concept_id=bank.concept_id)
+        db.add(wrong)
+        await db.flush()
+        task = ReviewSchedule(user_id=1, item_type="question", item_id=wrong.id,
+                              scheduled_date=datetime.combine(utc_today(), time.min))
+        db.add(task)
+        await db.flush()
+        url = (f"/api/review/tasks/{task.id}/complete" if entry == "review"
+               else f"/api/wrong-questions/{wrong.id}/review")
+    body = {"attempt_id": str(uuid4()), "quality": 5, "user_answer": "", "verification": "verified_correct"}
+    for _ in range(2):
+        response = await site.request("POST", url, json=body)
+        assert response.status_code == 200, response.text
+        assert response.json()["honest_status"] == "self_rated"
+    async with site.sessions.begin() as db:
+        await replay_projections(db, 1, concept_id=bank.concept_id)
+        saved = await db.get(WrongQuestion, wrong.id)
+        assert saved.review_count == 1 and saved.mastery_status != "mastered"
+        receipts = list(await db.scalars(select(LearningEvent).where(LearningEvent.event_type == "review.completed")))
+        assert len(receipts) == 1 and receipts[0].event_data["verification"] == "self_rated"
+    evidence, state = await objective_facts(site, bank)
+    assert not any(item.evidence_category == "direct" for item in evidence)
+    assert state is None or state.attempt_count == 0
 
 
 async def test_missing_source_hints_and_subjective_answers_stay_pending(site, bank):

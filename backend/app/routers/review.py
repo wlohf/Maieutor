@@ -1,7 +1,7 @@
 """复习任务路由（基于 review_schedule）"""
 from app.utils.utc import utc_now_db
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any, List, Optional
 
 from uuid import UUID
@@ -20,6 +20,7 @@ from app.models.material import Chapter, Material
 from app.auth import get_current_user
 from app.models.user import User
 from app.services.review_scheduler import apply_review
+from app.services.review_lineage_service import apply_recall_rating, build_two_step_variant_review
 from app.services.review_schedule_identity import ensure_review_schedule
 from app.services.review_due_count import count_due_reviews
 from app.services.chapter_mastery_service import get_chapter_mastery
@@ -42,7 +43,8 @@ class ReviewCompleteRequest(BaseModel):
     attempt_id: UUID
     quality: int  # 0-5
     user_answer: str | None = Field(None, max_length=500)
-    used_hint: bool = False
+    used_hint: bool | None = None
+    answer_revealed_before_attempt: bool | None = None
     lineage_explanation: str | None = Field(None, max_length=600)
     coach_action_attempt_id: str | None = Field(None, max_length=40)
 
@@ -54,14 +56,6 @@ class ChapterAssessment(BaseModel):
 
 class ChapterEnqueueRequest(BaseModel):
     scheduled_date: Optional[datetime] = None
-
-
-def _calc_mastery_status(quality: int) -> str:
-    if quality >= 4:
-        return "mastered"
-    if quality >= 2:
-        return "partial"
-    return "not_mastered"
 
 
 async def _link_coach_review_attempt(
@@ -141,16 +135,9 @@ def _to_task_item(
         "chapter_mastery_level": None,
         "last_wrong_at": _to_iso(getattr(wrong, "last_wrong_at", None)) if wrong else None,
         "next_review_at": _to_iso(getattr(wrong, "next_review_at", None)) if wrong else None,
-        "honest_status": (
-            "independent_mastered"
-            if mastery_status == "mastered"
-            else ("assisted_correct" if mastery_status == "partial" else "pending_independent_retest")
-        ),
-        "honest_status_label": (
-            t("已独立掌握", locale)
-            if mastery_status == "mastered"
-            else (t("提示后答对", locale) if mastery_status == "partial" else t("待 48h 独立复测", locale))
-        ),
+        # A legacy/manual marker is not proof of an independent answer.
+        "honest_status": "unverified",
+        "honest_status_label": t("待独立验证", locale),
     }
 
 
@@ -260,26 +247,8 @@ async def complete_review_task(
 
     now = utc_now_db()
     scheduled_for = task.scheduled_date or now
-    from app.services.review_lineage_service import evaluate_honest_review_outcome
-
-    honest = evaluate_honest_review_outcome(quality=body.quality, used_hint=body.used_hint)
-    effective_quality = int(honest["effective_quality"])
-    schedule = apply_review(task, effective_quality, now, due_attr="scheduled_date")
-    if honest["force_48h_retest"]:
-        retest_48h = now + timedelta(days=2)
-        if schedule.due_at > retest_48h or body.used_hint:
-            task.scheduled_date = retest_48h
-            task.interval_days = 2
-            next_review_at = retest_48h
-        else:
-            next_review_at = schedule.due_at
-    else:
-        next_review_at = schedule.due_at
-
-    # 更新复习计划（公共部分）
-    task.completed_at = now
-    task.status = "pending"
-
+    wrong = None
+    chapter = None
     if task_type == "chapter":
         chapter_result = await db.execute(
             select(Chapter)
@@ -293,85 +262,24 @@ async def complete_review_task(
         # Preserve this self-rating as review evidence, not a chapter percentage.
         mastery_before = await get_chapter_mastery(db, int(current_user.id), chapter.id)
 
-        await db.flush()
-        await db.refresh(task)
-        await db.refresh(chapter)
-        completed_event = await record_review_completed_event(
-            db,
-            int(current_user.id),
-            entity_type="review_schedule",
-            entity_id=int(task.id),
-            scheduled_for=scheduled_for,
-            source="review_router",
-            quality=body.quality,
-            user_answer=body.user_answer,
-            item_type=task.item_type,
-            item_id=task.item_id,
-            next_due_at=schedule.due_at,
-            scheduler=schedule.algorithm,
-            occurred_at=now,
+    else:
+        wrong = await db.scalar(
+            select(WrongQuestion).execution_options(populate_existing=True)
+            .options(selectinload(WrongQuestion.question).selectinload(Question.chapter))
+            .where(WrongQuestion.id == task.item_id, WrongQuestion.user_id == current_user.id)
         )
-        await _link_coach_review_attempt(
-            db,
-            int(current_user.id),
-            body.coach_action_attempt_id,
-            completed_event,
-        )
-        await process_event_projection(
-            db,
-            user_id=int(current_user.id),
-            source_event_id=int(completed_event["id"]),
-            max_attempts=settings.OUTBOX_WORKER_MAX_ATTEMPTS,
-            retry_policy_version=settings.OUTBOX_WORKER_RETRY_POLICY_VERSION,
-        )
-        await record_review_scheduled_event(
-            db,
-            int(current_user.id),
-            entity_type="review_schedule",
-            entity_id=int(task.id),
-            due_at=schedule.due_at,
-            source="review_router",
-            item_type=task.item_type,
-            item_id=task.item_id,
-            reason="review_completed",
-            occurred_at=now,
-        )
-        response = _to_task_item(task, chapter=chapter, locale=await user_locale(db,int(current_user.id)))
-        response["next_review_at"] = to_utc_iso(next_review_at)
-        mastery_after = await get_chapter_mastery(db, int(current_user.id), chapter.id)
-        response.update(
-            chapter_mastery=mastery_after,
-            chapter_mastery_level=mastery_after["estimate"],
-            mastery_before=mastery_before["estimate"],
-            mastery_after=mastery_after["estimate"],
-            progress_before=mastery_before, progress_after=mastery_after,
-            honest_status=honest["honest_status"],
-            honest_status_label=honest["honest_status_label"],
-            used_hint=body.used_hint,
-        )
-        return await finish_review_attempt(db, operation, response)
+        if not wrong:
+            raise HTTPException(status_code=404, detail="关联错题不存在")
 
-    wrong_result = await db.execute(
-        select(WrongQuestion).execution_options(populate_existing=True)
-        .options(selectinload(WrongQuestion.question).selectinload(Question.chapter))
-        .where(
-            WrongQuestion.id == task.item_id,
-            WrongQuestion.user_id == current_user.id,
-        )
+    recall = apply_recall_rating(
+        task, now, quality=body.quality, user_answer=body.user_answer, used_hint=body.used_hint,
+        answer_revealed_before_attempt=body.answer_revealed_before_attempt,
     )
-    wrong = wrong_result.scalar_one_or_none()
-    if not wrong:
-        raise HTTPException(status_code=404, detail="关联错题不存在")
-
-    # 更新错题：严守诚实掌握态（提示后答对不得晋升为 mastered，保留 48h 独立复测）
-    mastery_status_before = wrong.mastery_status
-    wrong.review_count = (wrong.review_count or 0) + 1
-    wrong.mastery_status = str(honest["mastery_status"])
-    wrong.next_review_at = next_review_at
-
+    schedule = recall.schedule
+    if wrong is not None:
+        wrong.review_count = (wrong.review_count or 0) + 1
+        wrong.next_review_at = schedule.due_at
     await db.flush()
-    await db.refresh(task)
-    await db.refresh(wrong)
 
     completed_event = await record_review_completed_event(
         db,
@@ -381,12 +289,16 @@ async def complete_review_task(
         scheduled_for=scheduled_for,
         source="review_router",
         quality=body.quality,
+        effective_quality=recall.effective_quality,
+        verification=recall.verification,
+        used_hint=body.used_hint,
+        answer_revealed_before_attempt=body.answer_revealed_before_attempt,
         user_answer=body.user_answer,
         item_type=task.item_type,
         item_id=task.item_id,
         next_due_at=schedule.due_at,
         scheduler=schedule.algorithm,
-        concept_id=wrong.concept_id,
+        concept_id=wrong.concept_id if wrong is not None else None,
         occurred_at=now,
     )
     await _link_coach_review_attempt(
@@ -415,15 +327,18 @@ async def complete_review_task(
         occurred_at=now,
     )
 
-    response = _to_task_item(task, wrong, locale=await user_locale(db,int(current_user.id)))
-    response.update(
-        next_review_at=to_utc_iso(next_review_at),
-        mastery_status_before=mastery_status_before,
-        mastery_status_after=wrong.mastery_status,
-        honest_status=honest["honest_status"],
-        honest_status_label=honest["honest_status_label"],
-        used_hint=body.used_hint,
-    )
+    locale = await user_locale(db, int(current_user.id))
+    response = _to_task_item(task, wrong, chapter, locale)
+    response.update(recall.feedback(locale), next_review_at=to_utc_iso(schedule.due_at), used_hint=body.used_hint)
+    if chapter is not None:
+        mastery_after = await get_chapter_mastery(db, int(current_user.id), chapter.id)
+        response.update(
+            chapter_mastery=mastery_after, chapter_mastery_level=mastery_after["estimate"],
+            mastery_before=mastery_before["estimate"], mastery_after=mastery_after["estimate"],
+            progress_before=mastery_before, progress_after=mastery_after,
+        )
+    else:
+        response.update(mastery_status_before=wrong.mastery_status, mastery_status_after=wrong.mastery_status)
     return await finish_review_attempt(db, operation, response)
 
 
@@ -564,8 +479,6 @@ async def get_review_content(
     if task.item_type not in ("chapter", "question"):
         raise HTTPException(status_code=400, detail="暂不支持该任务类型")
 
-    from app.services.review_lineage_service import build_two_step_variant_review
-
     try:
         return await build_two_step_variant_review(
             db,
@@ -602,6 +515,11 @@ async def submit_review_answers(
 
     if task.item_type != "chapter":
         raise HTTPException(status_code=400, detail="暂只支持章节复习的AI评估")
+    if not body.answers or any(
+        not isinstance(item.get(key), str) or not item[key].strip()
+        for item in body.answers for key in ("question", "answer")
+    ):
+        raise HTTPException(status_code=422, detail="请先完成本次章节作答")
 
     # Get chapter
     chapter_result = await db.execute(
@@ -635,11 +553,11 @@ async def submit_review_answers(
 
 {quiz_block}
 
-请评估用户的掌握程度，返回JSON格式：
+请仅评估本次作答，不推断独立完成或长期掌握，返回JSON格式：
 {{
   "score": 85,
   "quality": 4,
-  "feedback": "整体掌握良好，但在XX方面还需加强..."
+  "feedback": "本次回答解释了关键步骤，但在XX方面还需加强..."
 }}
 
 评分标准：
@@ -753,6 +671,8 @@ async def submit_review_answers(
         "mastery_after": mastery_after["estimate"],
         "progress_before": mastery_before, "progress_after": mastery_after,
         "score": score,
+        "verification": "unverified",
+        "assessment_source": "chapter_review_ai",
         "quality": quality,
         "feedback": feedback,
         "next_review_date": to_utc_iso(schedule.due_at),

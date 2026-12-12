@@ -9,6 +9,7 @@ import { CARD_GRADES, STATE_META, scheduleLabel, stateOf, tagsOf, type StudyCard
 import s from './cards.module.css'
 import { nextReviewLabel, reviewCounts, reviewSummary } from '../review/reviewFeedback'
 import { useRecallHotkeys } from '../../hooks/useRecallHotkeys'
+import { tr, trf } from '../../i18n'
 
 function cleanCardNote(raw?: string | null): string {
   if (!raw) return ''
@@ -169,7 +170,9 @@ export function StudySession({
   // Keep the live region mounted across automatic advancement, including completion.
   const savedStatus = (
     <p className={s.liveStatus} role="status" aria-live="polite" aria-atomic="true">
-      {lastResult && `${onReview ? '本机已保存' : '已保存'} · ${lastResult.title.slice(0, 80)} · 下次：${nextReviewLabel(lastResult.due)}`}
+      {lastResult && trf('{0} · {1} · 下次：{2}', [
+        onReview ? tr('本机已保存') : tr('已保存'), lastResult.title.slice(0, 80), nextReviewLabel(lastResult.due),
+      ])}
     </p>
   )
 
@@ -190,13 +193,13 @@ export function StudySession({
           <ul className={s.feedbackList} data-feedback="change">
             {results.map((r, i) => (
               <li key={i}>
-                {r.title.slice(0, 80)} · {r.quality}/5 · {nextReviewLabel(r.due)}
+                {r.title.slice(0, 80)} · {trf('自评 {0}/5', [r.quality])} · {nextReviewLabel(r.due)}
               </li>
             ))}
           </ul>
           {onReview && (
             <p className={s.doneBody}>
-              复习结果已保存在本机。联网同步后会更新下次复习时间，等待同步的卡不会重复出题。
+              自评已保存在本机。同步后会更新下次复习时间，等待同步的卡不会重复出题。
             </p>
           )}
           <ul className={s.tally}>
@@ -239,7 +242,7 @@ export function StudySession({
 
       <article ref={cardRef} key={current.id} className={`${s.card} ${s.enter}`} data-flipped={flipped || undefined}>
         <div ref={cardFocusRef} tabIndex={-1} className={s.cardTop} aria-label="题目">
-          <Badge tone={STATE_META[state].tone}>{STATE_META[state].label}</Badge>
+          <Badge tone={STATE_META[state].tone}>{tr(STATE_META[state].label)}</Badge>
           {tags.slice(0, 3).map(t => (
             <span key={t}>#{t}</span>
           ))}

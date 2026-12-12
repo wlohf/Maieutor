@@ -156,7 +156,7 @@ class LearnerModelServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertAlmostEqual(concept_item["mastery"], mastery_after_direct, places=4)
         self.assertEqual(concept_item["mastery_source"], "user_concept_state")
 
-    async def test_review_projection_keeps_event_source_and_schedule_reason(self):
+    async def test_review_projection_uses_verified_result_instead_of_schedule_score(self):
         user_id = await self._create_user("review-owner")
         concept_id = await self._create_concept(user_id)
         async with self.sessionmaker() as session:
@@ -169,14 +169,21 @@ class LearnerModelServiceTests(unittest.IsolatedAsyncioTestCase):
                     link_type="covers",
                 )
             )
-            event = await self._event(session, user_id, "review.completed", self.now)
+            event = await record_learning_event(
+                session, user_id, "review.completed", source="review_router",
+                payload={"concept_id": concept_id, "verification": "verified_correct",
+                         "used_hint": False, "answer_revealed_before_attempt": False, "user_answer": "B",
+                         "item_type": "chapter", "item_id": 42, "quality": 1},
+                occurred_at=self.now,
+            )
             count = await record_review_result_evidence(
                 session,
                 user_id,
                 target_type="chapter",
                 target_id=42,
                 concept_id=concept_id,
-                quality=4,
+                quality=1,
+                verification="verified_correct",
                 source_event_id=event["id"],
                 observed_at=self.now,
                 next_review_at=self.now + timedelta(days=3),
@@ -189,13 +196,51 @@ class LearnerModelServiceTests(unittest.IsolatedAsyncioTestCase):
             state = (await session.execute(select(UserConceptState))).scalar_one()
         self.assertEqual(evidence.source_event_id, event["id"])
         self.assertEqual(evidence.evidence_type, "review_result")
-        self.assertAlmostEqual(evidence.score, 0.8)
+        self.assertEqual(evidence.score, 1.0)
+        self.assertEqual(evidence.payload["verification"], "verified_correct")
+        self.assertTrue(evidence.payload["independent"])
+        self.assertFalse(evidence.payload["hint_used"])
+        self.assertEqual(state.attempt_count, 1)
+        self.assertEqual(state.correct_count, 1)
         self.assertEqual(state.source_event_id, event["id"])
         self.assertGreater(state.reliability, 0.0)
         self.assertEqual(state.model_version, "explainable-rules-v1")
         self.assertIsNotNone(state.updated_at)
         self.assertEqual(state.next_review_at, self.now + timedelta(days=3))
         self.assertEqual(state.explanation_summary["rule"], "reliability_weighted_score_with_90_day_decay")
+
+    async def test_old_review_does_not_dilute_or_refresh_independent_evidence_on_rebuild(self):
+        user_id = await self._create_user("legacy-review")
+        concept_id = await self._create_concept(user_id)
+        async with self.sessionmaker() as session:
+            observed = self.now - timedelta(days=45)
+            answer = await self._event(session, user_id, "practice.answer", observed)
+            await record_evidence(
+                session, user_id, concept_id, "answer", score=1, reliability=.8,
+                source_event_id=answer["id"], source_type="practice", observed_at=observed,
+            )
+            before = await recompute_concept_state(session, user_id, concept_id, as_of=self.now)
+            old = await self._event(session, user_id, "review.completed", self.now)
+            evidence = LearnerEvidence(
+                user_id=user_id, concept_id=concept_id, evidence_type="review_result",
+                evidence_category="direct", score=.2, reliability=.9, source_type="review",
+                observed_at=self.now, source_event_id=old["id"], model_version="explainable-rules-v1",
+                payload={"quality": 1, "next_review_at": "2027-01-02T04:05:06Z"},
+            )
+            session.add(evidence)
+            await session.flush()
+            snapshot = await recompute_concept_state(session, user_id, concept_id, as_of=self.now)
+            for key in ("mastery_estimate", "confidence", "forgetting_risk", "reliability",
+                        "attempt_count", "correct_count", "last_evidence_at", "source_event_id"):
+                self.assertEqual(snapshot[key], before[key], key)
+            self.assertEqual(snapshot["next_review_at"], "2027-01-02T04:05:06Z")
+            self.assertIsNone((await session.get(UserConceptState, (user_id, concept_id))).next_review_at)
+            rebuilt = await recompute_concept_state(session, user_id, concept_id)
+            self.assertEqual(rebuilt["mastery_estimate"], 100)
+            self.assertEqual(rebuilt["attempt_count"], 1)
+            await session.refresh(evidence)
+            self.assertEqual(evidence.reliability, .9)
+            self.assertNotIn("verification", evidence.payload)
 
     async def test_historical_replay_excludes_evidence_observed_after_as_of(self):
         user_id = await self._create_user("replay-time-owner")
@@ -370,7 +415,7 @@ class LearnerModelServiceTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(HTTPException) as failure:
                     await submit_review_answers(
                         int(schedule.id),
-                        ReviewSubmitRequest(attempt_id=uuid.uuid4(), answers=[]),
+                        ReviewSubmitRequest(attempt_id=uuid.uuid4(), answers=[{"question": "Recall", "answer": "My answer"}]),
                         db=session,
                         current_user=user,
                     )

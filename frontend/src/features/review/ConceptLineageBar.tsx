@@ -8,21 +8,26 @@ export const HONEST_STATUS_META: Record<
   HonestReviewStatus,
   { label: string; tone: 'success' | 'warning' | 'evidence' }
 > = {
-  independent_mastered: { label: '已独立掌握', tone: 'success' },
-  assisted_correct: { label: '提示后答对', tone: 'warning' },
-  pending_independent_retest: { label: '待 48h 独立复测', tone: 'evidence' },
+  // Older servers and cached receipts derived these two codes from self-ratings.
+  independent_mastered: { label: '历史标记：已掌握', tone: 'evidence' },
+  assisted_correct: { label: '辅助练习', tone: 'warning' },
+  pending_independent_retest: { label: '待独立复测', tone: 'evidence' },
+  self_rated: { label: '仅自评', tone: 'evidence' },
+  assisted: { label: '辅助练习', tone: 'warning' },
+  unverified: { label: '待核验', tone: 'evidence' },
 }
 
 export function honestMetaOf(
   honestStatus?: string | null,
   masteryStatus?: string | null,
 ): { label: string; tone: 'success' | 'warning' | 'evidence' } {
-  if (honestStatus && honestStatus in HONEST_STATUS_META) {
-    return HONEST_STATUS_META[honestStatus as HonestReviewStatus]
+  if (masteryStatus === 'mastered' && (!honestStatus || honestStatus === 'unverified')) {
+    return { label: tr('历史标记：已掌握'), tone: 'evidence' }
   }
-  if (masteryStatus === 'mastered') return HONEST_STATUS_META.independent_mastered
-  if (masteryStatus === 'partial') return HONEST_STATUS_META.assisted_correct
-  return HONEST_STATUS_META.pending_independent_retest
+  const meta = honestStatus && Object.prototype.hasOwnProperty.call(HONEST_STATUS_META, honestStatus)
+    ? HONEST_STATUS_META[honestStatus as HonestReviewStatus]
+    : HONEST_STATUS_META.unverified
+  return { ...meta, label: tr(meta.label) }
 }
 
 export function ConceptLineageBar({ lineage }: { lineage?: ConceptLineage | null }) {

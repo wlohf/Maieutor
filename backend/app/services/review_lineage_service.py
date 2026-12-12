@@ -8,82 +8,69 @@ Provides:
        - Step 1: Lineage recall prompt ("先用一句话说清它和前置/易混概念的区别或联系")
        - Step 2: Fresh scenario-shifted variant question (never repeating original wording
          verbatim), with an explicit hint so the learner can opt into hints honestly.
-  3. ``evaluate_honest_review_outcome`` — enforces strict honesty:
-       - ``used_hint=True`` NEVER promotes to ``independent_mastered`` (caps at
-         ``assisted_correct`` / "提示后答对" and keeps a 48h independent follow-up retest).
-       - ``used_hint=False`` + ``quality >= 4`` upgrades to ``independent_mastered`` ("已独立掌握").
-       - Otherwise marks ``pending_independent_retest`` ("待 48h 独立复测").
+  3. Self-grading schedules recall, but never verifies the answer to a variant.
 """
 from __future__ import annotations
 
 import json
 import logging
 import re
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
 from typing import Any, Optional
 
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.i18n import language_instruction, user_locale
+from app.i18n import language_instruction, t, user_locale
 from app.models.concept import Concept, ConceptEdge, ConceptLink
 from app.models.material import Chapter, ChapterLearningState, Material
 from app.models.question import Question, ReviewSchedule, WrongQuestion
+from app.services.review_scheduler import ScheduleResult, apply_review
 from app.utils.error_safety import safe_exception_summary
 from app.utils.prompt_safety import wrap_untrusted_context
 
 logger = logging.getLogger(__name__)
 
 
-def evaluate_honest_review_outcome(
-    *,
-    quality: int,
-    used_hint: bool = False,
-) -> dict[str, Any]:
-    """Map (quality, used_hint) to honest mastery status without inflated percentages."""
-    q = max(0, min(5, int(quality)))
-    if used_hint:
-        if q >= 3:
-            return {
-                "honest_status": "assisted_correct",
-                "honest_status_label": "提示后答对",
-                "mastery_status": "partial",
-                "force_48h_retest": True,
-                "effective_quality": min(q, 3),
-            }
-        return {
-            "honest_status": "pending_independent_retest",
-            "honest_status_label": "待 48h 独立复测",
-            "mastery_status": "not_mastered",
-            "force_48h_retest": True,
-            "effective_quality": min(q, 2),
-        }
+@dataclass(frozen=True)
+class RecallResult:
+    verification: str
+    effective_quality: int
+    schedule: ScheduleResult
 
-    if q >= 4:
-        return {
-            "honest_status": "independent_mastered",
-            "honest_status_label": "已独立掌握",
-            "mastery_status": "mastered",
-            "force_48h_retest": False,
-            "effective_quality": q,
-        }
-    return {
-        "honest_status": "pending_independent_retest",
-        "honest_status_label": "待 48h 独立复测",
-        "mastery_status": "partial" if q == 3 else "not_mastered",
-        "force_48h_retest": True,
-        "effective_quality": q,
-    }
+    def feedback(self, locale: str) -> dict[str, str]:
+        if self.verification == "assisted":
+            label = t("借助提示或答案练习", locale)
+        elif self.verification == "self_rated":
+            label = t("已自评", locale)
+        else:
+            label = t("待独立验证", locale)
+        return {"honest_status": self.verification, "honest_status_label": label}
 
 
-def honest_status_for_wrong_question(wq: WrongQuestion | None) -> tuple[str, str]:
-    if wq is None:
-        return ("pending_independent_retest", "待 48h 独立复测")
-    ms = (wq.mastery_status or "").strip()
-    if ms == "mastered":
-        return ("independent_mastered", "已独立掌握")
-    if ms == "partial":
-        return ("assisted_correct", "提示后答对")
-    return ("pending_independent_retest", "待 48h 独立复测")
+def apply_recall_rating(
+    task: ReviewSchedule, now: datetime, *, quality: int, user_answer: str | None,
+    used_hint: bool | None, answer_revealed_before_attempt: bool | None,
+) -> RecallResult:
+    """Neither recall endpoint binds the submission to a server-graded question.
+
+    Never compare a generated variant to the original question's answer key.
+    Unverified practice cannot promote *or erase* a prior mastery decision.
+    """
+    answered = bool((user_answer or "").strip())
+    assisted = used_hint is True or (answered and answer_revealed_before_attempt is True)
+    verification = "assisted" if assisted else "unverified" if answered else "self_rated"
+    effective_quality = min(quality, 3) if assisted else quality
+    schedule = apply_review(task, effective_quality, now, due_attr="scheduled_date")
+    retest_at = now + timedelta(days=2)
+    if assisted or (effective_quality < 4 and schedule.due_at > retest_at):
+        task.scheduled_date = retest_at
+        task.interval_days = 2
+        schedule = replace(schedule, due_at=retest_at, interval_days=2)
+    task.completed_at = now
+    task.status = "pending"
+    return RecallResult(verification, effective_quality, schedule)
 
 
 async def _resolve_primary_concept(
@@ -349,8 +336,6 @@ def _fallback_variant_question(
     *,
     original_question: str,
     knowledge_point: str,
-    answer: str | None,
-    explanation: str | None,
     chapter_title: str | None,
 ) -> dict[str, Any]:
     """Deterministic scenario-transfer variant that NEVER repeats the original prompt verbatim."""
@@ -373,8 +358,8 @@ def _fallback_variant_question(
         "question": scenario_question,
         "options": None,
         "hint": hint,
-        "reference_answer": (answer or "").strip() or f"能够不看提示说出「{topic}」的核心机制，并在新场景下给出正确判断与原因。",
-        "explanation": (explanation or "").strip() or None,
+        "reference_answer": f"检查自己的例子：是否说明了「{topic}」的适用条件、判断依据和条件改变时的结果？",
+        "explanation": None,
         "original_question_excerpt": orig_excerpt,
     }
 
@@ -436,8 +421,6 @@ async def build_two_step_variant_review(
         variant = _fallback_variant_question(
             original_question=original_text,
             knowledge_point=kp,
-            answer=question.answer if question else None,
-            explanation=question.explanation if question else None,
             chapter_title=chapter.title if chapter else None,
         )
 
@@ -480,7 +463,7 @@ async def build_two_step_variant_review(
                     "options": [str(o) for o in parsed.get("options", [])[:4]] if q_type == "choice" else None,
                     "correct_answer": str(parsed.get("correct_answer") or "").strip() or None,
                     "hint": str(parsed.get("hint") or variant["hint"]).strip(),
-                    "reference_answer": str(parsed.get("reference_answer") or variant["reference_answer"]).strip(),
+                    "reference_answer": str(parsed.get("reference_answer") or parsed.get("correct_answer") or variant["reference_answer"]).strip(),
                     "explanation": str(parsed.get("explanation") or variant["explanation"] or "").strip() or None,
                     "original_question_excerpt": re.sub(r"\s+", " ", original_text.strip())[:90],
                 }
@@ -586,8 +569,6 @@ async def build_two_step_variant_review(
         fallback_q = _fallback_variant_question(
             original_question="",
             knowledge_point=chapter.title,
-            answer=None,
-            explanation=None,
             chapter_title=chapter.title,
         )
         return {

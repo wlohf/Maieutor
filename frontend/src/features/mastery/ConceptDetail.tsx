@@ -408,13 +408,14 @@ export function ConceptDetail({
                   <div>
                     <span className={s.evType}>{evidenceTypeLabel(e.evidence_type)}</span>
                     <span className={s.evMeta}>
-                      {CATEGORY_META[e.evidence_category]?.label} · {e.observed_at ? shortDate(e.observed_at) : '时间未知'} · 可靠度 {pct01(e.reliability)}%
+                      {e.feedback_only ? (en ? 'Practice only' : '仅练习记录') : CATEGORY_META[e.evidence_category]?.label} · {e.observed_at ? shortDate(e.observed_at) : '时间未知'}
+                      {!e.feedback_only && <> · 可靠度 {pct01(e.reliability)}%</>}
                     </span>
                   </div>
-                  <span className={s.evScore}>
+                  {!e.feedback_only && <span className={s.evScore}>
                     <ProgressBar className={s.evBar} value={Math.max(0, Math.min(1, e.score))} label="证据得分" color="var(--mx-m4)" />
                     {pct01(e.score)}
-                  </span>
+                  </span>}
                 </li>
               ))}
             </ul>

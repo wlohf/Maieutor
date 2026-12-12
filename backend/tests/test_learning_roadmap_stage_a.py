@@ -173,7 +173,13 @@ class StageATests(unittest.IsolatedAsyncioTestCase):
                 LearnerEvidence.user_id == self.alice,
             ))
             self.assertIsNotNone(evidence)
-            self.assertEqual(float(evidence.reliability), 0.65)
+            # The feedback still carries the model's confidence, but its weight
+            # as an independent capability observation must be zero.
+            self.assertEqual(result["evaluation"]["reliability"], 0.65)
+            self.assertEqual(float(evidence.reliability), 0)
+            self.assertEqual(evidence.evidence_category, "indirect")
+            self.assertEqual(evidence.payload["verification"], "unverified")
+            self.assertFalse(evidence.payload["independent"])
             route = await current_view(db, self.alice, goal_id=self.alice_goal)
             node = next(
                 n for s in route["stages"] for n in s["nodes"]

@@ -19,6 +19,7 @@ from app.models.concept import Concept, ConceptAlias, ConceptEdge
 from app.models.goal import Goal, Task
 from app.models.learner_model import LearnerEvidence, UserConceptState
 from app.services.learning_roadmap_templates import direction_for_goal, roadmap_template
+from app.services.learner_model_service import counts_as_ability
 
 
 TEMPLATE_VERSION = "2026-11-14-v1"
@@ -63,7 +64,7 @@ def _signal(row: LearnerEvidence) -> dict[str, Any]:
         hint_free = False
     return {
         "id": int(row.id),
-        "category": row.evidence_category,
+        "category": "indirect" if row.evidence_category == "direct" and not counts_as_ability(row) else row.evidence_category,
         "kind": row.evidence_type,
         "dimension": row.dimension or None,
         "score": float(row.score),

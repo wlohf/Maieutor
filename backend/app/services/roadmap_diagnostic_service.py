@@ -425,7 +425,9 @@ async def submit_answer(
             dimension=dimension,
             observed_at=utc_now_db(),
             payload={
-                "independent": not hint_used,
+                # A diagnostic model's rubric is useful for coaching, not a verified pass.
+                "verification": "assisted" if hint_used else "unverified",
+                "independent": False,
                 "hint_used": bool(hint_used),
                 "diagnostic_run_id": run_id,
                 "node_key": node_key,

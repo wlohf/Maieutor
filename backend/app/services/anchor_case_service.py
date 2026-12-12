@@ -29,6 +29,7 @@ from app.models.concept import Concept, ConceptAlias
 from app.models.goal import Goal
 from app.models.learner_model import LearnerEvidence, UserConceptState
 from app.models.material import Chapter, Material
+from app.services.learner_model_service import counts_as_ability
 from app.utils.mutation_lock import lock_user_mutation
 from app.utils.utc import to_utc_iso, utc_now_db
 
@@ -628,7 +629,7 @@ async def _project_module_mastery(
             ev_type = str(ev.evidence_type or "")
             score = float(ev.score or 0.0)
             reliability = float(ev.reliability or 0.0)
-            is_direct = ev_cat == "direct" and ev_type in direct_types and reliability >= 0.6
+            is_direct = ev_cat == "direct" and ev_type in direct_types and reliability >= 0.6 and counts_as_ability(ev)
             if is_direct:
                 direct_count += 1
             independent = (

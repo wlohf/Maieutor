@@ -307,7 +307,9 @@ class LearningRecommendationTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertTrue(first["created"])
             self.assertFalse(second["created"])
-            self.assertEqual(second["state"]["attempt_count"], 1)
+            self.assertEqual(second["state"]["attempt_count"], 0)
+            self.assertEqual(first["evidence"]["id"], second["evidence"]["id"])
+            self.assertEqual(first["evidence"]["payload"]["verification"], "self_rated")
             with self.assertRaises(HTTPException) as denied:
                 await add_concept_evidence(int(concept.id), request, db=session, current_user=self.other)
             self.assertEqual(denied.exception.status_code, 404)
@@ -374,6 +376,9 @@ class LearningRecommendationTests(unittest.IsolatedAsyncioTestCase):
                 )
             ).scalars().all())
             self.assertEqual(evidence_types, {"answer", "review_result"})
+            rows = (await session.scalars(select(LearnerEvidence).where(
+                LearnerEvidence.concept_id == concept_id))).all()
+            self.assertTrue(all(row.evidence_category == "indirect" and row.reliability == 0 for row in rows))
 
             await delete_wrong_question(int(created["id"]), db=session, current_user=self.owner)
             residue = await session.scalar(

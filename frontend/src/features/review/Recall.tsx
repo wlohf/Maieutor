@@ -1,3 +1,5 @@
+import { useState } from 'react'
+import { tr } from '../../i18n'
 import { Kbd } from '../../ui'
 import { Prose } from '../../ui/Prose'
 import s from './recall.module.css'
@@ -17,11 +19,20 @@ export interface RecallGrade {
 }
 
 export const RECALL_GRADES: readonly RecallGrade[] = [
-  { key: 'again', quality: 1, label: '没想起来', body: '明天再来', hotkey: '1' },
-  { key: 'hard', quality: 3, label: '勉强', body: '想了很久才对', hotkey: '2' },
-  { key: 'good', quality: 4, label: '想起来了', body: '按计划推进', hotkey: '3' },
-  { key: 'easy', quality: 5, label: '很轻松', body: '拉长间隔', hotkey: '4' },
+  { key: 'again', quality: 1, label: '没想起来', body: '还要再练', hotkey: '1' },
+  { key: 'hard', quality: 3, label: '勉强', body: '想了很久', hotkey: '2' },
+  { key: 'good', quality: 4, label: '想起来了', body: '记得要点', hotkey: '3' },
+  { key: 'easy', quality: 5, label: '很轻松', body: '马上想起', hotkey: '4' },
 ]
+
+/** Freeze the first reveal, including an empty answer for mental recall. */
+export function useRecallAnswer() {
+  const [attempt, setAttempt] = useState('')
+  const [answer, setAnswer] = useState<string | null>(null)
+  const reveal = () => setAnswer(first => first ?? (attempt.trim() ? attempt : ''))
+  const reset = () => { setAnswer(null); setAttempt('') }
+  return { attempt, setAttempt, answer, reveal, reset }
+}
 
 /** Grade bound to a number key, if any. */
 export function gradeForKey(key: string): RecallGrade | undefined {
@@ -38,7 +49,7 @@ export function recallDifficulty(quality: number): 'easy' | 'hard' | 'forgot' {
 export function RecallGrades({
   onGrade,
   disabled,
-  label = '这次想起来了吗',
+  label = tr('自评：这次想起来了吗'),
 }: {
   onGrade: (quality: number) => void
   disabled?: boolean

@@ -1,6 +1,7 @@
 import { apiFetch } from './apiClient'
 import { fetchAllPages } from './pagedCollection'
 import { beginReviewAttempt, submitReviewAttempt } from './reviewAttempt'
+import type { HonestReviewStatus, ReviewHelp } from './reviewApi'
 
 export interface WrongQuestionItem {
   id: number
@@ -14,6 +15,8 @@ export interface WrongQuestionItem {
   chapter_title: string
   wrong_count: number
   mastery_status: 'not_mastered' | 'partial' | 'mastered'
+  honest_status?: HonestReviewStatus | string | null
+  honest_status_label?: string | null
   review_count: number
   knowledge_point?: string | null
   error_type?: string | null
@@ -95,9 +98,15 @@ export function beginWrongQuestionReview(id: number) {
 export async function reviewWrongQuestion(
   id: number,
   quality: number,
-  recall_difficulty?: 'easy' | 'hard' | 'forgot'
+  recall_difficulty?: 'easy' | 'hard' | 'forgot',
+  attempt?: ReviewHelp & { user_answer?: string },
 ): Promise<WrongQuestionItem | null> {
-  return submitReviewAttempt<WrongQuestionItem>(`/api/wrong-questions/${id}/review`, { quality, recall_difficulty })
+  return submitReviewAttempt<WrongQuestionItem>(`/api/wrong-questions/${id}/review`, {
+    quality, recall_difficulty,
+    user_answer: attempt?.user_answer?.slice(0, 500),
+    used_hint: attempt?.used_hint,
+    answer_revealed_before_attempt: attempt?.answer_revealed_before_attempt,
+  })
 }
 
 export async function deleteWrongQuestion(id: number): Promise<boolean> {

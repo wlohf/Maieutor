@@ -16,8 +16,7 @@ from app.models.learner_model import LearnerEvidence
 from app.models.learning_event import LearningEvent
 from app.models.material import Chapter, Material
 from app.services.learning_event_service import record_learning_event
-from app.services.learner_model_service import record_evidence, recompute_concept_state
-from app.utils.utc import utc_now_db
+from app.services.learner_model_service import recompute_concept_state
 
 COACH_PRACTICE_INSTRUCTIONS = """
 当用户实际回答你上一轮明确提出的练习、问题或复述任务时，第一行先给结论：
@@ -26,7 +25,7 @@ English: Start with "✅ Correct", "🟡 Partly correct", or "❌ Not quite"; ex
 苏格拉底式追问不能替代结论。普通聊天、用户提问、AI自己的例子都不是用户作答。
 仅当本轮可用工具包含record_practice_result且用户实际作答后才调用；question逐字摘自上一轮练习，user_answer逐字摘自本轮用户答案。
 工具不可用或未返回recorded=true时，只反馈对错，不得声称已经记录；撤销后的记录不得重建。
-有资料依据时提供chapter_id、reference_quote（章节原文）、reference_answer；无法核对标准或信心不足用confidence=low，只记录本次练习，不宣称已掌握。
+有资料依据时提供chapter_id、reference_quote（章节原文）、reference_answer；无法核对标准或信心不足用confidence=low。即使信心高也只记录本次练习，不宣称已独立通过或掌握。
 自动记录可撤销，不出记录草案。答错时另用add_wrong_question提出待确认草案，用户确认前不收入错题本。
 不得据此创建目标或任务。
 """.strip()
@@ -38,7 +37,7 @@ COACH_PRACTICE_INSTRUCTIONS_NO_TOOLS = """
 English: Start with "✅ Correct", "🟡 Partly correct", or "❌ Not quite"; explain what was right or wrong, give a correction or key hint when needed, and end with one concrete next step.
 苏格拉底式追问不能替代结论。普通聊天、用户提问、AI自己的例子都不是用户作答。
 当前对话没有保存工具，只反馈用户真实作答的对错，不得声称已记录练习、掌握度已更新或已加入错题本；撤销后的记录不得重建。
-无法核对标准或信心不足时明确说明不确定，不宣称已掌握。
+无法核对标准或信心不足时明确说明不确定。即使信心高也不宣称已独立通过或掌握。
 不得据此创建目标或任务。
 """.strip()
 
@@ -101,6 +100,8 @@ def _feedback(event: LearningEvent) -> dict[str, Any]:
         "mastery_model_version": data.get("mastery_model_version"),
         "progress_before": data.get("progress_before"), "progress_after": data.get("progress_after"),
         "assessment_source": "coach_ai",
+        "hint_exposure": data.get("hint_exposure", "unknown"),
+        "verification": data.get("verification", "unverified"),
     }
 
 
@@ -134,7 +135,7 @@ async def record_coach_practice_result(
         ChatMessage.status == "completed").order_by(ChatMessage.id.desc()).limit(1))
     answer, question = _text(body.user_answer), _text(body.question)
     message = _text(current.content)
-    if (not answer or answer not in message or _QUESTION.search(message)
+    if (not question or not answer or answer not in message or _QUESTION.search(message)
             or message.endswith(("?", "？")) or previous is None
             or question not in _text(previous.content)
             or not _EXERCISE.search(previous.content)):
@@ -171,21 +172,22 @@ async def record_coach_practice_result(
             ConceptLink.user_id == user_id, ConceptLink.concept_id == concept.id,
             ConceptLink.target_type == "chapter", ConceptLink.target_id == chapter.id)) is not None
     quote = _text(body.reference_quote)
-    verified = bool(chapter and quote and len(quote) >= 4
+    # An exact quotation grounds the feedback, not the model's answer key or
+    # whether the learner answered unaided. Keep the event out of direct evidence.
+    grounded = bool(chapter and quote and len(quote) >= 4
                     and quote in _text(chapter.content) and _text(body.reference_answer))
-    eligible = mapped and verified and body.confidence == "high"
-    before = await _mastery(db, user_id, body.chapter_id)
     reason = ("unmatched_concept" if not mapped else "unverified_reference"
-              if not verified else "low_confidence" if body.confidence != "high"
-              else "evidence_insufficient")
+              if not grounded else "low_confidence" if body.confidence != "high"
+              else "ai_feedback_only")
     payload = {
         "conversation_id": conversation_id, "turn_id": turn_id,
         "user_message_id": current.id, "question_message_id": previous.id,
         "question": question, "user_answer": answer, "verdict": body.verdict,
         "answer_start": start, "answer_end": end,
-        "concept_id": concept.id if eligible else None,
+        "concept_id": concept.id if mapped and grounded and body.confidence == "high" else None,
         "concept_name": concept.name if concept else None,
-        "assessment_source": "coach_ai", "assessment_version": "coach-practice-v1",
+        "assessment_source": "coach_ai", "assessment_version": "coach-practice-v2",
+        "hint_exposure": "unknown", "verification": "unverified",
         "reference_answer": _text(body.reference_answer), "reference_quote": quote,
         "confidence": body.confidence, "revoked": False,
         "mastery_reason": reason,
@@ -197,24 +199,6 @@ async def record_coach_practice_result(
         source="coach_chat", payload=payload, chapter_id=body.chapter_id,
         session_id=turn_id, dedupe_key=f"coach_practice:{turn_id}:{digest}")
     event = await db.get(LearningEvent, created["id"])
-    if event.event_data.get("revoked") or event.event_data.get("evidence_id"):
-        return _feedback(event)
-    if eligible:
-        result = await record_evidence(db, user_id, concept.id, "answer",
-            score={"correct": 1.0, "partial": 0.5, "wrong": 0.0}[body.verdict],
-            reliability=0.5, source_event_id=event.id, source_type="coach_chat",
-            source_id=f"{turn_id}:{current.id}", observed_at=utc_now_db(),
-            payload={**payload, "reference_chapter_id": body.chapter_id})
-        payload["evidence_id"] = result["evidence"]["id"]
-    after = await _mastery(db, user_id, body.chapter_id)
-    if eligible:
-        payload.update(progress_before=_compact(before), progress_after=_compact(after))
-    if (eligible and before.get("estimate") is not None and after.get("estimate") is not None
-            and before.get("model_version") == after.get("model_version")):
-        payload.update(mastery_before=before["estimate"], mastery_after=after["estimate"],
-                       mastery_model_version=after.get("model_version"), mastery_reason=None)
-    event.event_data = payload
-    await db.flush()
     return _feedback(event)
 
 
@@ -279,9 +263,9 @@ async def undo_coach_practice(
     await db.flush()
     for concept_id in concept_ids:
         await recompute_concept_state(db, user_id, concept_id)
-    after = await _mastery(db, user_id, event.chapter_id)
     if data.get("progress_after") is not None:
         # Undo plays the recorded change backwards: recorded state -> current.
+        after = await _mastery(db, user_id, event.chapter_id)
         event.event_data = {**data, "progress_before": data["progress_after"],
                             "progress_after": _compact(after)}
         await db.flush()

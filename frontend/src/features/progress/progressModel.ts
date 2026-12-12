@@ -18,7 +18,7 @@ export const DEFAULT_WEIGHTS: Weights = { chapter: 0.4, quiz: 0.25, wrong: 0.2, 
 export const WEIGHT_FIELDS: Array<{ key: keyof Weights; label: string }> = [
   { key: 'chapter', label: '章节掌握' },
   { key: 'quiz', label: '做题正确率' },
-  { key: 'wrong', label: '错题修复率' },
+  { key: 'wrong', label: '错题与任务进度' },
   { key: 'output', label: '输出质量' },
 ]
 
@@ -46,7 +46,7 @@ export const METRICS: Array<{ key: keyof ProgressMaterialItem; label: string }> 
   { key: 'chapter_completion', label: '章节完成率' },
   { key: 'practice_correct_rate', label: '做题正确率' },
   { key: 'question_type_coverage', label: '题型覆盖' },
-  { key: 'wrong_fix_rate', label: '错题修复率' },
+  { key: 'wrong_fix_rate', label: '错题标记为已掌握的比例' },
   { key: 'task_execution_quality', label: '任务执行质量' },
   { key: 'output_quality', label: '输出质量' },
 ]

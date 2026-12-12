@@ -411,6 +411,7 @@
 }
 .statusSet {
   display: inline-flex;
+  flex-wrap: wrap;
   gap: 0.25rem;
 }
 .statusBtn {
@@ -577,6 +578,9 @@
   }
   .practice {
     padding: 0 0.875rem 1rem;
+  }
+  .graded {
+    flex-wrap: wrap;
   }
   .formRow {
     grid-template-columns: minmax(0, 1fr);

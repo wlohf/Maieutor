@@ -76,15 +76,34 @@ class LearnerModelApiTests(unittest.IsolatedAsyncioTestCase):
             second = await add_concept_evidence(self.owner_concept, second_body,
                 db=session, current_user=self.owner)
             self.assertEqual(second["mastery_scope"], "concept")
-            self.assertIsNone(second["mastery_reason"])
+            self.assertEqual(second["mastery_reason"], "self_rated")
             self.assertEqual(second["mastery_model_version"], first["state"]["model_version"])
-            self.assertAlmostEqual(second["mastery_before"], first["state"]["mastery_estimate"], places=3)
-            self.assertEqual(second["mastery_after"], second["state"]["mastery_estimate"])
+            self.assertIsNone(second["mastery_before"])
+            self.assertIsNone(second["mastery_after"])
+            self.assertEqual(second["state"]["attempt_count"], 0)
             self.assertEqual(second["assessment_source"], "self_rated_structured_practice")
             retry = await add_concept_evidence(self.owner_concept, second_body,
                 db=session, current_user=self.owner)
             self.assertEqual(retry["mastery_reason"], "already_recorded")
             self.assertIsNone(retry["mastery_after"])
+
+    async def test_client_review_payload_cannot_claim_server_verification(self):
+        async with self.sessions() as session:
+            item = await add_concept_evidence(
+                self.owner_concept,
+                LearnerEvidenceRequest(
+                    evidence_type="review_result", score=1, reliability=1, source_type="review_router",
+                    payload={"verification": "verified_correct", "independent": True,
+                             "hint_used": False, "next_review_at": "2028-01-01T00:00:00Z"},
+                ),
+                db=session, current_user=self.owner,
+            )
+            self.assertEqual(item["state"]["attempt_count"], 0)
+            self.assertEqual(item["state"]["confidence"], 0)
+            self.assertIsNone(item["state"]["next_review_at"])
+            self.assertEqual(item["evidence"]["evidence_category"], "indirect")
+            self.assertEqual(item["evidence"]["reliability"], 0)
+            self.assertNotEqual(item["evidence"]["payload"].get("verification"), "verified_correct")
 
     async def _evidence(self, score: float, minute: int) -> None:
         async with self.sessions() as session:

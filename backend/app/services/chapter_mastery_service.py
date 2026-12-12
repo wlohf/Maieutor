@@ -14,7 +14,7 @@ from app.models.material import Chapter, Material
 from app.models.concept import Concept, ConceptLink
 from app.models.learner_model import LearnerEvidence, UserConceptState
 from app.models.learning_event import LearningEvent
-from app.services.learner_model_service import LEARNER_MODEL_VERSION
+from app.services.learner_model_service import LEARNER_MODEL_VERSION, counts_as_ability
 from app.utils.utc import to_utc_iso, utc_now_db
 
 CHAPTER_MASTERY_MODEL_VERSION = "chapter-evidence-v1-calibration-pending"
@@ -94,7 +94,7 @@ async def get_chapter_masteries(db, user_id: int, chapter_ids=None, *, include_c
         )).all()
         for evidence, event in pairs:
             payload = event.event_data or {}
-            if not payload.get("revoked") and not payload.get("retracted"):
+            if counts_as_ability(evidence) and _active(payload):
                 evidence_by_concept[evidence.concept_id].append(evidence)
         states = {state.concept_id: state for state in (await db.scalars(select(UserConceptState).where(
             UserConceptState.user_id == user_id, UserConceptState.concept_id.in_(all_concepts),
@@ -162,7 +162,7 @@ def _active(event_data) -> bool:
 
 
 def _direct_evidence(user_id: int):
-    return select(LearnerEvidence.concept_id, LearningEvent.event_data).join(
+    return select(LearnerEvidence, LearningEvent.event_data).join(
         LearningEvent, LearningEvent.id == LearnerEvidence.source_event_id
     ).where(
         LearnerEvidence.user_id == user_id, LearningEvent.user_id == user_id,
@@ -181,11 +181,12 @@ async def concepts_lit_between(db, user_id: int, start, end, *, limit: int = 40)
     """
     window = (await db.execute(_direct_evidence(user_id).where(
         LearnerEvidence.observed_at >= start, LearnerEvidence.observed_at < end))).all()
-    lit = {concept_id for concept_id, data in window if _active(data)}
+    lit = {row.concept_id for row, data in window if counts_as_ability(row) and _active(data)}
     if not lit:
         return []
-    earlier = {concept_id for concept_id, data in (await db.execute(_direct_evidence(user_id).where(
-        LearnerEvidence.concept_id.in_(lit), LearnerEvidence.observed_at < start))).all() if _active(data)}
+    earlier = {row.concept_id for row, data in (await db.execute(_direct_evidence(user_id).where(
+        LearnerEvidence.concept_id.in_(lit), LearnerEvidence.observed_at < start))).all()
+        if counts_as_ability(row) and _active(data)}
     links = (await db.execute(
         select(ConceptLink.concept_id, Chapter.id, Chapter.title, Concept.name)
         .join(Concept, Concept.id == ConceptLink.concept_id)

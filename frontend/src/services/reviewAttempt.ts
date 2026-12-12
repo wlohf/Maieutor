@@ -24,6 +24,14 @@ export async function submitReviewAttempt<T>(path: string, body: Record<string, 
   if (attempt?.body.coach_action_attempt_id && body.coach_action_attempt_id == null) {
     body = { ...body, coach_action_attempt_id: attempt.body.coach_action_attempt_id }
   }
+  // Old clients omitted negative hint flags and never sent a reveal flag.
+  // Retry their exact facts, without upgrading unknown help to "no help".
+  if (attempt && !('answer_revealed_before_attempt' in attempt.body) && 'answer_revealed_before_attempt' in body) {
+    body = { ...body }
+    delete body.answer_revealed_before_attempt
+    if (!('used_hint' in attempt.body) && body.used_hint === false) delete body.used_hint
+    if (!('user_answer' in attempt.body) && body.user_answer === '') delete body.user_answer
+  }
   if (attempt && JSON.stringify(attempt.body) !== JSON.stringify(body)) {
     const grade = attempt.body.quality
     throw new Error(grade !== undefined

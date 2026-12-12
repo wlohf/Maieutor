@@ -17,7 +17,7 @@ from app.auth import get_current_user
 from app.database import Base, get_db
 from app.models.chapter_quiz import ChapterQuizAttempt
 from app.models.concept import Concept, ConceptLink
-from app.models.learner_model import LearnerEvidence
+from app.models.learner_model import LearnerEvidence, UserConceptState
 from app.models.learning_event import LearningEvent
 from app.models.material import Chapter, Material
 from app.models.question import ReviewSchedule, WrongQuestion
@@ -25,6 +25,7 @@ from app.models.session import StudySession
 from app.models.user import User
 from app.routers.chapter_quiz import router
 from app.services import chapter_quiz_service as service
+from app.services.projection_outbox_service import replay_projections
 from app.utils.utc import utc_now_db
 
 class ChapterQuizTests(unittest.IsolatedAsyncioTestCase):
@@ -102,7 +103,7 @@ class ChapterQuizTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await db.scalar(select(func.count(LearningEvent.id))), 0)
         self.assertEqual(self.provider.chat.await_count, 1)
 
-    async def test_submission_keeps_future_due_and_dedupes_evidence_and_mistakes(self):
+    async def test_submission_keeps_future_due_and_dedupes_feedback_and_mistakes(self):
         due = utc_now_db() + timedelta(days=3)
         async with self.factory.begin() as db:
             schedule = ReviewSchedule(user_id=self.uid, item_type="chapter", item_id=self.chapter, scheduled_date=due, status="pending")
@@ -130,10 +131,30 @@ class ChapterQuizTests(unittest.IsolatedAsyncioTestCase):
             events = (await db.scalars(select(LearningEvent))).all()
             self.assertEqual(sum(e.event_type == "practice.answered" for e in events), 1)
             self.assertFalse(any(e.event_type in ("review.completed", "review.scheduled") for e in events))
-            evidence = (await db.scalars(select(LearnerEvidence))).all()
-            self.assertEqual(len(evidence), 1)
-            self.assertEqual(evidence[0].score, .5)
+            self.assertEqual(await db.scalar(select(func.count(LearnerEvidence.id))), 0)
         self.assertEqual(self.provider.chat.await_count, 2)
+
+    async def test_ai_full_marks_are_feedback_only_even_on_replay(self):
+        grade = {"feedback": "Independently mastered.", "items": [
+            {**item, "verdict": "correct", "score": 100} for item in self.grade["items"]]}
+        self.provider.chat.side_effect = [json.dumps({"questions": self.questions}), json.dumps(grade)]
+        row = (await self.start()).json()
+        blank = await self.submit(row["id"], {**self.answers, "1": "  "})
+        self.assertEqual(blank.status_code, 422)
+        self.assertEqual(self.provider.chat.await_count, 1)
+        result = (await self.submit(row["id"])).json()["result"]
+        self.assertEqual(result["score"], 100)
+        self.assertEqual(result["feedback"], grade["feedback"])
+        async with self.factory() as db:
+            await replay_projections(db, self.uid)
+            state = await db.get(UserConceptState, (self.uid, self.concept))
+            self.assertIsNone(state)
+            self.assertEqual(await db.scalar(select(func.count(LearnerEvidence.id))), 0)
+            event = await db.scalar(select(LearningEvent).where(LearningEvent.event_type == "practice.answered"))
+            for data in (result, event.event_data):
+                self.assertEqual(data["hint_exposure"], "unknown")
+                self.assertEqual(data["verification"], "unverified")
+            self.assertEqual(result["progress_after"]["observed_concepts"], 0)
 
     async def test_failed_generation_and_grading_are_retryable_preserving_answers(self):
         self.provider.chat.side_effect = [RuntimeError("unavailable"), json.dumps({"questions": self.questions}),
@@ -195,7 +216,9 @@ class ChapterQuizTests(unittest.IsolatedAsyncioTestCase):
         result = await task
         self.assertEqual(result.json()["status"], "completed")
         async with self.factory() as db:
-            self.assertEqual(await db.scalar(select(func.count(LearnerEvidence.id))), 1)
+            self.assertEqual(await db.scalar(select(func.count(LearningEvent.id)).where(
+                LearningEvent.event_type == "practice.answered")), 1)
+            self.assertEqual(await db.scalar(select(func.count(LearnerEvidence.id))), 0)
         self.assertEqual(self.provider.chat.await_count, 2)
 
     async def test_invalid_ai_schema_does_not_create_fake_results(self):

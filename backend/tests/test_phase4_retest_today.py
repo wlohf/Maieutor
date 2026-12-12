@@ -33,7 +33,6 @@ from app.services.outcome_service import policy_data, skip_retest
 from app.services.review_lineage_service import (
     build_concept_lineage,
     build_two_step_variant_review,
-    evaluate_honest_review_outcome,
 )
 from app.services.session_settlement_service import settle_conversation_session
 from app.services.today_primary_action_service import resolve_today_primary_action
@@ -145,7 +144,7 @@ async def test_t41_default_auto_schedule_true_assisted_answer_schedules_48h_and_
 
 @pytest.mark.asyncio
 async def test_t41_lineage_bar_variant_question_honest_mastery_and_true_skip(db_factory):
-    """Acceptance #2 & #3: due review shows upstream/downstream lineage + fresh variant; hint caps at assisted_correct; independent upgrades to independent_mastered; skip stays skipped."""
+    """Variant recall is practice, even with a high self-grade. Skip stays skipped."""
     factory, (user_id, _mat_id, _ch1, ch2_id, _ch3) = db_factory
     async with factory() as db:
         # Build explicit ConceptGraph lineage: 对象引用(pre) -> 可变默认参数(current) -> 闭包晚绑定(related)
@@ -244,6 +243,10 @@ async def test_t41_lineage_bar_variant_question_honest_mastery_and_true_skip(db_
         assert vq["question"] != "连续给两张订单加备注，为什么第二张里还有第一张的备注？"
         assert "enqueue" in vq["question"]
 
+        fallback = await build_two_step_variant_review(db, user_id=user_id, task=sched, provider=FakeReviewProvider({}))
+        assert "默认列表在函数定义时只创建一次" not in fallback["variant_question"]["reference_answer"]
+        assert fallback["variant_question"]["explanation"] is None
+
         # Complete with used_hint=True and high self-grade (quality=5) -> MUST NOT become mastered!
         actor = SimpleNamespace(id=user_id)
         assisted_res = await complete_review_task(
@@ -259,11 +262,10 @@ async def test_t41_lineage_bar_variant_question_honest_mastery_and_true_skip(db_
             current_user=actor,
         )
         await db.commit()
-        assert assisted_res["honest_status"] == "assisted_correct"
-        assert assisted_res["honest_status_label"] == "提示后答对"
-        assert assisted_res["mastery_status_after"] == "partial"  # NEVER promoted to mastered!
+        assert assisted_res["honest_status"] == "assisted"
+        assert assisted_res["mastery_status_after"] == assisted_res["mastery_status_before"] != "mastered"
 
-        # Next round: complete WITHOUT hints and quality=4 -> upgrades to independent_mastered!
+        # A plausible free-text answer without a trusted rubric is not independently verified.
         indep_res = await complete_review_task(
             task_id=sched.id,
             body=ReviewCompleteRequest(
@@ -276,9 +278,8 @@ async def test_t41_lineage_bar_variant_question_honest_mastery_and_true_skip(db_
             current_user=actor,
         )
         await db.commit()
-        assert indep_res["honest_status"] == "independent_mastered"
-        assert indep_res["honest_status_label"] == "已独立掌握"
-        assert indep_res["mastery_status_after"] == "mastered"
+        assert indep_res["honest_status"] == "unverified"
+        assert indep_res["mastery_status_after"] == indep_res["mastery_status_before"] != "mastered"
 
         # Explicit skip removes task from active review list permanently
         skip_res = await skip_review_task(task_id=sched.id, db=db, current_user=actor)

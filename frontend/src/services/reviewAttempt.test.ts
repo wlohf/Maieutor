@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { setApiSessionUser } from './sessionScope'
 import { beginReviewAttempt, pendingReviewAttempt, submitReviewAttempt } from './reviewAttempt'
+import { completeReviewTask } from './reviewApi'
+import { reviewWrongQuestion } from './wrongQuestionApi'
 
 beforeEach(() => { localStorage.clear(); setApiSessionUser(7) })
 afterEach(() => { vi.unstubAllGlobals(); setApiSessionUser(null) })
@@ -28,4 +30,27 @@ it('never restores another account attempt', async () => {
   await expect(submitReviewAttempt('/review', { quality: 5 })).rejects.toThrow()
   setApiSessionUser(8)
   expect(pendingReviewAttempt('/review')).toBeNull()
+})
+
+it('keeps explicit false, null and unknown help distinct across both review APIs', async () => {
+  const fetch = vi.fn(async (_path: string, _init: RequestInit) => Response.json({}))
+  vi.stubGlobal('fetch', fetch)
+  const facts = { used_hint: false, answer_revealed_before_attempt: false }
+  await completeReviewTask(1, 4, null, 'A', facts)
+  await reviewWrongQuestion(2, 4, 'hard', { user_answer: 'A', ...facts })
+  await completeReviewTask(3, 4, null, '', { used_hint: null, answer_revealed_before_attempt: true })
+  await completeReviewTask(4, 4)
+  const bodies = fetch.mock.calls.map(([, init]) => JSON.parse(String(init.body)))
+  for (const body of bodies.slice(0, 2)) expect(body).toMatchObject({ user_answer: 'A', ...facts })
+  expect(bodies[2]).toMatchObject({ used_hint: null, answer_revealed_before_attempt: true })
+  expect(bodies[3]).not.toHaveProperty('used_hint')
+  expect(bodies[3]).not.toHaveProperty('answer_revealed_before_attempt')
+})
+
+it('replays a pre-upgrade attempt without retroactively claiming no help or a pre-reveal answer', async () => {
+  const fetch = vi.fn().mockRejectedValueOnce(new TypeError('response lost')).mockResolvedValue(Response.json({}))
+  vi.stubGlobal('fetch', fetch)
+  await expect(completeReviewTask(1, 4, null, 'A')).rejects.toThrow()
+  await completeReviewTask(1, 4, null, 'A', { used_hint: false, answer_revealed_before_attempt: false })
+  expect(JSON.parse(fetch.mock.calls[1][1].body)).toEqual(JSON.parse(fetch.mock.calls[0][1].body))
 })

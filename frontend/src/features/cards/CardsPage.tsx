@@ -13,7 +13,7 @@ import { getApiErrorMessage } from '../../services/apiClient'
 import { convertSideThreadToAnki, listSideThreads, patchSideThread, type SideThreadItem } from '../../services/sideThreadsApi'
 import { usePageChrome } from '../../app/shell/shellStore'
 import { qk } from '../../app/queryClient'
-import { tr } from '../../i18n'
+import { tr, trf } from '../../i18n'
 import {
   STATE_META,
   countDeck,
@@ -146,7 +146,7 @@ export function CardsPage() {
               '把值得记住的东西写成一问一答，按间隔复习。'
             ) : (
               <>
-                共 <strong>{counts.total}</strong> 张，<strong>{counts.mature}</strong> 张已熟练
+                共 <strong>{counts.total}</strong> 张，<strong>{counts.mature}</strong> 张进入长间隔复习
                 {counts.learning > 0 && (
                   <>
                     ，<strong>{counts.learning}</strong> 张在学习中
@@ -173,7 +173,7 @@ export function CardsPage() {
       </header>
 
       {(!sync.online || pendingChanges || waiting > 0) && <Notice tone="ink" title={!sync.online ? '离线模式' : '本机改动等待同步'}>
-        可以创建和复习本机卡片，联网后会自动同步。{waiting > 0 && `${waiting} 张卡的复习结果等待确认，暂不重复出题。`}
+        可以创建和复习本机卡片，联网后会自动同步。{waiting > 0 && trf('{0} 张卡的自评等待同步，暂不重复出题。', [waiting])}
       </Notice>}
       {(sync.status === 'error' || sync.failedCount > 0) && <Notice tone="warning" title="同步未完成" actions={<Button size="sm" loading={sync.status === 'syncing'} onClick={() => void syncEngine.retryFailed()}>重试同步</Button>}>
         {sync.lastError || '本机改动已保留，请重试。'}
@@ -236,7 +236,7 @@ export function CardsPage() {
             <p className={s.todayMeta}>
               {today.length > 0
                 ? [dueCount > 0 && `${dueCount} 张到期复习`, newCount > 0 && `${newCount} 张新卡`].filter(Boolean).join(' · ') + ' · 大约 ' + Math.max(1, Math.round(today.length * 0.4)) + ' 分钟'
-                : waiting > 0 ? '同步后会按本次评分更新排期。' : '编辑或有冲突的卡需先完成同步，也可以写几张新卡。'}
+                : waiting > 0 ? tr('同步后会按本次自评更新排期。') : '编辑或有冲突的卡需先完成同步，也可以写几张新卡。'}
             </p>
           </div>
           {today.length > 0 ? (
@@ -289,7 +289,7 @@ export function CardsPage() {
                   { value: 'due', label: `到期 ${counts.due}` },
                   { value: 'new', label: `新卡 ${counts.new}` },
                   { value: 'learning', label: `学习中 ${counts.learning}` },
-                  { value: 'mature', label: `熟练 ${counts.mature}` },
+                  { value: 'mature', label: `长间隔 ${counts.mature}` },
                 ]}
               />
               <div className={s.deckTools}>
@@ -488,8 +488,8 @@ export function CardsPage() {
                         {c.back}
                       </span>
                       <span className={s.rowState}>
-                        <Badge tone={STATE_META[st].tone}>{STATE_META[st].label}</Badge>
-                        <span>{c.pendingReview ? '复习结果等待同步' : c.syncStatus === 'synced' ? scheduleLabel(c) : c.syncStatus === 'conflicted' ? '需要处理冲突' : c.syncStatus === 'sync_failed' ? '同步失败，可重试' : '本机已保存，等待同步'}</span>
+                        <Badge tone={STATE_META[st].tone}>{tr(STATE_META[st].label)}</Badge>
+                        <span>{c.pendingReview ? '自评等待同步' : c.syncStatus === 'synced' ? scheduleLabel(c) : c.syncStatus === 'conflicted' ? '需要处理冲突' : c.syncStatus === 'sync_failed' ? '同步失败，可重试' : '本机已保存，等待同步'}</span>
                         {c.syncError && <span>{c.syncError}</span>}
                       </span>
                       <span className={s.rowActions}>

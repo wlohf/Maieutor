@@ -851,11 +851,7 @@ async def _project_event(
                 db, row.user_id, target_type=target_type, target_id=int(target_id),
                 quality=quality, source_event_id=event.id, observed_at=event.timestamp or _now(),
                 next_review_at=_parse_datetime(payload.get("next_due_at")), concept_id=row.concept_id,
-                normalized_score=(
-                    float(payload["normalized_score"])
-                    if payload.get("normalized_score") is not None
-                    else None
-                ),
+                verification=payload.get("verification"),
             )
     if row.concept_id is None:
         return 0
@@ -931,7 +927,7 @@ async def _event_targets_concept(
         return False
     target_type = str(payload.get("target_type") or payload.get("item_type") or "").strip()
     target_id = payload.get("target_id") or payload.get("item_id")
-    if not target_type or target_id is None:
+    if payload.get("concept_id") is not None or target_type == "chapter" or not target_type or target_id is None:
         return False
     try:
         normalized_target_id = int(target_id)

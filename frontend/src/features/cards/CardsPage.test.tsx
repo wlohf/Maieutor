@@ -70,7 +70,9 @@ it('creates and reviews offline through the routed page, then excludes the pendi
   expect(host.textContent).toContain('等待同步后更新')
   expect(host.querySelector('[role="status"]')?.textContent).toContain('本机已保存')
   expect(host.querySelector('[role="status"]')?.textContent).toContain('下次：等待同步后更新')
-   expect(host.textContent).toContain('这一轮做完了')
+  expect(host.textContent).toContain('这一轮做完了')
+  expect(host.textContent).toContain('自评')
+  expect(host.textContent).not.toMatch(/答对了|已熟练|明天再来/)
   await act(async () => {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: '3' }))
   })
@@ -78,13 +80,13 @@ it('creates and reviews offline through the routed page, then excludes the pendi
   const review = (await db.opQueue.toArray()).find(o => o.opType === 'review')!
   expect(JSON.parse(review.payload).quality).toBe(4)
   await click('回到卡组')
-  expect(host.textContent).toContain('1 张卡的复习结果等待确认')
+  expect(host.textContent).toContain('1 张卡的自评等待同步')
   expect([...host.querySelectorAll('button')].some(b => b.textContent === '开始复习')).toBe(false)
   act(() => root.unmount())
   closeStudyDatabase(); await openStudyDatabase(user)
   root = createRoot(host); await render()
   expect(host.textContent).toContain('离线问题')
-  expect(host.textContent).toContain('1 张卡的复习结果等待确认')
+  expect(host.textContent).toContain('1 张卡的自评等待同步')
   expect((await db.opQueue.toArray()).find(o => o.opType === 'review')!.operationId).toBe(review.operationId)
 })
 it('excludes cards with unsynced edits, failures or conflicts and keeps local IDs distinct', async () => {

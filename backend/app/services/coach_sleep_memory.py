@@ -28,6 +28,25 @@ SENSITIVE_PATTERN = re.compile(
 )
 NUMERIC_PATTERN = re.compile(r"(?:\d{1,4}(?:[./:-]\d{1,4})*|[一二三四五六七八九十百千]+(?:次|分|题|天|月|年))")
 MAX_CANDIDATES = 8
+ACTIVITY_SOURCES = frozenset({"review", "chapter_quiz", "assessment_activity"})
+
+
+def _activity_inference(category: str, value: str, refs: list[dict]) -> bool:
+    """Completion can corroborate an activity, never a claim about ability."""
+    if category not in {"progress", "weakness"}:
+        return False
+    activity = [ref for ref in refs if ref["source"].split(":", 1)[0] in ACTIVITY_SOURCES]
+    if not activity:
+        return False
+    if category == "progress" and any(
+        value == ref["quote"] and value.startswith(("已完成复习计划", "已完成章节小测", "已提交学习评估"))
+        for ref in activity
+    ):
+        return False
+    assessments = [ref for ref in refs if ref["source"].startswith("assessment:") and value in ref["quote"]]
+    if category == "progress":
+        return not assessments
+    return len({ref["source"] for ref in assessments}) < 2
 
 
 def fingerprint(key: str, value: str) -> str:
@@ -59,6 +78,7 @@ def validate_sleep_result(raw: str | dict, evidence: list[dict]) -> dict:
         raise ValueError("invalid_sleep_limits")
     by_ref = {(e["source"], e["version"]): e for e in evidence}
     approved: list[dict] = []
+    rejected_inference = False
     dropped_sensitive = 0
     for c in candidates:
         if not isinstance(c, dict) or set(c) != {"key", "value", "category", "evidence_refs", "reason"}:
@@ -84,6 +104,9 @@ def validate_sleep_result(raw: str | dict, evidence: list[dict]) -> dict:
                 break
             valid_refs.append(ref)
         else:
+            if _activity_inference(category.lower(), value, valid_refs):
+                rejected_inference = True
+                continue
             if not _value_supported(value, valid_refs, by_ref):
                 continue
             _, blocked = guard_generated_copy(value, "")
@@ -94,7 +117,7 @@ def validate_sleep_result(raw: str | dict, evidence: list[dict]) -> dict:
                              "fingerprint": fingerprint(key, value)})
     # If every proposed memory was rejected, the model's accompanying journal
     # is not trusted either. Template fallback is deliberately conservative.
-    if candidates and not approved:
+    if rejected_inference or (candidates and not approved):
         journal = ""
     # A model cannot introduce new factual dates/figures into a journal.
     cited_text = " ".join(e["quote"] for e in evidence)
@@ -109,11 +132,11 @@ def validate_sleep_result(raw: str | dict, evidence: list[dict]) -> dict:
 
 def candidate_grade(candidate: dict, evidence: list[dict]) -> str:
     category = candidate["category"]
-    if category not in A_CATEGORIES:
+    if category not in A_CATEGORIES or _activity_inference(category, candidate["value"], candidate["evidence_refs"]):
         return "B"
     by_ref = {(e["source"], e["version"]): e for e in evidence}
     sources = [ref["source"].split(":", 1)[0] for ref in candidate["evidence_refs"]]
-    trusted = {"assessment", "chapter_quiz", "review"}
+    trusted = {"assessment", *ACTIVITY_SOURCES}
     # Autoconfirmation requires a precise recorded learning fact, not merely
     # plausible paraphrasing or repeated chat self-reports. Ambiguous claims
     # remain staged so the learner can correct them before they take effect.
@@ -123,9 +146,10 @@ def candidate_grade(candidate: dict, evidence: list[dict]) -> str:
                for ref in candidate["evidence_refs"]):
         return "B"
     if category == "weakness":
-        if len(set((r["source"], r["version"]) for r in candidate["evidence_refs"])) >= 2:
+        if len({r["source"] for r in candidate["evidence_refs"] if r["source"].startswith("assessment:")
+                and candidate["value"] in r["quote"]}) >= 2:
             return "A"
-        if any(source in {"assessment", "chapter_quiz"} and
+        if any(source == "assessment" and candidate["value"] in r["quote"] and
                ("未通过" in by_ref[(r["source"], r["version"])]["quote"] or
                 "false" in by_ref[(r["source"], r["version"])]["quote"].lower())
                for source, r in zip(sources, candidate["evidence_refs"])):

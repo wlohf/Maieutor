@@ -11,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.learner_model import LearnerEvidence
+from app.services.learner_model_service import counts_as_ability
 
 
 @dataclass(frozen=True)
@@ -245,6 +246,6 @@ async def build_database_calibration_report(
             reliability=float(row.reliability),
             observed_at=row.observed_at,
         )
-        for row in rows
+        for row in rows if counts_as_ability(row)
     ]
     return compare_model_versions(evidence, minimum_cases=minimum_cases)

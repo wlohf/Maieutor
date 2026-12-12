@@ -1,6 +1,7 @@
 import { afterEach, expect, it } from 'vitest'
 import enUS from './en-US.json'
 import { tr, trf, useLocaleStore } from '.'
+import { reviewSummary } from '../features/review/reviewFeedback'
 
 afterEach(() => {
   useLocaleStore.getState().setLocale('zh-CN')
@@ -16,8 +17,7 @@ it('preserves every interpolation slot when translating UI feedback', () => {
 
 it('keeps remembered-with-effort counts and the practice action accurate in English', () => {
   useLocaleStore.getState().setLocale('en-US')
-  expect(trf('{0} 项里答对了 {1} 项（其中 {2} 项比较吃力）。没答上来的 {3} 项明天再来。', [3, 2, 1, 1]))
-    .toBe('You got 2 of 3 (1 with effort). The 1 you missed will come back tomorrow.')
+  expect(reviewSummary([3, 5, 1])).toBe('Self-rating: recalled 2 of 3 (1 with effort), missed 1.')
   expect(tr('记录本次练习')).toBe('Record this practice')
   expect(trf('记下了 · 下次：{0}', ['tomorrow'])).toBe('Saved · Next: tomorrow')
 })

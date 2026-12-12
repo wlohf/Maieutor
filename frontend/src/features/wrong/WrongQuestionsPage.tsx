@@ -54,7 +54,9 @@ import { createAnkiCard } from '../../services/ankiApi'
 import { usePageChrome } from '../../app/shell/shellStore'
 import { qk } from '../../app/queryClient'
 import { dueLabel } from '../../lib/dates'
-import { AnswerReveal, RecallGrades, gradeForKey, recallDifficulty, RECALL_GRADES } from '../review/Recall'
+import { tr, trf } from '../../i18n'
+import { AnswerReveal, RecallGrades, gradeForKey, recallDifficulty, RECALL_GRADES, useRecallAnswer } from '../review/Recall'
+import { honestMetaOf } from '../review/ConceptLineageBar'
 import {
   ERROR_TYPES,
   QUESTION_TYPES,
@@ -123,7 +125,7 @@ export function WrongQuestionsPage() {
   const items = list.data ?? []
 
   const counts = useMemo(() => countByStatus(items), [items])
-  const dueItems = useMemo(() => items.filter(it => isDue(it) && statusOf(it) !== 'mastered'), [items])
+  const dueItems = useMemo(() => items.filter(it => isDue(it)), [items])
   const errorTypes = useMemo(() => errorTypeCounts(items), [items])
   const topicTags = useMemo(() => knowledgePointCounts(items).slice(0, 14), [items])
   const unclassifiedCount = useMemo(() => items.filter(isUnclassifiedWrongQuestion).length, [items])
@@ -175,7 +177,7 @@ export function WrongQuestionsPage() {
               '做错的题会记在这里，并按间隔复习的节奏回来找你。'
             ) : (
               <>
-                共 <strong>{total}</strong> 道，<strong>{counts.not_mastered + counts.partial}</strong> 道还没吃透
+                共 <strong>{total}</strong> 道，<strong>{counts.mastered}</strong> 道标记为已掌握
                 {dueItems.length > 0 && (
                   <>
                     ，其中 <strong>{dueItems.length}</strong> 道今天该复习了
@@ -402,12 +404,12 @@ function Spectrum({
   const cols = present.map(k => `${counts[k]}fr`).join(' ')
   return (
     <>
-      <div className={s.spectrum} style={{ '--cols': cols } as CSSProperties} role="img" aria-label={present.map(k => `${STATUS_META[k].label} ${counts[k]}`).join('，')}>
+      <div className={s.spectrum} style={{ '--cols': cols } as CSSProperties} role="img" aria-label={present.map(k => `${tr(STATUS_META[k].label)} ${counts[k]}`).join('，')}>
         {present.map((k, i) => (
           <span key={k} className={s.spectrumSeg} style={{ '--seg': STATUS_META[k].color, '--i': i } as CSSProperties} />
         ))}
       </div>
-      <div className={s.legend} role="group" aria-label="按掌握程度筛选">
+      <div className={s.legend} role="group" aria-label="按掌握标记筛选">
         <button type="button" className={s.legendItem} aria-pressed={active === 'all'} onClick={() => onPick('all')}>
           全部 <b>{total}</b>
         </button>
@@ -421,7 +423,7 @@ function Spectrum({
             onClick={() => onPick(active === k ? 'all' : k)}
           >
             <i aria-hidden />
-            {STATUS_META[k].label} <b>{counts[k]}</b>
+            {k === 'mastered' ? '标记为已掌握' : tr(STATUS_META[k].label)} <b>{counts[k]}</b>
           </button>
         ))}
       </div>
@@ -454,7 +456,7 @@ function WrongItem({
   const navigate = useNavigate()
   const st = statusOf(item)
   const meta = STATUS_META[st]
-  const due = st === 'mastered' ? null : dueLabel(item.next_review_at)
+  const due = dueLabel(item.next_review_at)
   const bodyId = `wq-${item.id}`
   // Mount practice on first open and keep it, so closing animates and a draft answer survives.
   const [mounted, setMounted] = useState(open)
@@ -553,7 +555,9 @@ function WrongItem({
             <span className={s.meta}>
               <span className={s.statusText} style={{ color: meta.color }}>
                 <i aria-hidden />
-                {meta.label}
+                {item.honest_status || st === 'mastered'
+                  ? honestMetaOf(item.honest_status, st).label
+                  : tr(meta.label)}
               </span>
               <span>{questionTypeLabel(item.question_type)}</span>
               {item.error_type && (
@@ -625,8 +629,8 @@ function Practice({
   onUpdated: (next: WrongQuestionItem) => void
   onAfterGrade: () => void
 }) {
-  const [attempt, setAttempt] = useState('')
-  const [revealed, setRevealed] = useState(false)
+  const { attempt, setAttempt, answer, reveal, reset } = useRecallAnswer()
+  const revealed = answer !== null
   const [saving, setSaving] = useState(false)
   const [graded, setGraded] = useState<{ quality: number; next: WrongQuestionItem } | null>(null)
   const [statusBusy, setStatusBusy] = useState(false)
@@ -642,12 +646,16 @@ function Practice({
   useEffect(() => beginWrongQuestionReview(item.id), [item.id])
 
   const grade = async (quality: number) => {
-    if (grading.current || graded || !mounted.current) return
+    if (grading.current || graded || !mounted.current || answer === null) return
     grading.current = true
     setSaving(true)
     let recorded = false
     try {
-      const next = await reviewWrongQuestion(item.id, quality, recallDifficulty(quality))
+      const next = await reviewWrongQuestion(item.id, quality, recallDifficulty(quality), {
+        user_answer: answer,
+        used_hint: false,
+        answer_revealed_before_attempt: !answer,
+      })
       if (!next) throw new Error('复习记录没有保存成功')
       if (!mounted.current) return
       recorded = true
@@ -669,7 +677,7 @@ function Practice({
       const next = await updateWrongQuestion(item.id, { mastery_status: value })
       if (!next) throw new Error('更新失败')
       onUpdated(next)
-      toast.success(`已标记为${STATUS_META[value].label}`)
+      toast.success(`已标记为${tr(STATUS_META[value].label)}`)
     } catch (e) {
       toast.error(e instanceof Error ? e.message : '更新失败')
     } finally {
@@ -681,7 +689,7 @@ function Practice({
   useRecallHotkeys(e => {
     if (!revealed && e.key === ' ') {
       e.preventDefault()
-      setRevealed(true)
+      reveal()
     } else if (revealed && !saving && !graded) {
       const g = gradeForKey(e.key)
       if (g) {
@@ -698,19 +706,20 @@ function Practice({
     <div className={s.practice} ref={rootRef}>
       {!revealed ? (
         <>
-          <p className={s.hint}>先别看答案。把你现在会怎么答写下来，或者在心里过一遍。</p>
+          <p className={s.hint}>可以在心里回答，记一次自评。想核对答案，请在揭晓前作答。</p>
           <Textarea
             reading
             autoGrow
             rows={2}
             maxHeight={220}
+            maxLength={500}
             value={attempt}
             placeholder="我的回答（可选）"
             aria-label="我的回答"
             onChange={e => setAttempt(e.target.value)}
           />
           <div className={s.row}>
-            <Button variant="primary" size="sm" icon={<Eye />} onClick={() => setRevealed(true)}>
+            <Button variant="primary" size="sm" icon={<Eye />} onClick={reveal}>
               对答案
             </Button>
             <span className={s.spacer} />
@@ -721,10 +730,10 @@ function Practice({
         </>
       ) : (
         <>
-          {attempt.trim() && (
+          {answer && (
             <p className={s.mine}>
               <strong>我的回答</strong>
-              {attempt.trim()}
+              {answer}
             </p>
           )}
           <AnswerReveal answer={item.answer} explanation={item.explanation} />
@@ -734,10 +743,10 @@ function Practice({
                 className={s.stamp}
                 style={{ '--stamp': graded.quality >= 4 ? 'var(--mx-success)' : graded.quality >= 3 ? 'var(--mx-warning)' : 'var(--mx-danger)' } as CSSProperties}
               >
-                {gradeInfo?.label ?? '已记录'}
+                {trf('自评：{0}', [tr(gradeInfo?.label ?? '已记录')])}
               </span>
               <p className={s.gradedText}>
-                已记录。现在是<strong>{STATUS_META[statusOf(graded.next)].label}</strong>
+                <strong>{honestMetaOf(graded.next.honest_status).label}</strong>
                 {nextDue ? `，下次复习：${nextDue.text}` : ''}。
               </p>
               <span className={s.spacer} />
@@ -749,15 +758,14 @@ function Practice({
                   beginWrongQuestionReview(item.id)
                   grading.current = false
                   setGraded(null)
-                  setRevealed(false)
-                  setAttempt('')
+                  reset()
                 }}
               >
                 再练一次
               </Button>
             </div>
           ) : (
-            <RecallGrades disabled={saving} label="这次答对了吗" onGrade={q => void grade(q)} />
+            <RecallGrades disabled={saving} onGrade={q => void grade(q)} />
           )}
         </>
       )}
@@ -776,7 +784,7 @@ function Practice({
               onClick={() => void setMastery(k)}
             >
               <i aria-hidden />
-              {STATUS_META[k].label}
+              {tr(STATUS_META[k].label)}
             </button>
           ))}
         </span>

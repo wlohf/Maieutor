@@ -21,7 +21,8 @@ from app.models.user import User
 from app.services.coach_answer_feedback import (
     execute_coach_practice_tool, list_coach_practice_feedback, record_coach_practice_result, undo_coach_practice,
 )
-from app.services.learner_model_service import recompute_concept_state
+from app.services.learner_model_service import recompute_concept_state, record_evidence
+from app.services.learning_event_service import record_learning_event
 from app.services.projection_outbox_service import replay_projections
 from app.utils.utc import utc_now_db
 from app.ai.codecs import ChatCompletionsCodec
@@ -81,21 +82,25 @@ class CoachAnswerFeedbackTests(unittest.IsolatedAsyncioTestCase):
         return await record_coach_practice_result(
             db, self.uid, self.conv, self.turn, {**self.args, **changes})
 
-    async def test_real_answer_records_once_and_no_false_chapter_delta(self):
+    async def test_high_confidence_with_real_quote_is_feedback_only_even_on_replay(self):
         async with self.sessions() as db:
-            first = await self.record(db)
+            first = await self.record(db, reference_answer="完全不相干的参考答案")
             second = await self.record(db, question="点积的计算方法。")
             self.assertEqual(first["event_id"], second["event_id"])
-            self.assertEqual(await db.scalar(select(func.count()).select_from(LearnerEvidence)), 1)
-            evidence = await db.get(LearnerEvidence, first["evidence_id"])
-            self.assertEqual((evidence.source_type, evidence.reliability, evidence.score), ("coach_chat", 0.5, 1.0))
-            self.assertEqual(evidence.source_event_id, first["event_id"])
+            await replay_projections(db, self.uid, concept_id=self.cid)
+            self.assertIsNone(await db.get(UserConceptState, (self.uid, self.cid)))
+            self.assertEqual(await db.scalar(select(func.count()).select_from(LearnerEvidence)), 0)
+            self.assertTrue(first["recorded"])
+            self.assertEqual(first["verdict"], "correct")
+            self.assertIsNone(first["evidence_id"])
+            event = await db.get(LearningEvent, first["event_id"])
+            self.assertEqual(event.event_data["user_answer"], self.args["user_answer"])
+            for data in (first, event.event_data):
+                self.assertEqual(data["hint_exposure"], "unknown")
+                self.assertEqual(data["verification"], "unverified")
             self.assertIsNone(first["mastery_before"])
             self.assertIsNone(first["mastery_after"])
-            # F6: the recorded answer lights its concept's dot (no percentage).
-            dot = lambda progress: {c["id"]: c["ways"] for c in progress["concepts"]}[self.cid]
-            self.assertEqual(dot(first["progress_before"]), [])
-            self.assertEqual(dot(first["progress_after"]), ["quiz"])
+            self.assertIsNone(first["progress_after"])
             self.assertEqual((await db.get(Chapter, self.chapter_id)).mastery_level, 17)
             self.assertEqual(len(await list_coach_practice_feedback(db, self.uid, self.conv)), 1)
 
@@ -138,7 +143,7 @@ class CoachAnswerFeedbackTests(unittest.IsolatedAsyncioTestCase):
         ])
         self.assertEqual(results[0]["event_id"], results[1]["event_id"])
         async with self.sessions() as db:
-            self.assertEqual(await db.scalar(select(func.count()).select_from(LearnerEvidence)), 1)
+            self.assertEqual(await db.scalar(select(func.count()).select_from(LearnerEvidence)), 0)
             self.assertEqual(len(await list_coach_practice_feedback(db, self.uid, self.conv)), 1)
 
     async def test_ordinary_chat_and_questions_never_record(self):
@@ -158,6 +163,9 @@ class CoachAnswerFeedbackTests(unittest.IsolatedAsyncioTestCase):
         async with self.sessions() as db:
             self.assertFalse((await self.record(db, user_answer="AI提供了这个答案"))["recorded"])
             self.assertFalse((await self.record(db, question="没有问过这个问题"))["recorded"])
+            self.assertFalse((await self.record(db, question="  "))["recorded"])
+            self.assertFalse((await self.record(db, user_answer="  "))["recorded"])
+            self.assertEqual(await db.scalar(select(func.count()).select_from(LearningEvent)), 0)
             self.assertEqual(await db.scalar(select(func.count()).select_from(LearnerEvidence)), 0)
 
     async def test_missing_turn_or_wrong_owner_rejected(self):
@@ -204,16 +212,38 @@ class CoachAnswerFeedbackTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_wrong_answer_does_not_write_mistake_book_or_review_schedule(self):
         async with self.sessions() as db:
+            past = await record_learning_event(db, self.uid, "practice.answer", source="quiz",
+                payload={"concept_id": self.cid, "hint_exposure": "none", "score": 1})
+            await record_evidence(db, self.uid, self.cid, "answer", score=1, reliability=1,
+                source_event_id=past["id"], source_type="quiz", dimension="objective_answer")
             result = await self.record(db, verdict="wrong")
-            evidence = await db.get(LearnerEvidence, result["evidence_id"])
-            self.assertEqual(evidence.score, 0)
+            self.assertEqual(result["verdict"], "wrong")
+            self.assertIsNone(result["evidence_id"])
             self.assertEqual(await db.scalar(select(func.count()).select_from(WrongQuestion)), 0)
+            undone = await undo_coach_practice(db, self.uid, event_id=result["event_id"])
+            self.assertTrue(undone["revoked"])
+            self.assertTrue((await self.record(db))["revoked"])
+            remaining = (await db.scalars(select(LearnerEvidence))).one()
+            self.assertEqual(remaining.source_event_id, past["id"])
+            state = await db.get(UserConceptState, (self.uid, self.cid))
+            self.assertEqual((state.attempt_count, state.correct_count, state.mastery_estimate), (1, 1, 100))
+
+    async def legacy_feedback(self, db):
+        """Reproduce the old event/evidence link for the existing undo API."""
+        result = await self.record(db)
+        event = await db.get(LearningEvent, result["event_id"])
+        legacy = await record_evidence(db, self.uid, self.cid, "answer", score=1, reliability=.5,
+            source_event_id=event.id, source_type="coach_chat")
+        event.event_data = {**event.event_data, "assessment_version": "coach-practice-v1",
+                            "evidence_id": legacy["evidence"]["id"], "progress_after": {"observed_concepts": 1}}
+        await db.flush()
+        return await self.record(db)
 
     async def test_undo_removes_evidence_recomputes_and_retry_cannot_resurrect_it(self):
         async with self.sessions() as db:
-            result = await self.record(db)
+            result = await self.legacy_feedback(db)
             state = await recompute_concept_state(db, self.uid, self.cid)
-            self.assertEqual(state["attempt_count"], 1)
+            self.assertEqual(state["attempt_count"], 0)
             undone = await undo_coach_practice(db, self.uid, evidence_id=result["evidence_id"])
             repeated = await undo_coach_practice(db, self.uid, evidence_id=result["evidence_id"])
             self.assertTrue(undone["revoked"])
@@ -235,7 +265,7 @@ class CoachAnswerFeedbackTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_undo_and_list_are_owner_scoped(self):
         async with self.sessions() as db:
-            result = await self.record(db)
+            result = await self.legacy_feedback(db)
             with self.assertRaises(HTTPException):
                 await undo_coach_practice(db, self.other, evidence_id=result["evidence_id"])
             with self.assertRaises(HTTPException):

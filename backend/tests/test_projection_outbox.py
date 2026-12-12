@@ -11,7 +11,7 @@ from sqlalchemy import event, func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.database import Base, _configure_sqlite_connection
-from app.models.concept import Concept
+from app.models.concept import Concept, ConceptLink
 from app.models.learner_model import LearnerEvidence, ProjectionOutbox, UserConceptState
 from app.models.learning_event import LearningEvent
 from app.models.user import User
@@ -407,20 +407,21 @@ class ProjectionOutboxTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("[REDACTED]", row.last_error)
             self.assertNotIn("outbox-secret", row.last_error)
 
-    async def test_review_event_updates_state_only_after_outbox_consumption(self):
+    async def test_legacy_review_event_updates_schedule_only_after_outbox_consumption(self):
         user_id, concept_id = await self._owner_and_concept("review-outbox")
         async with self.sessions() as session:
             await record_learning_event(
                 session,
                 user_id,
                 "review.completed",
-                source="test",
+                source="review_router",
                 payload={
                     "concept_id": concept_id,
                     "target_type": "wrong_question",
                     "target_id": 42,
                     "quality": 4,
                     "normalized_score": 0.9,
+                    "next_due_at": "2027-01-02T12:00:00Z",
                 },
                 occurred_at=self.now,
             )
@@ -445,7 +446,70 @@ class ProjectionOutboxTests(unittest.IsolatedAsyncioTestCase):
                 )
             )
             self.assertIsNotNone(evidence)
-            self.assertAlmostEqual(evidence.score, 0.9)
+            self.assertEqual(evidence.reliability, 0)
+            self.assertEqual(evidence.evidence_category, "indirect")
+            state = await session.get(UserConceptState, (user_id, concept_id))
+            self.assertEqual(state.attempt_count, 0)
+            self.assertEqual(state.confidence, 0)
+            self.assertEqual(state.next_review_at, datetime(2027, 1, 2, 12))
+
+    async def test_review_replay_only_counts_independent_server_verdicts(self):
+        user_id, concept_id = await self._owner_and_concept("review-verified")
+        async with self.sessions() as session:
+            for i, (source, verification) in enumerate([
+                ("wrong_questions_router", "verified_incorrect"),
+                ("review_router", "self_rated"),
+                ("review_router", "assisted"),
+                ("review_router", "unverified"),
+                ("review_router", "unexpected"),
+                ("offline", "verified_correct"),
+            ]):
+                await record_learning_event(
+                    session, user_id, "review.completed", source=source,
+                    payload={"concept_id": concept_id, "item_type": "question", "item_id": 42,
+                             "quality": 5, "normalized_score": 1, "verification": verification,
+                             "used_hint": False, "answer_revealed_before_attempt": False, "user_answer": "B",
+                             "next_due_at": f"2027-01-0{i+1}T12:00:00Z"},
+                    occurred_at=self.now + timedelta(minutes=i),
+                )
+            self.assertEqual((await process_outbox(session, user_id=user_id))["processed"], 6)
+            for _ in range(2):
+                result = await replay_projections(session, user_id, concept_id=concept_id)
+                self.assertEqual(result["failed"], 0)
+                state = await session.get(UserConceptState, (user_id, concept_id))
+                self.assertEqual((state.attempt_count, state.correct_count), (1, 0))
+                self.assertEqual(state.mastery_estimate, 0)
+                self.assertEqual(state.last_evidence_at, self.now)
+                self.assertGreater(state.reliability, .8)
+                self.assertEqual(state.next_review_at, datetime(2027, 1, 5, 12))
+            evidence = (await session.scalars(select(LearnerEvidence).order_by(LearnerEvidence.id))).all()
+            self.assertEqual(len(evidence), 6)
+            self.assertEqual(evidence[0].score, 0)
+            self.assertEqual(evidence[0].payload["verification"], "verified_incorrect")
+            self.assertTrue(all(e.reliability == 0 for e in evidence[1:]))
+
+    async def test_scoped_replay_does_not_invent_a_chapter_concept_or_expand_explicit_target(self):
+        user_id, concept_id = await self._owner_and_concept("review-scope")
+        async with self.sessions() as session:
+            other = Concept(user_id=user_id, name="other", name_normalized="other")
+            session.add(other)
+            await session.flush()
+            for target in ("chapter", "question"):
+                session.add(ConceptLink(user_id=user_id, concept_id=concept_id,
+                                        target_type=target, target_id=42))
+                await record_learning_event(
+                    session, user_id, "review.completed", source="review_router",
+                    payload={"concept_id": other.id if target == "question" else None,
+                             "item_type": target, "item_id": 42, "quality": 5,
+                             "used_hint": False, "answer_revealed_before_attempt": False, "user_answer": "A",
+                             "verification": "verified_correct"},
+                    occurred_at=self.now,
+                )
+            await replay_projections(session, user_id, concept_id=concept_id)
+            self.assertEqual(await session.scalar(select(func.count(LearnerEvidence.id))), 0)
+            await replay_projections(session, user_id)
+            rows = (await session.scalars(select(LearnerEvidence))).all()
+            self.assertEqual([row.concept_id for row in rows], [other.id])
 
 
 if __name__ == "__main__":

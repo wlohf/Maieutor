@@ -5,6 +5,14 @@ export type HonestReviewStatus =
   | 'independent_mastered'
   | 'assisted_correct'
   | 'pending_independent_retest'
+  | 'self_rated'
+  | 'assisted'
+  | 'unverified'
+
+export interface ReviewHelp {
+  used_hint?: boolean | null
+  answer_revealed_before_attempt?: boolean
+}
 
 export interface ConceptLineageNode {
   id?: number | null
@@ -38,7 +46,7 @@ export interface VariantReviewQuestion {
   original_question_excerpt?: string | null
 }
 
-export interface ReviewTaskItem {
+export interface ReviewTaskItem extends ReviewHelp {
   task_id: number
   item_type: 'question' | 'chapter' | string
   item_id: number
@@ -52,7 +60,6 @@ export interface ReviewTaskItem {
   mastery_status: 'not_mastered' | 'partial' | 'mastered' | null
   honest_status?: HonestReviewStatus | string | null
   honest_status_label?: string | null
-  used_hint?: boolean
   wrong_count: number
   review_count: number
   chapter_mastery_level?: number | null
@@ -82,13 +89,14 @@ export async function completeReviewTask(
   quality: number,
   coachActionAttemptId?: string | null,
   userAnswer?: string,
-  options?: { used_hint?: boolean; lineage_explanation?: string },
+  options?: ReviewHelp & { lineage_explanation?: string },
 ): Promise<ReviewTaskItem | null> {
   return submitReviewAttempt<ReviewTaskItem>(`/api/review/tasks/${taskId}/complete`, {
     quality,
     coach_action_attempt_id: coachActionAttemptId ?? null,
     user_answer: userAnswer?.slice(0, 500) ?? null,
-    ...(options?.used_hint ? { used_hint: true } : {}),
+    used_hint: options?.used_hint,
+    answer_revealed_before_attempt: options?.answer_revealed_before_attempt,
     ...(options?.lineage_explanation ? { lineage_explanation: options.lineage_explanation.slice(0, 600) } : {}),
   })
 }

@@ -102,7 +102,7 @@ export const STATE_META: Record<CardState, { label: string; tone: 'ink' | 'evide
   new: { label: '新卡', tone: 'ink' },
   due: { label: '到期', tone: 'evidence' },
   learning: { label: '学习中', tone: 'neutral' },
-  mature: { label: '已熟练', tone: 'success' },
+  mature: { label: '长间隔', tone: 'success' },
 }
 
 /** "明天复习" / "3 天后复习" / "已到期" */

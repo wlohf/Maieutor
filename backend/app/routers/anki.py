@@ -368,6 +368,7 @@ async def review_card(
         scheduled_for=scheduled_for,
         source="anki_router",
         quality=body.quality,
+        verification="self_rated",
         item_type="anki_card",
         item_id=int(card.id),
         next_due_at=schedule.due_at,

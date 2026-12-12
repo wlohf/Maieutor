@@ -113,8 +113,8 @@ describe('Phase 4 T4.1 ConceptLineageBar + two-step variant review + honest mast
       ...dueTask,
       mastery_status: 'partial',
       mastery_status_after: 'partial',
-      honest_status: 'assisted_correct',
-      honest_status_label: '提示后答对',
+      honest_status: 'assisted',
+      honest_status_label: '辅助练习',
       next_review_at: '2026-12-11T10:00:00Z',
     })
 
@@ -147,7 +147,7 @@ describe('Phase 4 T4.1 ConceptLineageBar + two-step variant review + honest mast
     await act(async () => { clickButton('我卡住了，给我一点提示') })
     expect(host.textContent).toContain('想想 batch=[] 在函数定义还是调用时创建')
 
-    // Reveal answer and grade -> passes used_hint: true and shows honest badge '提示后答对'
+    // A hint and high self-rating cannot establish a correct answer.
     await act(async () => { clickButton('显示答案') })
     await act(async () => { clickButton('很轻松') })
     await flush()
@@ -157,8 +157,9 @@ describe('Phase 4 T4.1 ConceptLineageBar + two-step variant review + honest mast
       5,
       null,
       '',
-      expect.objectContaining({ used_hint: true }),
+      expect.objectContaining({ used_hint: true, answer_revealed_before_attempt: true }),
     )
-    expect(host.textContent).toContain('提示后答对')
+    expect(host.textContent).toContain('辅助练习')
+    expect(host.textContent).not.toMatch(/提示后答对|已独立掌握/)
   })
 })

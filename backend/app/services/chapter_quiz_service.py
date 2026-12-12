@@ -18,7 +18,6 @@ from app.services.folder_mindmap_service import (
     natural_sort_key,
     parse_material_folder_parts,
 )
-from app.services.learner_model_service import record_evidence
 from app.services.learning_event_service import record_learning_event
 from app.services.review_schedule_identity import ensure_review_schedule
 from app.utils.mutation_lock import lock_user_mutation
@@ -301,36 +300,21 @@ async def submit_quiz(db, uid, row_id, answers):
     row = await owned_attempt(db, uid, row_id)
     if row.lease_token != token:
         return await serialize(db, uid, row)
-    before = await get_chapter_mastery(db, uid, row.chapter_id)
-    event = await record_learning_event(db, uid, "practice.answered", source="chapter_quiz",
+    # The model supplies both the short-answer key and the grade. Retain its
+    # per-item feedback for follow-up, without scoring the learner's concepts.
+    assessment = {"assessment_source": "chapter_quiz_ai", "hint_exposure": "unknown",
+                  "verification": "unverified"}
+    await record_learning_event(db, uid, "practice.answered", source="chapter_quiz",
         chapter_id=row.chapter_id, session_id=str(row.study_session_id) if row.study_session_id else None,
         dedupe_key=f"chapter-quiz:{row.attempt_id}",
-        payload={"quiz_attempt_id": row.id, "attempt_id": row.attempt_id, "score": grade["score"],
+        payload={**assessment, "quiz_attempt_id": row.id, "attempt_id": row.attempt_id, "score": grade["score"],
                  "items": grade["items"], "model": model, "rubric_version": source["rubric_version"]})
-    # Revalidate concept ownership/link at submit time. Deleted mappings yield no evidence.
-    grouped = {}
-    for item in grade["items"]:
-        if item.get("concept_id") is not None:
-            grouped.setdefault(item["concept_id"], []).append(item)
-    for concept_id, items in grouped.items():
-        valid = await db.scalar(select(Concept.id).join(ConceptLink, ConceptLink.concept_id == Concept.id).where(
-            Concept.id == concept_id, Concept.user_id == uid, ConceptLink.user_id == uid,
-            ConceptLink.target_type == "chapter", ConceptLink.target_id == row.chapter_id))
-        if valid is not None:
-            await record_evidence(db, uid, concept_id, "answer",
-                score=sum(i["score"] for i in items) / (100 * len(items)), reliability=.6,
-                source_event_id=event["id"], source_type="chapter_quiz",
-                source_id=f"chapter-quiz:{row.attempt_id}:concept:{concept_id}", dimension="recall",
-                payload={"items": items, "quiz_attempt_id": row.id, "chapter_id": row.chapter_id, "model": model,
-                         "rubric_version": source["rubric_version"], "source_hash": source["source_hash"]})
-    after = await get_chapter_mastery(db, uid, row.chapter_id)
-    comparable = before["model_version"] == after["model_version"] and before["estimate"] is not None and after["estimate"] is not None
+    progress = await get_chapter_mastery(db, uid, row.chapter_id)
     from app.services.feedback_continuity import quiz_comparison
     grade["comparison"] = quiz_comparison(source, grade, model)
-    grade.update({"mastery_before": before["estimate"] if comparable else None,
-                  "mastery_after": after["estimate"] if comparable else None,
-                  "mastery_reason": after.get("reason"), "mastery": after,
-                  "progress_before": before, "progress_after": after,
+    grade.update({**assessment, "mastery_before": None, "mastery_after": None,
+                  "mastery_reason": "ai_feedback_only", "mastery": progress,
+                  "progress_before": progress, "progress_after": progress,
                   "chapter_title": source["chapter_title"],
                   "next_steps": [{"index": i["index"], "concept_id": i.get("concept_id"),
                                   "question": i["question"], "reference_answer": i["reference_answer"]}

@@ -288,6 +288,7 @@ async def execute_coach_read_tool(user_id: int, name: str, args: dict[str, Any],
                     'id': wrong.id, 'question': question.content[:1500],
                     'knowledge_point': wrong.knowledge_point,
                     'mastery_status': wrong.mastery_status,
+                    'marker_only': True,
                     'next_review_at': wrong.next_review_at.isoformat() if wrong.next_review_at else None,
                 })
                 if len(result) >= args.get('limit', 5):
@@ -353,7 +354,7 @@ async def execute_coach_read_tool(user_id: int, name: str, args: dict[str, Any],
                     'period': {k: v for k, v in period.items() if k not in ('start_utc', 'end_utc')},
                     'quiz_attempts': len(attempts),
                     'quiz_accuracy': round(sum(known) / len(known), 3) if known else None,
-                    'note': '复习次数来自 review.completed 事件；项目数按 review_key 去重，质量≥3算记住。按用户时区自然日统计，days=7为本自然周。正确率只统计有明确对错的测验；无数据不推断连续天数。'}
+                    'note': '复习次数来自 review.completed 事件；项目数按 review_key 去重。reviews_remembered 是调度质量≥3的次数，包含自评和辅助练习，不能据此判定答对或独立掌握。按用户时区自然日统计，days=7为本自然周。正确率只统计有明确对错的测验；无数据不推断连续天数。'}
 
         # Remaining tools are the previously reviewed AgentKernel read
         # implementations with enforced owner scope, run in separate sessions.

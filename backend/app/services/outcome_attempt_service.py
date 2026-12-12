@@ -41,7 +41,7 @@ def attempt_data(evaluation: OutputEvaluation) -> dict:
 
 
 def _rule_score(source: OutcomeQuestion | None, answer_text: str, hint_exposure: str) -> int | None:
-    if source is None or not source.has_answer_key or hint_exposure != "none":
+    if source is None or not source.has_answer_key or hint_exposure != "none" or not answer_text.strip():
         return None
     correct = objective_answer_matches(source.question, answer_text)
     return 100 if correct else 0
@@ -120,9 +120,11 @@ async def submit_attempt(
 
     score = _rule_score(source, answer_text, hint_exposure)
     status = "objective_verified" if score is not None else "awaiting_review" if source else "needs_question"
-    concepts = await question_concepts(db, user_id, source) if score is not None else []
+    # Pin the scope for a later independent variant even when today's answer
+    # needed help. This mapping alone must not create a verdict or evidence.
+    concepts = await question_concepts(db, user_id, source) if source and source.has_answer_key else []
     concept_results = []
-    if concepts:
+    if concepts and score is not None:
         labels = await db.execute(select(Concept.id, Concept.name).where(
             Concept.user_id == user_id, Concept.id.in_(concepts),
         ).order_by(Concept.id))
@@ -279,11 +281,12 @@ async def project_objective_outcome(
         OutputEvaluation.id == payload.get("evaluation_id"), OutputEvaluation.user_id == event.user_id,
     ))
     meta = evaluation.assessment_meta if evaluation is not None else None
-    if not meta or meta.get("flow") != FIRST_PARTY_OUTCOME or meta.get("assessment_status") != "objective_verified":
+    if not meta or meta.get("flow") != FIRST_PARTY_OUTCOME:
         return 0
     retest_id = payload.get("retest_id")
     if retest_id is None:
-        if meta.get("source_event_id") != event.id or meta.get("hint_exposure") != "none":
+        if (meta.get("assessment_status") != "objective_verified"
+                or meta.get("source_event_id") != event.id or meta.get("hint_exposure") != "none"):
             return 0
         source, concept_ids = evaluation.source_ref, meta["concept_ids"]
         source_type, source_id, score = "output_evaluation", evaluation.id, evaluation.score
@@ -294,6 +297,8 @@ async def project_objective_outcome(
         ))
         if not (
             retest and retest.source_ref and retest.source_ref.get("source_event_id") == event.id
+            and retest.task_id == evaluation.task_id and retest.status in ("passed", "failed")
+            and retest.source_ref.get("flow") == FIRST_PARTY_OUTCOME
             and retest.answer_without_hints and retest.evidence_quality == "answer_key"
         ):
             return 0
@@ -312,6 +317,8 @@ async def project_objective_outcome(
             dimension="objective_answer", observed_at=event.timestamp,
             payload={
                 "scoring_version": OBJECTIVE_SCORING_VERSION, "hint_exposure": "none",
+                "verification": "verified_correct" if score == 100 else "verified_incorrect",
+                "independent": True, "hint_used": False,
                 "question_ref": {key: source[key] for key in ("material_id", "chapter_id", "question_id", "revision")},
                 "evaluation_id": evaluation.id, "retest_id": retest_id,
             },

@@ -16,6 +16,7 @@ const api = vi.hoisted(() => ({
   listReviewTasks: vi.fn(), beginReviewTask: vi.fn(), completeReviewTask: vi.fn(),
   getReviewContent: vi.fn(), submitReviewAnswers: vi.fn(), deleteReviewTask: vi.fn(), skipReviewTask: vi.fn(),
   listWrongQuestions: vi.fn(), beginWrongQuestionReview: vi.fn(), reviewWrongQuestion: vi.fn(),
+  autoTagUnclassifiedWrongQuestions: vi.fn(),
   updateWrongQuestion: vi.fn(), createWrongQuestion: vi.fn(), deleteWrongQuestion: vi.fn(),
 }))
 vi.mock('../../services/reviewApi', () => api)
@@ -35,6 +36,7 @@ beforeEach(() => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   vi.resetAllMocks()
   api.listWrongQuestions.mockResolvedValue([wrong])
+  api.autoTagUnclassifiedWrongQuestions.mockResolvedValue(null)
   api.listReviewTasks.mockResolvedValue([])
   host = document.createElement('div'); document.body.append(host); root = createRoot(host)
   client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
@@ -53,6 +55,54 @@ function key(target: EventTarget, value: string, init: KeyboardEventInit = {}) {
   act(() => target.dispatchEvent(new KeyboardEvent('keydown', { key: value, bubbles: true, cancelable: true, ...init })))
 }
 async function ready(text: string) { await vi.waitFor(() => expect(host.textContent).toContain(text)) }
+function answer(value: string) {
+  const textarea = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="我的回答"]')!
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(textarea, value)
+    textarea.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+}
+
+it('keeps legacy markers separate from verification during quick recall, feedback and settlement', async () => {
+  const due = { ...task(1, '2026-12-01'), mastery_status: 'mastered', honest_status_label: '已独立掌握' }
+  api.listReviewTasks.mockResolvedValue([due, task(2, '2026-12-02')])
+  api.completeReviewTask.mockResolvedValue({
+    ...due, honest_status: 'self_rated', mastery_status_before: 'partial', mastery_status_after: 'mastered',
+  })
+  await render(<ReviewPage />)
+  await ready('开始复习 2 项')
+  expect(host.textContent).toContain('历史标记')
+  expect(host.textContent).not.toMatch(/已独立掌握|提示后答对/)
+  await act(async () => host.querySelector<HTMLButtonElement>('li button')!.click())
+  answer('  ')
+  key(window, ' ')
+  await click('想起来了')
+  expect(api.completeReviewTask).toHaveBeenCalledWith(1, 4, null, '', expect.objectContaining({
+    used_hint: false, answer_revealed_before_attempt: true,
+  }))
+  expect(host.querySelector('[role="status"]')?.textContent).toContain('仅自评')
+  expect(host.textContent).not.toContain('已独立掌握')
+  await click('继续')
+  expect(host.textContent).toContain('仅自评')
+  expect(host.textContent).not.toMatch(/已独立掌握|提示后答对|答对了|明天再来/)
+})
+
+it('sends a written answer without help and respects the server verdict rather than the rating', async () => {
+  const due = task(1, '2026-12-01')
+  api.listReviewTasks.mockResolvedValue([due])
+  api.completeReviewTask.mockResolvedValue({ ...due, honest_status: 'unverified', honest_status_label: '已独立掌握' })
+  await render(<ReviewPage />)
+  await ready('开始复习 1 项')
+  await click('开始复习')
+  answer('我的解释')
+  await click('显示答案')
+  await click('很轻松')
+  expect(api.completeReviewTask).toHaveBeenCalledWith(1, 5, null, '我的解释', expect.objectContaining({
+    used_hint: false, answer_revealed_before_attempt: false,
+  }))
+  expect(host.querySelector('[role="status"]')?.textContent).toContain('待核验')
+  expect(host.textContent).not.toMatch(/已独立掌握|提示后答对/)
+})
 
 it('uses due API boundaries unchanged and starts the complete selected all-time list', async () => {
   // Backend due-count/tasks use pending scheduled_date <= now, not next_review_at or local midnight.
@@ -212,12 +262,22 @@ it('locks wrong-question grading synchronously until success and allows an expli
   dialog.remove()
   act(() => { button.click(); button.click(); button.click() })
   expect(api.reviewWrongQuestion).toHaveBeenCalledOnce()
-  await act(async () => resolve(wrong))
+  expect(api.reviewWrongQuestion).toHaveBeenCalledWith(1, 4, 'hard', {
+    user_answer: '', used_hint: false, answer_revealed_before_attempt: true,
+  })
+  await act(async () => resolve({ ...wrong, mastery_status: 'mastered', honest_status: 'self_rated' }))
+  expect(host.querySelector('[role="status"]')?.textContent).toContain('仅自评')
+  expect(host.querySelector('[role="status"]')?.textContent).not.toContain('已掌握')
   await click('再练一次')
+  answer('B')
   await click('对答案')
   await click('想起来了')
   expect(api.reviewWrongQuestion).toHaveBeenCalledTimes(2)
-  await act(async () => resolve(wrong))
+  expect(api.reviewWrongQuestion).toHaveBeenLastCalledWith(1, 4, 'hard', {
+    user_answer: 'B', used_hint: false, answer_revealed_before_attempt: false,
+  })
+  await act(async () => resolve({ ...wrong, honest_status: 'independent_mastered' }))
+  expect(host.querySelector('[role="status"]')?.textContent).toContain('历史标记：已掌握')
 })
 it('releases the wrong-question lock after errors and ignores responses after unmount', async () => {
   api.reviewWrongQuestion.mockRejectedValueOnce(new Error('失败'))

@@ -11,7 +11,7 @@ export function reviewCounts(qualities: number[]) {
 
 export function reviewSummary(qualities: number[]) {
   const { remembered, effort, missed } = reviewCounts(qualities)
-  return trf('{0} 项里答对了 {1} 项（其中 {2} 项比较吃力）。没答上来的 {3} 项明天再来。',
+  return trf('自评：{0} 项中想起了 {1} 项（其中 {2} 项比较吃力），没想起 {3} 项。',
     [qualities.length, remembered, effort, missed])
 }
 

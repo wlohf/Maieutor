@@ -61,7 +61,7 @@ async def replay_evidence(db: AsyncSession, user_id: int, day: date, time_zone: 
     evidence: list[dict] = []
     specs = (
         (OutputEvaluation, OutputEvaluation.created_at, lambda r: f"评估得分 {r.score}；结果 {r.verdict or ''}；改进点 {r.gaps or ''}", "assessment", "评估"),
-        (ChapterQuizAttempt, ChapterQuizAttempt.submitted_at, lambda r: f"章节小测得分 {r.score}；结果 {r.grade_json or ''}", "chapter_quiz", "章节小测"),
+        (ChapterQuizAttempt, ChapterQuizAttempt.submitted_at, lambda r: "已完成章节小测", "chapter_quiz", "章节小测"),
         (ReviewSchedule, ReviewSchedule.completed_at, lambda r: f"已完成复习计划 {r.id}", "review", "复习"),
         (Pomodoro, Pomodoro.ended_at, lambda r: f"完成专注 {r.duration} 分钟；任务 {r.task_name or ''}；备注 {r.note or ''}", "pomodoro", "专注"),
         (ConversationSummary, ConversationSummary.updated_at, lambda r: r.summary, "conversation_summary", "对话摘要"),
@@ -72,11 +72,17 @@ async def replay_evidence(db: AsyncSession, user_id: int, day: date, time_zone: 
         # completed learning. Do not synthesize a success from an end timestamp.
         if model is Pomodoro:
             query = query.where(Pomodoro.completed.is_(True))
+        elif model is ChapterQuizAttempt:
+            query = query.where(ChapterQuizAttempt.status == "completed")
         elif model is ReviewSchedule:
-            query = query.where(ReviewSchedule.status == "completed")
+            # A completed review returns to pending with its new due date.
+            query = query.where(ReviewSchedule.status.in_(("completed", "pending")))
         rows = (await db.scalars(query.order_by(column.desc()).limit(40))).all()
         for row in rows:
-            value = _fact(source, row.id, render(row), label=label)
+            if model is OutputEvaluation and row.grounding != "answer_key":
+                value = _fact("assessment_activity", row.id, "已提交学习评估", label=label)
+            else:
+                value = _fact(source, row.id, render(row), label=label)
             if value:
                 evidence.append(value)
     # Chat messages do not themselves have user_id: always join a verified owner.

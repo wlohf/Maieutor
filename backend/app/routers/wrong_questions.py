@@ -21,8 +21,9 @@ from app.models.user import User
 from app.services.event_tracker import EventTracker
 from app.i18n import t, user_locale
 from app.services.concept_service import link_concept, record_concept_source_evidence, upsert_concept
-from app.services.learner_model_service import record_evidence, record_review_result_evidence
-from app.services.review_scheduler import apply_review
+from app.services.learner_model_service import record_evidence
+from app.services.projection_outbox_service import process_event_projection
+from app.services.review_lineage_service import apply_recall_rating
 from app.services.review_auto_tag_service import (
     backfill_unclassified_wrong_questions,
     classify_wrong_question,
@@ -64,6 +65,8 @@ class WrongQuestionUpdate(BaseModel):
 
 class WrongQuestionReview(BaseModel):
     user_answer: str | None = Field(None, max_length=500)
+    used_hint: bool | None = None
+    answer_revealed_before_attempt: bool | None = None
     attempt_id: UUID
     quality: int  # 0-5
     recall_difficulty: Optional[str] = None  # easy / hard / forgot
@@ -168,30 +171,6 @@ async def _ensure_user_chapter(db: AsyncSession, chapter_id: int, user_id: int) 
     )
     if not result.scalar_one_or_none():
         raise HTTPException(status_code=404, detail="章节不存在")
-
-
-def _calc_mastery_score(
-    quality: int,
-    recall_difficulty: Optional[str],
-    review_count: int,
-    interval_days: int,
-) -> float:
-    """
-    综合掌握度评分（0-100）。
-
-    公式：
-      base = recall_difficulty 映射基础分（easy=80, hard=50, forgot=10）
-      quality_bonus = quality / 5 × 20（SM-2 质量加成，最高 20 分）
-      repetition_bonus = min(review_count, 5) × 2（复习次数加成，最高 10 分）
-      interval_bonus = min(interval_days, 30) / 30 × 10（间隔越长说明记忆越牢，最高 10 分）
-      score = base + quality_bonus + repetition_bonus + interval_bonus
-    """
-    difficulty_base = {"easy": 70, "hard": 40, "forgot": 5}
-    base = difficulty_base.get(recall_difficulty or "", 30)
-    quality_bonus = (quality / 5.0) * 20.0
-    repetition_bonus = min(review_count, 5) * 2.0
-    interval_bonus = min(interval_days, 30) / 30.0 * 10.0
-    return round(min(100.0, max(0.0, base + quality_bonus + repetition_bonus + interval_bonus)), 1)
 
 
 @router.get("")
@@ -328,7 +307,7 @@ async def create_wrong_question(
                 db, int(current_user.id), int(wrong.concept_id), "answer", score=0.0,
                 reliability=1.0, source_event_id=int(tracked_event.id),
                 source_type="wrong_question", source_id=int(wrong.id), dimension="recall",
-                observed_at=now, payload={"wrong_question_id": int(wrong.id), "error_type": "答题错误"},
+                observed_at=now, payload={"wrong_question_id": int(wrong.id), "verification": "unverified"},
             )
     except Exception:
         pass  # 事件追踪不影响主流程
@@ -482,9 +461,6 @@ async def review_wrong_question(
     if not item:
         raise HTTPException(status_code=404, detail="错题不存在")
 
-    # Reuse the same FSRS-first scheduler as the review center.
-    from app.routers.review import _calc_mastery_status
-
     # 查找或创建关联的 ReviewSchedule
     review_result = await db.execute(
         select(ReviewSchedule).execution_options(populate_existing=True).where(
@@ -509,38 +485,37 @@ async def review_wrong_question(
         )
         await db.flush()
     scheduled_for = review_task.scheduled_date or now
-    schedule = apply_review(review_task, body.quality, now, "scheduled_date")
-    days = int(schedule.interval_days)
+    recall = apply_recall_rating(
+        review_task, now, quality=body.quality, user_answer=body.user_answer, used_hint=body.used_hint,
+        answer_revealed_before_attempt=body.answer_revealed_before_attempt,
+    )
+    schedule = recall.schedule
     next_review_at = schedule.due_at
 
     # 更新错题本
     mastery_status_before = item.mastery_status
     item.review_count = (item.review_count or 0) + 1
-    item.mastery_status = _calc_mastery_status(body.quality)
     item.next_review_at = next_review_at
 
-    # 更新回忆难度标签 + 掌握度评分
+    # Recall difficulty is the learner's own report, not a mastery score.
     if body.recall_difficulty and body.recall_difficulty in ("easy", "hard", "forgot"):
         item.recall_difficulty = body.recall_difficulty
-    item.mastery_score = _calc_mastery_score(
-        quality=body.quality,
-        recall_difficulty=body.recall_difficulty or getattr(item, "recall_difficulty", None),
-        review_count=item.review_count or 1,
-        interval_days=days,
-    )
-
-    # 同步更新 ReviewSchedule（保持一致性）
-    review_task.completed_at = now
-    review_task.status = "pending"
 
     await db.flush()
 
-    await record_review_completed_event(
+    completed = await record_review_completed_event(
         db, int(current_user.id), entity_type="review_schedule", entity_id=int(review_task.id),
         scheduled_for=scheduled_for, source="wrong_questions_router", quality=body.quality,
+        effective_quality=recall.effective_quality, verification=recall.verification,
+        used_hint=body.used_hint, answer_revealed_before_attempt=body.answer_revealed_before_attempt,
         user_answer=body.user_answer,
         item_type="question", item_id=int(item.id), next_due_at=next_review_at,
         scheduler=schedule.algorithm, concept_id=item.concept_id, occurred_at=now,
+    )
+    await process_event_projection(
+        db, user_id=int(current_user.id), source_event_id=int(completed["id"]),
+        max_attempts=settings.OUTBOX_WORKER_MAX_ATTEMPTS,
+        retry_policy_version=settings.OUTBOX_WORKER_RETRY_POLICY_VERSION,
     )
     await record_review_scheduled_event(
         db, int(current_user.id), entity_type="review_schedule", entity_id=int(review_task.id),
@@ -548,35 +523,28 @@ async def review_wrong_question(
         item_id=int(item.id), reason="review_completed", occurred_at=now,
     )
 
-    # 记录学习事件：复习答题
-    tracker = EventTracker(db, user_id=current_user.id)
-    event_type = EventType.QUESTION_CORRECT if body.quality >= 4 else (
-        EventType.QUESTION_ANSWERED if body.quality >= 2 else EventType.QUESTION_WRONG
-    )
-    tracked_event = await tracker.track(
-        event_type=event_type,
-        category="review",
-        dedupe_key=f"review.attempt:{body.attempt_id}",
-        event_data={
-            "wrong_question_id": wrong_question_id,
-            "quality": body.quality,
-            "new_interval_days": days,
-            "mastery_status": item.mastery_status,
-            "concept_id": item.concept_id,
-        },
-    )
-    if item.concept_id is not None:
-        await record_review_result_evidence(
-            db, int(current_user.id), target_type="wrong_question", target_id=int(item.id),
-            quality=body.quality, source_event_id=int(tracked_event.id), observed_at=now,
-            next_review_at=next_review_at, concept_id=int(item.concept_id),
+    # Do not manufacture correct/incorrect events or duplicate the canonical projection.
+    if (body.user_answer or "").strip():
+        await EventTracker(db, user_id=current_user.id).track(
+            event_type=EventType.QUESTION_ANSWERED,
+            category="review",
+            dedupe_key=f"review.attempt:{body.attempt_id}",
+            event_data={
+                "wrong_question_id": wrong_question_id,
+                "verification": recall.verification,
+                "new_interval_days": schedule.interval_days,
+                "concept_id": item.concept_id,
+            },
         )
 
     saved = await _get_wrong_question_for_response(db, item.id, current_user.id)
     if not saved:
         raise HTTPException(status_code=500, detail="错题保存失败")
-    response = _to_item(saved, await user_locale(db,int(current_user.id)))
+    locale = await user_locale(db, int(current_user.id))
+    response = _to_item(saved, locale)
     response.update(
+        recall.feedback(locale),
+        used_hint=body.used_hint,
         next_review_at=to_utc_iso(next_review_at),
         mastery_status_before=mastery_status_before,
         mastery_status_after=item.mastery_status,

@@ -396,6 +396,10 @@ async def record_review_completed_event(
     concept_id: int | None = None,
     normalized_score: float | None = None,
     user_answer: str | None = None,
+    verification: str = "unverified",
+    effective_quality: int | None = None,
+    used_hint: bool | None = None,
+    answer_revealed_before_attempt: bool | None = None,
     occurred_at: datetime | None = None,
 ) -> dict[str, Any]:
     """Record a completed review against the opportunity that was due."""
@@ -412,6 +416,10 @@ async def record_review_completed_event(
         "item_type": str(item_type or "")[:40],
         "item_id": item_id,
         "quality": quality,
+        "effective_quality": quality if effective_quality is None else effective_quality,
+        "verification": verification,
+        "used_hint": used_hint,
+        "answer_revealed_before_attempt": answer_revealed_before_attempt,
         "user_answer": user_answer,
         "next_due_at": _to_iso(next_due_at),
         "scheduler": str(scheduler or "")[:20],

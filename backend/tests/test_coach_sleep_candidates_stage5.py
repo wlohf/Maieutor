@@ -69,6 +69,34 @@ def test_chat_only_or_unquoted_summary_never_auto_confirms():
     assert candidate_grade(v["candidates"][0], assessment) == "B"
 
 
+def test_activity_cannot_confirm_mastery_or_weakness_even_with_mixed_references():
+    evidence = [
+        _fact("review", 1, "已完成复习计划 1"),
+        _fact("chapter_quiz", 2, "章节小测得分 100；结果 {'feedback': '已掌握索引，但不会排序', 'revoked': False}"),
+        _fact("chat_message", 3, "已掌握索引。我喜欢短例子"),
+        _fact("assessment", 4, "向量检索评估未通过"),
+        _fact("assessment", 5, "索引条件写反"),
+    ]
+
+    def claim(category, value, *ids):
+        return {"key": "索引", "value": value, "category": category, "reason": "整理练习记录",
+                "evidence_refs": [{k: evidence[i][k] for k in ("source", "version", "quote")} for i in ids]}
+
+    invalid = [
+        claim("progress", "已掌握索引", 1),
+        claim("progress", "已掌握索引", 0, 2),
+        claim("progress", "已掌握索引", 1, 3),
+        claim("weakness", "不会排序", 1),
+        claim("weakness", "索引条件写反", 4, 0),
+    ]
+    assert all(candidate_grade(item, evidence) != "A" for item in invalid)
+    valid = [claim("progress", "已完成复习计划 1", 0), claim("preference", "我喜欢短例子", 0, 2)]
+    result = validate_sleep_result({"candidates": [*invalid, *valid], "journal": "已掌握索引"}, evidence)
+    assert [item["value"] for item in result["candidates"]] == [item["value"] for item in valid]
+    assert all(candidate_grade(item, evidence) == "A" for item in result["candidates"])
+    assert not result["journal"]
+
+
 def test_numeric_hallucination_and_redline_fallback():
     evidence = fixture_evidence()
     item = candidate("weakness", "索引条件", "索引条件总写反", [0, 1])

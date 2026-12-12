@@ -107,15 +107,16 @@ async function installMock(context, state, origin) {
       return reply(state.quiz)
     }
     if (path === '/api/review/tasks') return reply([state.review])
+    if (path === '/api/review/301/content') return reply({ questions: [], summary: [] })
     if (path === '/api/wrong-questions' || path === '/api/wrong-questions/') return reply([{ id: 401, question_id: 401,
-      question_content: state.review.content, correct_answer: 'Multiply matching coordinates and add.', explanation: 'Coordinate pairs stay aligned.',
+      content: state.review.content, answer: 'Multiply matching coordinates and add.', explanation: 'Coordinate pairs stay aligned.',
       chapter_title: state.title, mastery_status: 'partial', wrong_count: 1, review_count: 0 }])
     if (path === '/api/review/tasks/301/complete') {
       state.reviewCalls++
       if (state.reviewCalls === 1) return fail()
       assert.equal(body.quality, 3)
       return reply({ ...state.review, quality: 3, next_review_at: '2026-11-01T12:00:00Z',
-        mastery_status_before: 'not_mastered', mastery_status_after: 'partial' })
+        honest_status: 'self_rated', mastery_status_before: 'not_mastered', mastery_status_after: 'partial' })
     }
     if (path === '/api/learning/day-progress') return reply(state.progress)
     if (path === '/api/learning/day-completion/claim') {
@@ -300,9 +301,12 @@ try {
       await screenshot(page, locale + '-review-next-date')
       await page.getByRole('button', { name: /返回复习列表|Back to review list|Back to reviews/ }).waitFor()
       await feedbackParts(page)
-      assert.match(await page.locator('[data-feedback="result"]').textContent(), en ? /got 1 of 1|1.*remember|remember.*1|1.*correct/i : /记住了 1|答对了 1/)
+      assert.match(await page.locator('[data-feedback="result"]').textContent(), en ? /Self-rating: recalled 1 of 1/ : /自评：1 项中想起了 1 项/)
+      assert.doesNotMatch(await page.locator('[data-feedback="change"]').textContent(), /答对|独立掌握|correct|solved|independently mastered/i)
       const calls = state.requests.filter(r => r.path.endsWith('/complete'))
-      assert.equal(calls[0].body.attempt_id, calls[1].body.attempt_id)
+      assert.equal(calls[0].body.used_hint, false)
+      assert.equal(calls[0].body.answer_revealed_before_attempt, true)
+      assert.deepEqual(calls[0].body, calls[1].body)
     })
     await checkScenario(base, entry, locale, 'daily', async (page, state, en) => {
       await page.locator('[data-feedback="result"]').waitFor()

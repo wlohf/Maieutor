@@ -18,6 +18,35 @@ from app.services.learning_event_service import record_learning_event
 
 LEARNER_MODEL_VERSION = "explainable-rules-v1"
 EVIDENCE_PAYLOAD_VERSION = 1
+REVIEW_VERDICTS = frozenset({"verified_correct", "verified_incorrect"})
+REVIEW_SOURCES = frozenset({"review_router", "wrong_questions_router", "anki_router"})
+FEEDBACK_SOURCES = frozenset({
+    "coach_chat", "chapter_quiz", "task_evaluation", "roadmap_diagnostic", "coach_practice", "wrong_question",
+})
+
+
+def _feedback_only(kind: str, source: str, payload: dict) -> bool:
+    if source in FEEDBACK_SOURCES or payload.get("assessment_source") == "self_rated_structured_practice":
+        return True
+    if payload.get("verification") in ("assisted", "unverified", "self_rated"):
+        return True
+    if kind != "review_result":
+        return False
+    if payload.get("hint_used") is True or payload.get("used_hint") is True or payload.get("hint_exposure") in ("assisted", "unknown"):
+        return True
+    if source == "retest" and payload.get("independent") is True and (
+        payload.get("hint_count") == 0 or payload.get("hint_used") is False
+    ):
+        return False
+    return source != "review" or payload.get("verification") not in ("verified_correct", "verified_incorrect")
+
+
+def counts_as_ability(row: LearnerEvidence) -> bool:
+    """Read old rows conservatively without rewriting their provenance."""
+    return row.evidence_category in ("direct", "legacy") and not _feedback_only(
+        row.evidence_type, row.source_type, row.payload or {},
+    )
+
 
 DIRECT_EVIDENCE_TYPES = frozenset(
     {
@@ -211,6 +240,9 @@ async def record_evidence(
     clean_source_type = str(source_type or "").strip()[:40]
     if not clean_source_type:
         raise ValueError("source_type 不能为空")
+    if category == "direct" and _feedback_only(clean_type, clean_source_type, payload or {}):
+        category = "indirect"
+        normalized_reliability = 0.0
     if category != "legacy" and source_event_id is None:
         raise ValueError("非 legacy 学习证据必须关联 source_event_id")
 
@@ -416,8 +448,8 @@ async def recompute_concept_state(
         )
     ).scalars().all()
 
-    direct = [row for row in rows if row.evidence_category in {"direct", "legacy"}]
-    indirect = [row for row in rows if row.evidence_category == "indirect"]
+    direct = [row for row in rows if counts_as_ability(row)]
+    indirect = [row for row in rows if row.evidence_category == "indirect" and row.evidence_type in INDIRECT_EVIDENCE_TYPES]
     manual = [row for row in rows if row.evidence_category == "manual"]
 
     weighted_score = 0.0
@@ -475,7 +507,9 @@ async def recompute_concept_state(
             common_error_type = str(error_type)[:80]
             break
 
-    reviews = [item for item in direct if item.evidence_type == "review_result"]
+    # The review clock may advance even when there is no new ability evidence.
+    reviews = [item for item in rows if item.evidence_type == "review_result"
+               and item.source_type == "review" and (item.payload or {}).get("next_review_at")]
     latest_review = reviews[-1] if reviews else None
     next_review_at = _parse_datetime((latest_review.payload or {}).get("next_review_at")) if latest_review else None
     attempts = [
@@ -500,8 +534,9 @@ async def recompute_concept_state(
             if candidate.get("forgetting_risk") is not None:
                 forgetting_risk = _clamp(float(candidate["forgetting_risk"]), 0.0, 1.0)
 
-    latest = rows[-1] if rows else None
-    latest_with_event = next((row for row in reversed(rows) if row.source_event_id is not None), None)
+    contributing = set(direct + indirect + manual)
+    latest = next((row for row in reversed(rows) if row in contributing), None)
+    latest_with_event = next((row for row in reversed(rows) if row in contributing and row.source_event_id is not None), None)
     explanation = {
         "basis": "direct_evidence" if direct else "no_direct_evidence",
         "direct_evidence_count": len(direct),
@@ -671,16 +706,40 @@ async def record_review_result_evidence(
     observed_at: datetime,
     next_review_at: datetime | None,
     concept_id: int | None = None,
-    normalized_score: float | None = None,
+    verification: str | None = None,
 ) -> int:
     """Project one completed review event onto linked user-owned concepts."""
     if not 0 <= int(quality) <= 5:
         raise ValueError("quality 必须位于 0 到 5 之间")
+    event = await db.scalar(select(LearningEvent).where(
+        LearningEvent.id == source_event_id, LearningEvent.user_id == user_id,
+        LearningEvent.event_type.in_(("review.completed", "review_complete")),
+    ))
+    if event is None:
+        return 0
+    facts = event.event_data or {}
+    if facts.get("revoked") or facts.get("retracted"):
+        return 0
+    trusted = event.source in REVIEW_SOURCES
+    if not trusted:
+        next_review_at = None
+    verified = (trusted and event.source != "anki_router" and isinstance(verification, str) and verification in REVIEW_VERDICTS
+                and facts.get("verification") == verification
+                and facts.get("used_hint") is False and facts.get("answer_revealed_before_attempt") is False
+                and bool(str(facts.get("user_answer") or "").strip()))
+    if not verified:
+        if verification not in ("self_rated", "assisted"):
+            verification = "unverified"
     # A chapter-level score/self-rating does not identify which concepts were
     # demonstrated. Never distribute it across every concept linked to a chapter.
     # Explicit concept evidence can still pass one owned concept_id.
     concept_ids = set()
-    if str(target_type) != "chapter":
+    explicit = facts.get("concept_id")
+    if explicit is not None and explicit != concept_id:
+        return 0
+    if explicit is None and str(target_type) == "chapter":
+        return 0
+    if concept_id is None and str(target_type) != "chapter":
         concept_ids.update(
             (await db.execute(
                 select(ConceptLink.concept_id).where(
@@ -697,8 +756,7 @@ async def record_review_result_evidence(
         if owned_id is not None:
             concept_ids.add(int(owned_id))
 
-    evidence_score = float(normalized_score) if normalized_score is not None else int(quality) / 5.0
-    evidence_score = _clamp(evidence_score, 0.0, 1.0)
+    evidence_score = 1.0 if verification == "verified_correct" else 0.0
     for linked_concept_id in sorted(concept_ids):
         await record_evidence(
             db,
@@ -706,7 +764,7 @@ async def record_review_result_evidence(
             int(linked_concept_id),
             "review_result",
             score=evidence_score,
-            reliability=0.9,
+            reliability=0.9 if verified else 0.0,
             source_event_id=int(source_event_id),
             source_type="review",
             source_id=f"{target_type}:{int(target_id)}",
@@ -714,6 +772,9 @@ async def record_review_result_evidence(
             observed_at=observed_at,
             payload={
                 "quality": int(quality),
+                "verification": verification,
+                "independent": verified,
+                "hint_used": False if verified else facts.get("used_hint"),
                 "next_review_at": _to_iso(next_review_at),
                 "scheduler_role": "timing_only",
             },

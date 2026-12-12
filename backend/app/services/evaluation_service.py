@@ -124,6 +124,7 @@ async def record_evaluation_evidence(db, user_id, evaluation, snapshot):
         session_id=evaluation.study_session_id,
         dedupe_key=f"task.evaluated:{evaluation.attempt_id or evaluation.id}",
         payload={"evaluation_id": evaluation.id, "score": evaluation.score,
+                 "verification": "unverified", "hint_exposure": "unknown",
                  "passed": evaluation.passed, "grounding": evaluation.grounding},
     )
     if evaluation.grounding == "task_only":
@@ -149,6 +150,7 @@ async def record_evaluation_evidence(db, user_id, evaluation, snapshot):
             source_event_id=event["id"], source_type="task_evaluation",
             source_id=f"evaluation:{evaluation.id}",
             payload={"evaluation_id": evaluation.id, "answer_hash": snapshot["answer_hash"],
+                     "verification": "unverified", "hint_exposure": "unknown",
                      "verdict": result["verdict"], "grounding": evaluation.grounding,
                      "source_ref": evaluation.source_ref},
         )

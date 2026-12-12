@@ -19,6 +19,7 @@ from app.models.user import User
 from app.services.coach_action_attempt_service import bind_coach_attempt_to_domain_event
 from app.services.learner_model_service import (
     apply_manual_override,
+    counts_as_ability,
     get_concept_state,
     record_evidence,
     recompute_concept_state,
@@ -177,6 +178,7 @@ async def concept_evidence(
                 "concept_id": row.concept_id,
                 "evidence_type": row.evidence_type,
                 "evidence_category": row.evidence_category,
+                "feedback_only": row.evidence_type in ("answer", "recall", "explanation", "application", "review_result") and not counts_as_ability(row),
                 "dimension": row.dimension,
                 "score": float(row.score),
                 "reliability": float(row.reliability),
@@ -221,6 +223,11 @@ async def add_concept_evidence(
         "recovery": "study.recovery",
     }
     payload = dict(body.payload)
+    # A client observation cannot supply a server verdict or reschedule a review.
+    if body.evidence_type in ("answer", "recall", "explanation", "application", "review_result"):
+        payload.update(verification="self_rated", independent=False)
+        payload.pop("independence", None)
+        payload.pop("next_review_at", None)
     payload.update({"concept_id": concept_id, "score": body.score})
     if body.coach_action_attempt_id:
         payload["coach_action_attempt_id"] = body.coach_action_attempt_id
@@ -245,6 +252,7 @@ async def add_concept_evidence(
     after = result["state"]
     same_model = before.get("model_version") == after.get("model_version")
     reason = ("already_recorded" if not result.get("created", True) else
+              "self_rated" if payload.get("verification") == "self_rated" else
               "model_changed" if not same_model else
               "no_prior_estimate" if not before.get("confidence") else None)
     result.update({

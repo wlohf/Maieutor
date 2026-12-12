@@ -130,6 +130,9 @@ class EvaluationAttemptTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(result["mastery_before"])
         self.assertIsNone(result["mastery_after"])
         async with self.factory() as db:
+            evidence = await db.scalar(select(LearnerEvidence))
+            self.assertEqual(evidence.payload["verification"], "unverified")
+            self.assertEqual(evidence.payload["hint_exposure"], "unknown")
             events = (await db.scalars(select(LearningEvent).where(
                 LearningEvent.event_type.in_(["task.evaluated", "task.completed"])))).all()
             self.assertEqual(len(events), 2)
