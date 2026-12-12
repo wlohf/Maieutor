@@ -27,6 +27,7 @@ Avoid marketing hero layouts, decorative card grids, generic AI chatbot dashboar
 - Confirmation before writes: Agent-generated tasks, notes, plans, and sensitive memories must be drafts until the user approves them.
 - Dense but scannable: support serious study workflows with compact hierarchy, predictable controls, and clear grouping.
 - Low-noise autonomy: automation should reduce cognitive load, not create another inbox of suggestions.
+- Coach-led learning: use evidence to change the next explanation, question, timing or decision to stay quiet. Prepare continuity and practice in the background; let learners correct the result without requiring setup forms. Self-ratings can inform scheduling, but cannot prove independent mastery. See the [learning design](docs/superpowers/specs/2026-12-12-coach-led-learning-design.md).
 
 ## Accessibility & Inclusion
 

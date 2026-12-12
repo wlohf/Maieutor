@@ -1,6 +1,6 @@
 # 文档导航
 
-> 更新日期：2026-11-17
+> 更新日期：2026-12-12
 
 > 2026-10-11 起项目更名为**启问 Maieutor**；此前历史文档中的 Mnemox 指同一项目。
 
@@ -20,6 +20,11 @@
 | [数据库升级演练报告](database-rehearsal-2026-08-05.md) | SQLite/PostgreSQL 计数、SHA256、恢复验证和回滚预案 |
 
 根目录的 [README](../README.md) 是项目总览，[PRODUCT.md](../PRODUCT.md) 是产品说明；Windows 本地启动请看 [启动指南](../启动指南.md)。
+
+## 2026-12-12 无感学习与自主教学（方向已确认，待实施）
+
+- [产品设计](superpowers/specs/2026-12-12-coach-led-learning-design.md)：从一条跨日学习体验说明教练如何使用证据、哪些操作静默执行、哪些选择留给用户。
+- [实施与验收手册](superpowers/plans/2026-12-12-coach-led-learning-runbook.md)：基线反例、工作包 M01–M09、验收 A01–A17。阶段状态以[路线图](roadmap.md)为准。
 
 ## 2026-11-17 已确认方向专题（V2.1 设计候选，未实现）
 
