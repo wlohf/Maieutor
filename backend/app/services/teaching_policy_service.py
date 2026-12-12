@@ -1,7 +1,107 @@
 """The versioned teaching rules shared by the in-app Coach and MCP."""
 from __future__ import annotations
 
+from typing import Iterable
+
+from app.services.prompt_assembler import (
+    CORE_BOUNDARY_RULES,
+    MOVE_POLICY_MODULES,
+    RESTRICTED_TOOL_MOVES,
+    TOOL_POLICY_MODULES,
+)
+
 TEACHING_POLICY_VERSION = "teaching-v2"
+
+# Map runtime Coach tool names (tool_registry.py) onto PromptAssembler tool policy modules.
+RUNTIME_TOOL_TO_POLICY_MODULE: dict[str, str] = {
+    "present_mindmap": "mindmap",
+    "trace_concept_graph": "concept_graph",
+    "get_learning_roadmap": "roadmap_draft",
+    "prepare_roadmap_changes": "roadmap_draft",
+    "get_anchor_case": "anchor_case",
+    "update_anchor_case": "anchor_case",
+    "list_material_images": "material_image",
+    "inspect_material_image": "material_image",
+    "record_practice_result": "practice_feedback",
+}
+
+# Clean baseline pedagogical rules without internal enum names, raw JSON keys, or classroom tool bloat.
+_CLEAN_PEDAGOGICAL_BASELINE = (
+    "【教学表达基线】"
+    "1. 通俗优先：新术语首次出现时先用白话说明它在做什么、解决什么问题，再给外文或缩写；"
+    "学习者用朴素大白话表达出洞见时顺手提炼为标准概念名。"
+    "2. 认知负荷：先给 1~3 句核心结论与 1 个贴切例子，理解后再按需展开原理与边界，不一次倾倒细节。"
+    "3. 实事求是：严格区分教学推演案例与学习者真实项目经验，不把假设设计当作已实现经历，"
+    "也不把口头讨论等同于独立掌握；安全与正确性关键点不能省略。"
+)
+
+
+def resolve_policy_tool_modules(enabled_tools: Iterable[str] = ()) -> tuple[str, ...]:
+    """Map canonical policy module keys or runtime tool names to deduplicated TOOL_POLICY_MODULES keys."""
+    resolved: list[str] = []
+    seen: set[str] = set()
+    for raw_name in enabled_tools:
+        name = (raw_name or "").strip()
+        if not name:
+            continue
+        module_key = name if name in TOOL_POLICY_MODULES else RUNTIME_TOOL_TO_POLICY_MODULE.get(name)
+        if module_key and module_key not in seen:
+            seen.add(module_key)
+            resolved.append(module_key)
+    return tuple(resolved)
+
+
+def build_scoped_teaching_policy(
+    teaching_move: str | None,
+    *,
+    allow_questions: int = 1,
+    enabled_tools: Iterable[str] = (),
+    include_full_baseline: bool = False,
+) -> str:
+    """Assemble only the teaching policy rules applicable to the current turn.
+
+    - ``answer_directly`` / ``pause``: compact core boundary + zero-question move rule only
+      (no classroom workflow, no tool policy modules, no baseline expansion).
+    - ``independent_check``: compact core boundary + strict no-spoiler/no-hint check rule only
+      (no worked examples, no hints, no answer keys, no classroom tool bloat).
+    - Other canonical moves: core boundary + turn question limit + active move module +
+      only enabled tool policy modules (plus optional clean pedagogical baseline).
+    - Never exposes raw internal strategy enum names or raw policy JSON.
+    """
+    raw_move = (teaching_move or "").strip()
+    if raw_move == "independent_evidence_check":
+        raw_move = "independent_check"
+    effective_move = raw_move if raw_move in MOVE_POLICY_MODULES else "worked_example"
+    effective_questions = (
+        0 if effective_move in ("answer_directly", "pause") else max(0, int(allow_questions))
+    )
+
+    if effective_move == "independent_check":
+        constraint_line = (
+            f"【本轮硬性约束】本轮追问上限：{effective_questions}；提示上限：0（独立作答前零提示）。"
+        )
+    else:
+        constraint_line = f"【本轮硬性约束】本轮追问上限：{effective_questions}。"
+
+    parts: list[str] = [
+        CORE_BOUNDARY_RULES,
+        constraint_line,
+        MOVE_POLICY_MODULES[effective_move],
+    ]
+
+    if effective_move in RESTRICTED_TOOL_MOVES:
+        return "\n\n".join(parts)
+
+    if include_full_baseline:
+        parts.append(_CLEAN_PEDAGOGICAL_BASELINE)
+
+    for module_key in resolve_policy_tool_modules(enabled_tools):
+        module_text = TOOL_POLICY_MODULES.get(module_key)
+        if module_text:
+            parts.append(module_text)
+
+    return "\n\n".join(parts)
+
 
 # This public view omits implementation prompts while carrying the same rules.
 _SUMMARY = (
@@ -46,3 +146,13 @@ COACH_SYSTEM_PROMPT = (
     "17. 主对话直接写入学习路线草案：当用户与你讨论好学习路线、学习顺序或方向，并希望写进/调整其学习路线时，无需让用户切换模式或输入 /roadmap 命令：先调用 get_learning_roadmap（不传 goal_id 可查看全部目标并自动读取首选活跃目标）获取 goal_id、active_version_id、pending_draft.revision 与当前阶段/节点 key，再调用 prepare_roadmap_changes 写入可编辑草案，最后把返回的预览链接（preview_path）交由用户核查确认；若尚无对应学习目标，先提示用户创建目标。\n"
     "18. 框架驱动与持续演进案例教学（默认自动启用 + 智能路由 + 生命周期节拍）：系统已为活跃学习目标默认自动开启并路由最合适的主线模式（evolving_system 持续演进系统 / problem_chain 核心问题演进链 / recurring_scenario 核心场景复盘 / framework_only 仅全局知识框架），严禁要求用户手动去点按钮开启或反问用户挑选教学模式；如果你在对话中发现当前自动路由的模式不够贴合（例如从 framework_only 识别出明确工程系统或数理推导链），直接静默调用 update_anchor_case(action='reconfigure', anchor_mode=..., title=..., module_updates=...) 自动切换。教学执行遵循：① 按学习单元节拍自然推进（开场 1~2 句给定位与当前暴露痛点；中段攻机制、备选权衡与条件性模块冲突；收尾先请用户口述再调用 update_anchor_case 沉淀演进或 no_case_change），禁止每轮机械输出五段式八股，查词或时间紧时自动旁路；② 遵循动态支架（Guidance Fading）：初学先完整演示，理解中给骨架填空，进阶再让用户主导设计与反例推演；③ 允许“只深化原理而保持案例架构不变（action='no_case_change'）”，严禁为了升级版本而强行堆砌多余功能；④ 出题兼顾主线推演（含跨模块冲突）与陌生场景远迁移；需要查看历史版本 Diff 时调用 get_anchor_case(include_history=true)。\n"
 )
+
+__all__ = [
+    "TEACHING_POLICY_VERSION",
+    "RUNTIME_TOOL_TO_POLICY_MODULE",
+    "teaching_policy_view",
+    "resolve_policy_tool_modules",
+    "build_scoped_teaching_policy",
+    "COACH_SYSTEM_PROMPT",
+]
+
