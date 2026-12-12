@@ -237,7 +237,7 @@ async def resolve_learning_focus(db: AsyncSession, user_id: int, *, goal_id: int
                 materials = [mid for mid, title in await db.execute(select(Material.id, Material.title)
                     .where(Material.user_id == user_id)) if material_matches_folder(title, goal.folder_path)]
         review, counts = await due_candidate(db, user_id, moment, materials if goal and materials else None)
-        if goal and not checkpoint and task_id is None and not topic:
+        if goal and not checkpoint and task_id is None:
             checkpoint = await current_handoff(db, user_id, goal_id=goal.id, now=moment)
         primary = {"kind": "choose_practice" if goal else "clarify_goal", "priority_tier": "P3",
             "title": _label(goal.title) if goal else "导入第一份想学的资料",
@@ -312,6 +312,8 @@ async def resolve_learning_focus(db: AsyncSession, user_id: int, *, goal_id: int
                         **{k: _label(card[k]) for k in ("stage", "next_lesson", "next_step")}})
                 if not goal:
                     primary["conversation_id"] = int(checkpoint["scope_key"].split(":")[1])
+                elif checkpoint["continue_route"].startswith("/conversations/"):
+                    primary["conversation_id"] = int(checkpoint["continue_route"].split("/")[-1])
             elif task and task.status in ("pending", "in_progress") and (
                     task.status == "in_progress" or task.planned_date is None or task.planned_date <= day):
                 overdue = bool(task.planned_date and task.planned_date < day)
@@ -330,14 +332,22 @@ async def resolve_learning_focus(db: AsyncSession, user_id: int, *, goal_id: int
         counts["total_due"] = sum(counts.values())
         primary["action_id"] = _version("action-", [primary["kind"], primary["goal_id"], primary["route"],
             primary["task_id"], primary["retest_id"], (primary["handoff_summary"] or {}).get("version")])
+        from app.services.rolling_study_service import explicit_available_minutes, rolling_study_brief
+        brief = await rolling_study_brief(db, user_id, primary={**primary, "counts": counts}, now=moment,
+                                          available_minutes=explicit_available_minutes(topic))
+        primary["estimated_minutes"] = brief["estimated_minutes"]
+        if brief["deferred"]:
+            primary.update(reason=brief["focus"], label="有空再继续")
+        elif primary["kind"] == "review_due" and not primary.get("card_id") and brief["estimated_minutes"] != 3:
+            primary["label"] = "复习这一项"
         if action_only:
-            return {"primary_focus": primary, "counts": counts}
+            return {"primary_focus": primary, "counts": counts, "rolling_brief": brief}
         report = await build_proactive_calibration_report(db, user_id, days=30, now=moment)
         prefer_check = report["calibration"]["prefer_check_over_explore"] and primary["priority_tier"] == "P1"
         result = {"scope_status": "resolved" if goal else "no_active_goal",
             "goal_summary": _goal_view(goal) if goal else None, "goal_candidates": [_goal_view(g) for g in goals[:3]],
             "more_goals": len(goals) > 3, "due_reviews_count": counts["total_due"], "primary_focus": primary,
-            "counts": counts,
+            "counts": counts, "rolling_brief": brief,
             "friction": await evaluate_commitment_friction(db, user_id, goal=goal, task=task,
                 retest=chosen, primary=primary, moment=moment),
             "calibration_status": report["calibration"]["status"],

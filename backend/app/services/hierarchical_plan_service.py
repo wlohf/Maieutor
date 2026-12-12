@@ -44,6 +44,7 @@ from app.services.distillation_policy_service import get_distillation_policy
 from app.services.learning_snapshot_service import build_learning_snapshot
 from app.services.period_plan_service import (
     PeriodWindow,
+    build_plan_preview,
     extract_unfinished_checklist_items,
     month_key_for_date,
     parse_checklist_stats,
@@ -55,6 +56,7 @@ from app.services.period_plan_service import (
     week_key_for_date,
     weeks_overlapping_month,
 )
+from app.utils.error_safety import redact_sensitive_text
 from app.utils.prompt_safety import wrap_untrusted_context
 from app.utils.utc import to_utc, utc_now_db
 
@@ -70,6 +72,34 @@ _SYNTHETIC_ORIGINS = {"demo", "simulation"}
 _TASK_MARKER_RE = re.compile(r"<!--\s*task:(\d+):v(\d+)\s*-->")
 _FENCE_START_RE = re.compile(r"^```(?:markdown|md)?\s*\n", re.IGNORECASE)
 _FENCE_END_RE = re.compile(r"\n```\s*$")
+
+
+async def rolling_period_priorities(db: AsyncSession, user_id: int, day: date) -> dict[str, str]:
+    """Read one open priority per current period, without generating a plan.
+
+    Period plans are account-wide free text. Only use them in an unambiguous
+    single-goal context; a task marker is not a live task or a second action.
+    """
+    keys = {"month": month_key_for_date(day), "week": week_key_for_date(day)}
+    rows = await db.execute(select(PeriodPlan.period_type, PeriodPlan.content).where(
+        PeriodPlan.user_id == user_id,
+        or_(*(and_(PeriodPlan.period_type == kind, PeriodPlan.period_key == key)
+              for kind, key in keys.items())),
+    ))
+    priorities = {}
+    for kind, content in rows:
+        lines = [line for line in content.splitlines() if not _TASK_MARKER_RE.search(line)]
+        text = "\n".join(lines)
+        items = extract_unfinished_checklist_items(text, limit=1)
+        if items:
+            priority = items[0]
+        elif not parse_checklist_stats(text)[0]:
+            priority = build_plan_preview(text, max_chars=256)
+        else:
+            continue
+        if priority:
+            priorities[kind] = redact_sensitive_text(priority, max_chars=56)
+    return priorities
 
 
 @dataclass

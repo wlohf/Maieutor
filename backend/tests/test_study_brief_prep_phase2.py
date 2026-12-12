@@ -50,9 +50,9 @@ async def enable(site):
 async def seed_evidence(site, bank, now):
     await enable(site)
     async with site.sessions.begin() as db:
-        note = Note(user_id=1, title="学习笔记", content="边界条件需要检查，原文有 3 个步骤。",
+        note = Note(user_id=1, material_id=bank.material_id, title="学习笔记", content="边界条件需要检查，原文有 3 个步骤。",
                     created_at=now, updated_at=now)
-        memory = UserMemory(user_id=1, memory_key="weakness", memory_value="边界条件仍需练习",
+        memory = UserMemory(user_id=1, material_id=bank.material_id, memory_key="weakness", memory_value="边界条件仍需练习",
                             status="active", review_status="confirmed", confirmed_by="auto",
                             created_at=now, updated_at=now)
         db.add_all([note, memory])
@@ -190,13 +190,17 @@ async def test_completed_commitment_hides_only_bound_check(site, bank):
 
 
 async def test_single_call_daily_cap_and_no_evidence_zero_call(site, bank, monkeypatch):
-    now = utc_now_db()
-    await seed_evidence(site, bank, now)
+    now = utc_now_db().replace(hour=10, minute=0)
+    note_id, _ = await seed_evidence(site, bank, now)
     provider = type("Provider", (), {"chat": AsyncMock(return_value='{"hooks": []}'),
                                     "get_last_usage": lambda self: {}})()
     monkeypatch.setattr(AIProviderFactory, "create_provider", AsyncMock(return_value=provider))
     for i in range(3):
         async with site.sessions.begin() as db:
+            # Distinct evidence, not repeated signals for the same paid input.
+            note = await db.get(Note, note_id)
+            note.content += f"补充说明 {i}"
+            note.updated_at = now + timedelta(minutes=i)
             await prep.mark_study_brief_dirty(db, 1, now=now + timedelta(minutes=i))
         result = await prep.run_study_brief_prep_for_user(site.sessions, 1, now=now + timedelta(minutes=i))
         assert result["status"] == ("completed" if i < 2 else "skipped")

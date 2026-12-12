@@ -17,10 +17,11 @@ from fastapi import HTTPException
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.adaptive_schedule import LearningAvailability
+from app.models.adaptive_schedule import LearningAvailability, LearningDayOverride, ManualStudyTimeEntry
 from app.models.goal import Goal, Task
 from app.models.learning_roadmap import LearningRoadmapVersion
 from app.models.material import Chapter
+from app.models.pomodoro import Pomodoro
 from app.models.question import Question, ReviewSchedule, WrongQuestion
 from app.services.learning_availability_service import (
     activate_adaptive_planning,
@@ -32,14 +33,16 @@ from app.services.learning_availability_service import (
 )
 from app.services.learning_event_service import record_learning_event
 from app.services.learning_time_aggregation_service import (
+    _split_minutes,
     aggregate_goal_time,
     goal_task_actual_totals,
     goal_task_recorded_pomodoro_totals,
+    reliable_pomodoro,
 )
 from app.services.review_due_count import count_due_reviews, due_reviews_where
 from app.services.roadmap_version_service import current_view
 from app.utils.mutation_lock import lock_user_mutation
-from app.utils.utc import to_utc, to_utc_iso, utc_now_db
+from app.utils.utc import to_db_utc, to_utc, to_utc_iso, utc_now_db
 
 
 DEFAULT_HORIZON_DAYS = 7
@@ -118,6 +121,80 @@ def _make_day(local_date: date, capacity: int, actual: float) -> dict[str, Any]:
         "planned_minutes": 0,
         "blocks": [],
     }
+
+
+async def rolling_capacity(db: AsyncSession, user_id: int, goal_id: int, *, task_id: int | None,
+                           availability: dict, today: date, now: datetime) -> dict:
+    """Remaining ISO week, without requiring or previewing a confirmed roadmap.
+
+    Read only today's study time and the history of tasks that can consume
+    this week's capacity. A fixed primary is the work, not a second reservation.
+    """
+    end = today + timedelta(days=6 - today.weekday())
+    overrides = dict((await db.execute(select(
+        LearningDayOverride.local_date, LearningDayOverride.available_minutes,
+    ).where(LearningDayOverride.user_id == user_id, LearningDayOverride.goal_id == goal_id,
+            LearningDayOverride.local_date.between(today, end)))).all())
+    tasks = (await db.execute(select(Task.id, Task.status, Task.planned_date, Task.estimated_minutes)
+        .join(Goal, Goal.id == Task.goal_id).where(
+            Goal.user_id == user_id, Goal.id == goal_id, Task.status.in_(("pending", "in_progress")),
+            or_(Task.id == task_id, Task.planned_date.between(today, end) & or_(
+                Task.date_locked.is_(True), Task.planner_origin.is_(None), Task.planner_origin != "roadmap")),
+        ))).all()
+    task_ids = [task.id for task in tasks]
+    spent = defaultdict(float)
+    zone = ZoneInfo(availability["time_zone"])
+    start = to_db_utc(datetime.combine(today, time.min, tzinfo=zone))
+    actual = 0.0
+    poms = await db.execute(select(Pomodoro.task_id, Pomodoro.ended_at, Pomodoro.started_at,
+        Pomodoro.actual_duration, Pomodoro.record_origin, Pomodoro.time_basis)
+        .join(Task, Task.id == Pomodoro.task_id).where(
+        Pomodoro.user_id == user_id, Task.goal_id == goal_id, Pomodoro.ended_at <= now,
+        Pomodoro.record_origin == "recorded", Pomodoro.time_basis == "utc",
+        or_(Pomodoro.ended_at >= start, Pomodoro.task_id.in_(task_ids)),
+    ))
+    for row in poms:
+        if not reliable_pomodoro(row):
+            continue
+        spent[row.task_id] += row.actual_duration
+        if row.ended_at >= start:
+            actual += _split_minutes(started_at=row.started_at, ended_at=row.ended_at,
+                                     minutes=row.actual_duration, zone=zone).get(today, 0)
+    manual = await db.execute(select(ManualStudyTimeEntry.task_id, ManualStudyTimeEntry.local_date,
+        ManualStudyTimeEntry.started_at, ManualStudyTimeEntry.ended_at, ManualStudyTimeEntry.minutes).where(
+        ManualStudyTimeEntry.user_id == user_id, ManualStudyTimeEntry.goal_id == goal_id,
+        ManualStudyTimeEntry.voided_at.is_(None), ManualStudyTimeEntry.local_date <= today,
+        or_(ManualStudyTimeEntry.ended_at.is_(None), ManualStudyTimeEntry.ended_at <= now),
+        or_(ManualStudyTimeEntry.local_date >= today - timedelta(days=1),
+            ManualStudyTimeEntry.task_id.in_(task_ids)),
+    ))
+    for row in manual:
+        spent[row.task_id] += row.minutes
+        if row.ended_at:
+            actual += _split_minutes(started_at=row.started_at, ended_at=row.ended_at,
+                                     minutes=row.minutes, zone=zone).get(today, 0)
+        elif row.local_date == today:
+            actual += row.minutes
+
+    fixed = defaultdict(int)
+    primary_remaining = None
+    for task in tasks:
+        remaining, _ = _remaining_for_task(task, spent[task.id])
+        if task.id == task_id:
+            primary_remaining = remaining
+        else:
+            # Reserve one working block for unknown or exhausted estimates.
+            fixed[task.planned_date] += remaining or MIN_BLOCK_MINUTES
+    free = {}
+    for offset in range((end - today).days + 1):
+        day = today + timedelta(days=offset)
+        capacity = capacity_for_date(availability, day, overrides)
+        slot = _make_day(day, capacity, actual if day == today else 0)
+        free[day] = max(0, slot["available_after_actual_minutes"] - fixed[day])
+    return {"capacity_minutes": capacity_for_date(availability, today, overrides),
+            "actual_minutes": round(actual, 2), "fixed_minutes": fixed[today],
+            "free_minutes": free[today], "week_free_minutes": sum(free.values()),
+            "task_remaining_minutes": primary_remaining}
 
 
 def _add_fixed_block(
