@@ -42,7 +42,9 @@ from app.models.agent import AgentJob
 from app.models.question import ReviewSchedule
 from app.models.user import User
 from app.services.agent_runtime_worker import AgentRuntimeWorker
-from app.services.coach_preference_service import update_coach_preferences
+from app.services.coach_preference_service import (
+    create_missing_preferences, get_or_create_coach_preferences, update_coach_preferences,
+)
 from app.services.coach_proactivity_service import schedule_context
 from app.services.learning_event_service import record_learning_event
 from app.services.knowledge_source_service import (
@@ -792,6 +794,29 @@ class PostgresReleaseGateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({row.worker_id for row in heartbeat_rows}, set(worker_ids))
         self.assertTrue(all(row.last_heartbeat_at is not None for row in heartbeat_rows))
         self.assertTrue(all(row.stopped_at is not None for row in heartbeat_rows))
+
+    async def test_first_login_preferences_keep_the_winning_settings(self) -> None:
+        async with self.sessions.begin() as session:
+            user = User(username=f"prefs-{self.run_token}", email=f"prefs-{self.run_token}@example.com",
+                        hashed_password="acceptance-only")
+            session.add(user)
+            await session.flush()
+            uid = user.id
+
+        async def initialize(style):
+            async with self.sessions.begin() as session:
+                row = await create_missing_preferences(session, uid, orb_style=style)
+                return row.orb_style
+
+        first, second = await asyncio.gather(initialize("mint"), initialize("seal"))
+        self.assertEqual(first, second)
+        self.assertIn(first, ("mint", "seal"))
+        async with self.sessions.begin() as session:
+            await update_coach_preferences(session, uid, {"orb_style": "aurora"})
+        # A delayed request observed an empty row before the settings were saved.
+        self.assertEqual(await initialize("lantern"), "aurora")
+        async with self.sessions() as session:
+            self.assertEqual((await get_or_create_coach_preferences(session, uid))["orb_style"], "aurora")
 
     async def test_two_agent_runtime_workers_do_not_duplicate_one_due_user(self) -> None:
         # Medium-mode midday windows start at 12:30 with <=20 minutes of

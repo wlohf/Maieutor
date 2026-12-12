@@ -111,9 +111,12 @@ async def snooze_review_reminder(db, user_id: int, *, expected_day: date | None 
     if expected_day is not None and expected_day != day:
         return {"scheduled": False, "remind_at": None, "day": day.isoformat(), "reason": "day_changed"}
     if preference is None:
-        preference = CoachPreference(user_id=user_id)
-        db.add(preference)
-        await db.flush()
+        from app.services.coach_preference_service import create_missing_preferences
+        preference = await create_missing_preferences(db, user_id)
+        zone = _zone(preference)
+        day, _start, end = local_day_utc_bounds(now, time_zone=zone)
+        if expected_day is not None and expected_day != day:
+            return {"scheduled": False, "remind_at": None, "day": day.isoformat(), "reason": "day_changed"}
     target = _scheduled(now, preference, zone)
     if now >= target:
         target = now + timedelta(hours=2)

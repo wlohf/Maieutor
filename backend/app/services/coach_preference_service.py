@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.coach import CoachPreference
 from app.services.coach_policy_engine import SUPPORTED_CHANNELS, default_coach_preferences
 from app.services.coach_time_service import normalize_coach_time_zone, parse_quiet_hour
+from app.utils.dialect import conflict_insert
 from app.utils.utc import to_utc_iso, utc_now_db
 
 SUPPORTED_ORB_STYLES = (
@@ -113,13 +114,22 @@ def coach_preferences_to_dict(row: CoachPreference | None) -> dict[str, Any]:
     }
 
 
+async def create_missing_preferences(db: AsyncSession, user_id: int, **defaults: Any) -> CoachPreference:
+    # Preferences and insights load concurrently on first login. Only the
+    # winning request may supply defaults; never overwrite a saved choice.
+    await db.execute(conflict_insert(db, CoachPreference).values(
+        user_id=user_id, **defaults,
+    ).on_conflict_do_nothing(index_elements=["user_id"]))
+    return (await db.scalars(select(CoachPreference).where(CoachPreference.user_id == user_id))).one()
+
+
 async def get_or_create_coach_preferences(db: AsyncSession, user_id: int) -> dict[str, Any]:
     result = await db.execute(select(CoachPreference).where(CoachPreference.user_id == user_id))
     row = result.scalar_one_or_none()
     if not row:
         defaults = default_coach_preferences()
-        row = CoachPreference(
-            user_id=user_id,
+        row = await create_missing_preferences(
+            db, user_id,
             enabled=defaults["enabled"],
             proactive_enabled=defaults["proactive_enabled"],
             desktop_notifications_enabled=defaults["desktop_notifications_enabled"],
@@ -132,9 +142,6 @@ async def get_or_create_coach_preferences(db: AsyncSession, user_id: int) -> dic
             allowed_channels=defaults["allowed_channels"],
             disabled_skill_ids=defaults["disabled_skill_ids"],
         )
-        db.add(row)
-        await db.flush()
-        await db.refresh(row)
     return coach_preferences_to_dict(row)
 
 

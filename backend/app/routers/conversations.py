@@ -381,8 +381,8 @@ async def update_coach_conversation_privacy(
 ):
     row = await db.get(CoachPreference, current_user.id)
     if row is None:
-        row = CoachPreference(user_id=current_user.id)
-        db.add(row)
+        from app.services.coach_preference_service import create_missing_preferences
+        row = await create_missing_preferences(db, current_user.id)
     row.cross_conversation_enabled = body.cross_conversation_enabled
     if body.max_tool_rounds is not None:
         row.max_tool_rounds = body.max_tool_rounds
