@@ -192,6 +192,37 @@ class AutoDailyHandoffTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(await current_handoff(db, 1, now=now + timedelta(days=1)))
         self.assertEqual(stub.calls, 0)
 
+    async def test_desktop_reopen_direct_chat_uses_yesterdays_override_without_today_or_ai(self):
+        from app.services.learning_session_context import build_learning_session_context
+        from app.services.today_primary_action_service import resolve_today_primary_action
+        now = datetime(2026, 12, 11, 21)
+        view = await self._checkpoint(now)
+        async with self.sessions.begin() as db:
+            await apply_chat_instruction(db, 1, view, "明天先做我的项目", now=now)
+        await self.engine.dispose()
+        tomorrow = now + timedelta(hours=13)
+        provider = _CountingStubProvider(RuntimeError("not expected"))
+
+        async def factory(**kwargs):
+            return provider
+
+        await run_due_handoffs(self.sessions, now=tomorrow, create_provider_fn=factory)
+        async with self.sessions() as db:
+            direct = await build_learning_session_context(db, 1, topic="我只有十分钟，接着学", now=tomorrow)
+            self.assertEqual(direct["teaching_resume"]["next_step"], "明天先做我的项目")
+            self.assertEqual(direct["teaching_move"]["questions"], 0)
+            self.assertEqual(direct["lesson_plan"]["estimated_minutes"], 10)
+            self.assertEqual(direct["action_route"], "/conversations/7")
+            today = await resolve_today_primary_action(db, 1, now=tomorrow)
+            self.assertEqual(today["primary_action"]["meta"]["action_id"], direct["action_id"])
+            self.assertEqual(provider.calls, 0)
+            self.assertFalse(db.dirty or db.new)
+            saved = await current_handoff(db, 1, now=tomorrow)
+            await apply_chat_instruction(db, 1, saved, "下一步恢复自动安排", now=tomorrow)
+            restored = await current_handoff(db, 1, now=tomorrow)
+            self.assertFalse(restored["next_step_overridden"])
+            self.assertEqual(restored["handoff"]["next_step"], view["handoff"]["next_step"])
+
     async def test_empty_day_without_activity_uses_zero_llm_calls(self):
         stub = _CountingStubProvider({"stage": "x", "next_lesson": "y", "next_step": "z"})
 

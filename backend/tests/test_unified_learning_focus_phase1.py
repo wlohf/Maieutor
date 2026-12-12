@@ -1,5 +1,6 @@
 """Phase 1: one read-only decision, lifecycle stop loss and tenant boundaries."""
 import json
+from uuid import uuid4
 from datetime import timedelta
 
 import pytest
@@ -52,6 +53,15 @@ async def test_unbound_handoff_beats_unrelated_first_chapter_everywhere(site):
         assert context["action_id"] == coach["action_id"] == today["meta"]["action_id"] == card["action_id"]
         assert context["recommended_next_step"]["kind"] == "resume_handoff"
         assert context["teaching_resume"]["next_step"] == card["handoff"]["next_step"]
+    body = {"action_id": card["action_id"], "request_id": str(uuid4())}
+    for _ in range(2):
+        started = await site.request("POST", "/api/today/primary-action/start", json=body)
+        assert started.json() == {"recorded": True}
+    assert (await site.request("POST", "/api/today/primary-action/start", json=body, user_id=2)).json() == {"recorded": False}
+    async with site.sessions() as db:
+        launches = (await db.scalars(select(LearningEvent).where(LearningEvent.event_type == "learning.action_started"))).all()
+        assert len(launches) == 1
+        assert launches[0].event_data == {"action_id": card["action_id"], "target_type": "conversation", "target_id": 77}
 
 
 async def test_invalid_prefix_does_not_mask_live_review_and_card(site):

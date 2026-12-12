@@ -3,6 +3,7 @@ import { ArrowRight, BookOpenCheck, Clock, Compass, Sparkles } from 'lucide-reac
 import { Badge, Button, Skeleton } from '../../ui'
 import { tr, trf } from '../../i18n'
 import type { TodayPrimaryActionResponse } from '../../services/todayApi'
+import { apiFetch } from '../../services/apiClient'
 import s from './today.module.css'
 
 export function TodayPrimaryActionCard({
@@ -73,7 +74,16 @@ export function TodayPrimaryActionCard({
           variant="primary"
           size="lg"
           iconRight={<ArrowRight />}
-          onClick={() => navigate(action.route)}
+          onClick={() => {
+            const actionId = action.meta?.action_id
+            if (typeof actionId === 'string' && crypto.randomUUID) {
+              void apiFetch('/api/today/primary-action/start', {
+                method: 'POST', quiet: true,
+                body: JSON.stringify({ action_id: actionId, request_id: crypto.randomUUID() }),
+              }).catch(() => undefined)
+            }
+            navigate(action.route)
+          }}
         >
           {action.cta}
         </Button>

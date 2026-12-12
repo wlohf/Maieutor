@@ -195,8 +195,13 @@ async def apply_chat_instruction(db, uid, view, message, *, now=None):
     if not view or not view.get("handoff"):
         return
     text = message.strip()
+    restore = re.fullmatch(r"(?:交接卡|下一步|下次安排)?恢复自动(?:安排|续学)?[。！!]?", text)
     directive = re.fullmatch(r"(?:明天|下次)(?:先|从|不学|不要|继续|改为|改成)[^？?\n]{1,380}[。！!]?", text)
-    if not directive or text.rstrip("。！!").endswith(("吗", "呢", "么")):
+    if restore:
+        if not view["next_step_overridden"]:
+            return
+        text = None
+    elif not directive or text.rstrip("。！!").endswith(("吗", "呢", "么")):
         return
     if text == view["handoff"]["next_step"]:
         return

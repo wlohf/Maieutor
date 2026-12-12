@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections import defaultdict
 from datetime import datetime, timedelta
 from statistics import median
+from math import ceil
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -93,6 +94,132 @@ def _percent(numerator: int, denominator: int) -> float | None:
     if denominator <= 0:
         return None
     return round(numerator / denominator * 100, 1)
+
+
+async def learning_quality(db, uid, start, end, events):
+    """Aggregate outcomes, not UI scores. Empty cohorts remain unknown."""
+    from app.models.agent import AgentJob
+    from app.models.outcome import OutcomeRetest
+    from app.models.learner_model import LearnerEvidence
+    from app.services.agent_budget_service import _job_run_usage, _job_reconciled_usage
+
+    retests = (await db.execute(select(OutcomeRetest.id, OutcomeRetest.status, OutcomeRetest.completed_at,
+        OutcomeRetest.response_score, OutcomeRetest.answer_without_hints, OutcomeRetest.evidence_quality,
+        OutcomeRetest.question_id).where(OutcomeRetest.user_id == uid,
+        OutcomeRetest.due_date.between(start.date(), end.date()), OutcomeRetest.status != "skipped"))).all()
+    verified = [r for r in retests if r.completed_at and r.completed_at <= end and r.answer_without_hints is True
+                and r.evidence_quality == "answer_key" and r.question_id and r.status in ("passed", "failed")
+                and r.response_score in (0, 100)]
+    passed = sum(r.status == "passed" and r.response_score == 100 for r in verified)
+
+    # Pair an earlier verified success with the next independent check on a
+    # different source question, never a duplicate projection of the same event.
+    facts = await db.execute(select(LearnerEvidence.concept_id, LearnerEvidence.source_event_id,
+        LearnerEvidence.score, LearnerEvidence.observed_at, LearnerEvidence.payload, LearningEvent.goal_id)
+        .join(LearningEvent, LearningEvent.id == LearnerEvidence.source_event_id)
+        .where(LearnerEvidence.user_id == uid, LearningEvent.user_id == uid,
+               LearningEvent.event_type == CanonicalEventType.OUTCOME_OBJECTIVE_ASSESSED,
+               LearningEvent.source == "first_party_outcome", LearnerEvidence.evidence_category == "direct",
+               LearnerEvidence.observed_at.between(start, end))
+        .order_by(LearnerEvidence.observed_at, LearnerEvidence.id))
+    previous, comparisons, transfers, seen_questions = {}, {}, {}, set()
+    moves = defaultdict(list)
+    for event in events:
+        if event.event_type != "ai.question.asked" or event.source != "event_tracker":
+            continue
+        move = _event_payload(event).get("teaching_move") or {}
+        if (isinstance(move, dict) and isinstance(move.get("concept_id"), int)
+                and isinstance(move.get("basis_event_id"), int) and move.get("move") in (
+                    "spaced_transfer", "fade_support", "prerequisite_probe", "contrastive_examples")):
+            moves[move["concept_id"]].append((event.timestamp, move))
+    by_strategy = defaultdict(lambda: {"checks": 0, "passed": 0})
+    last_fact = {}
+    for fact in facts:
+        payload = fact.payload or {}
+        qid = (payload.get("question_ref") or {}).get("question_id")
+        if payload.get("hint_exposure") != "none" or not qid:
+            continue
+        key = (fact.goal_id, fact.concept_id)
+        for stamp, strategy in reversed(moves.get(fact.concept_id, [])):
+            if stamp >= fact.observed_at or strategy["basis_event_id"] != last_fact.get(key):
+                continue
+            stats = by_strategy[strategy["move"]]
+            stats["checks"] += 1
+            stats["passed"] += int(fact.score == 1)
+            break
+        last_fact[key] = fact.source_event_id
+        earlier = previous.get(key)
+        first_exposure = (key, qid) not in seen_questions
+        seen_questions.add((key, qid))
+        if earlier and first_exposure and earlier[0] != qid and earlier[1].date() != fact.observed_at.date():
+            comparisons[fact.source_event_id] = fact.score == 0
+            if fact.observed_at >= earlier[1] + timedelta(days=7):
+                transfers[fact.source_event_id] = fact.score == 1
+        if fact.score == 1:
+            previous[key] = (qid, fact.observed_at)
+        else:
+            previous.pop(key, None)
+
+    reservations = tokens = reconciled = 0
+    cost = 0.0
+    jobs = await db.scalars(select(AgentJob.result).where(AgentJob.user_id == uid,
+        AgentJob.agent.in_(("daily_handoff_gen", "study_brief_gen", "proactive_ai")),
+        AgentJob.started_at.between(start, end)))
+    for result in jobs:
+        calls, estimated = _job_run_usage(result)
+        actual, _, amount = _job_reconciled_usage(result)
+        reservations += calls
+        tokens += estimated
+        reconciled += actual
+        cost += amount
+
+    starts, latencies, seen, duplicate = 0, [], set(), 0
+    pending = {}
+    for event in events:
+        data = _event_payload(event)
+        if event.event_type == "learning.action_started" and event.source == "today":
+            if event.timestamp > end - timedelta(minutes=30):
+                continue  # Only include starts with a complete observation window.
+            if not isinstance(data.get("target_id"), int) or not isinstance(data.get("target_type"), str):
+                continue
+            target = (data.get("target_type"), data.get("target_id"))
+            starts += 1
+            pending[target] = event.timestamp
+            continue
+        if event.event_type == CanonicalEventType.REVIEW_COMPLETED:
+            key = _review_opportunity_key(data)
+            if key:
+                duplicate += int(key in seen)
+                seen.add(key)
+        targets = []
+        if event.event_type == "ai.question.asked" and isinstance(data.get("message_len"), int) and data["message_len"] > 0:
+            targets.append(("conversation", data.get("conversation_id")))
+        if event.event_type == CanonicalEventType.REVIEW_COMPLETED:
+            targets.append((data.get("entity_type"), data.get("entity_id")))
+        if event.event_type == CanonicalEventType.OUTCOME_OBJECTIVE_ASSESSED:
+            targets.append(("retest", data.get("retest_id")))
+        if event.event_type in (CanonicalEventType.OUTCOME_OBJECTIVE_ASSESSED, "study.start", "practice.answered", "task.evaluated", "ai.question.asked"):
+            targets.extend([("task", event.task_id), ("chapter", event.chapter_id)])
+        stamps = [pending.pop(key) for key in targets if isinstance(key[0], str) and isinstance(key[1], int)
+                  and key in pending]
+        if stamps and event.timestamp - max(stamps) <= timedelta(minutes=30):
+            latencies.append((event.timestamp - max(stamps)).total_seconds())
+    latencies.sort()
+    return {
+        "delayed_independent": {"scheduled": len(retests), "verified": len(verified), "passed": passed,
+            "pass_pct": _percent(passed, len(verified)), "coverage_pct": _percent(len(verified), len(retests))},
+        "next_distinct_check": {"samples": len(comparisons), "failure_pct": _percent(sum(comparisons.values()), len(comparisons))},
+        "seven_day_transfer": {"samples": len(transfers), "pass_pct": _percent(sum(transfers.values()), len(transfers))},
+        "today_start": {"starts": starts, "matched": len(latencies),
+            "median_seconds": median(latencies) if latencies else None,
+            "p90_seconds": latencies[ceil(len(latencies) * .9) - 1] if latencies else None,
+            "match_pct": _percent(len(latencies), starts), "window_minutes": 30},
+        "duplicate_review_events": duplicate,
+        "next_check_by_teaching_move": dict(by_strategy),
+        "nudges_shown": sum(e.event_type == CanonicalEventType.COACH_NUDGE_SHOWN for e in events),
+        "background": {"reserved_calls": reservations, "estimated_tokens": tokens, "reconciled_calls": reconciled,
+                       "known_cost_usd": round(cost, 8) if reconciled else None},
+    }
 
 
 def _review_opportunity_key(payload: dict[str, Any]) -> str | None:
@@ -343,6 +470,7 @@ async def build_north_star_metrics(
 
     return {
         "definitions_version": METRIC_DEFINITIONS_VERSION,
+        "learning_quality": await learning_quality(db, user_id, start_at, end_at, window_events),
         "generated_at": end_at.replace(tzinfo=metric_zone).isoformat(),
         "period": {
             "start_at": start_at.replace(tzinfo=metric_zone).isoformat(),
