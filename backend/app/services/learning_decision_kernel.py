@@ -665,6 +665,13 @@ def _match_topic_evidence(
     return None
 
 
+def _time_only_evidence(snapshot: LearningWorldSnapshot) -> EvidenceSummary | None:
+    """Keep a short opening, without borrowing concept identity or performance."""
+    if snapshot.default_evidence and snapshot.default_evidence.scoped_move == "short_example":
+        return EvidenceSummary(scoped_move="short_example", scoped_questions=0)
+    return None
+
+
 def _evidence_for_candidate(
     candidate: ActionCandidate,
     snapshot: LearningWorldSnapshot,
@@ -679,11 +686,7 @@ def _evidence_for_candidate(
             if item.concept_name and item.concept_name.strip().casefold() == needle:
                 return item
     if candidate.goal_id is None and snapshot.scope.scope_kind == "conversation":
-        # Time-only policy is safe even for an independent conversation. Never
-        # borrow an unrelated goal's default evidence or its concept identity.
-        if snapshot.default_evidence and snapshot.default_evidence.scoped_move == "short_example":
-            return EvidenceSummary(scoped_move="short_example", scoped_questions=0)
-        return None
+        return _time_only_evidence(snapshot)
     return snapshot.default_evidence
 
 
@@ -1683,7 +1686,7 @@ def decide_learning_action(snapshot: LearningWorldSnapshot, turn: TurnInput) -> 
         lesson = resolve_teaching_move(
             primary_kind=fb_kind,
             intent=intent,
-            evidence=None,
+            evidence=_time_only_evidence(snapshot),
             estimated_minutes=est,
             protected=snapshot.protection.is_protected,
         )
