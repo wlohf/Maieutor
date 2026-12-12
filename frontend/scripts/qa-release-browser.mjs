@@ -1,4 +1,4 @@
-// QA-only real Chromium test: isolated SQLite backend + current UI.
+// QA-only real Chromium test: isolated backend + current UI.
 // Paid model responses are mocked at /api/chat/send; all other APIs are real.
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
@@ -67,6 +67,9 @@ console.log('[E2E] Chromium launched')
 try {
   const ownerPage = await browser.newPage({ viewport: { width: 1440, height: 900 } })
   ownerPage.on('pageerror', error => browserErrors.push('owner: ' + error.message))
+  ownerPage.on('response', response => {
+    if (response.status() >= 500) browserErrors.push(`${response.status()} ${new URL(response.url()).pathname}`)
+  })
   console.log('[E2E] Beginning first browser login')
   await login(ownerPage, owner)
   console.log('[E2E] First login complete')
@@ -88,7 +91,8 @@ try {
   const defaultPolicy = await callApi(ownerPage, '/api/learning/outcomes/goals/' + goalId + '/policy')
   assert.equal(defaultPolicy.status, 200, JSON.stringify(defaultPolicy).slice(0, 200))
   assert.equal(defaultPolicy.json.mode, 'goal_based', 'All new goals must default to goal-based assessment, not interview')
-  assert.equal(defaultPolicy.json.auto_schedule, false, 'Never auto-inject remediation before user opts in')
+  assert.equal(defaultPolicy.json.auto_schedule, true)
+  assert.equal(defaultPolicy.json.daily_remediation_limit, 2)
   const savedPolicy = await callApi(ownerPage, '/api/learning/outcomes/goals/' + goalId + '/policy', {
     method: 'PUT', body: JSON.stringify({
       mode: 'practice', source_material_id: null, daily_remediation_limit: 1,
@@ -98,29 +102,61 @@ try {
   assert.equal(savedPolicy.status, 200, JSON.stringify(savedPolicy).slice(0, 320))
   assert.equal(savedPolicy.json.daily_remediation_limit, 1)
   assert.equal(savedPolicy.json.mode, 'practice')
+  assert.equal(savedPolicy.json.auto_schedule, false)
   const due = await callApi(ownerPage, '/api/learning/outcomes/retests?goal_id=' + goalId)
   assert.equal(due.status, 200)
   assert.deepEqual(due.json.retests, [])
-  notes.push('Per-goal assessment defaults, safe opt-in and one-a-day remediation policy via real API: PASS')
+  notes.push('Per-goal assessment defaults, opt-out and one-a-day remediation policy via real API: PASS')
+
+  console.log('[E2E] Checking Today adjustments and practice deep link')
+  await ownerPage.goto(base + '/today')
+  const card = ownerPage.locator('section[aria-label="今日唯一主行动"]')
+  await card.getByRole('button', { name: '调整', exact: true }).click()
+  async function adjust(label, param, value) {
+    const changed = ownerPage.waitForResponse(response => {
+      const url = new URL(response.url())
+      return url.pathname === '/api/today/primary-action' && url.searchParams.get(param) === value
+    })
+    await card.getByRole('button', { name: label, exact: true }).click()
+    const response = await changed
+    assert.equal(response.status(), 200)
+    return response.json()
+  }
+  const ten = await adjust('只有 10 分钟', 'available_minutes', '10')
+  assert.ok(ten.primary_action.estimated_minutes > 0 && ten.primary_action.estimated_minutes <= 10)
+  assert.equal(ten.primary_action.estimated_minutes, ten.rolling_brief.estimated_minutes)
+  const skip = await adjust('先不复习', 'skip_review_today', 'true')
+  assert.equal(skip.adjustment_applied.skip_review_today, true)
+  assert.equal(skip.primary_action.route, `/practice/${task.json.id}`)
+  await card.getByRole('button', { name: skip.primary_action.cta, exact: true }).click()
+  await ownerPage.locator('section[aria-label="任务练习"]').waitFor({ state: 'visible' })
+  assert.equal(new URL(ownerPage.url()).pathname, skip.primary_action.route)
+  await ownerPage.goto(base + '/plans')
+  await ownerPage.locator('section[aria-label="计划编辑区"]').waitFor({ state: 'visible' })
+  notes.push('Today time budget, skip review, carried task deep link and plans: PASS')
 
   console.log('[E2E] Navigating to roadmap')
   await ownerPage.goto(base + '/roadmap', { waitUntil: 'domcontentloaded' })
-  await waitForText(ownerPage, '学习路线图')
-  const desktopH = await ownerPage.locator('h1').first().innerText()
-  assert.ok(desktopH.includes('学习路线图'))
+  const picker = ownerPage.locator('select[aria-label="切换目标或方向"]')
+  await picker.waitFor({ state: 'visible' })
+  assert.ok((await picker.innerText()).includes(goalTitle))
   await ownerPage.screenshot({ path: '/tmp/mnemox-release-roadmap-desktop.png', fullPage: true })
   notes.push('Roadmap renders in Chromium at 1440x900: PASS')
 
   await ownerPage.goto(base + '/roadmap?view=goal:' + goalId, { waitUntil: 'domcontentloaded' })
+  await ownerPage.getByRole('button', { name: '管理', exact: true }).click()
+  await ownerPage.getByText('验收方式', { exact: true }).click()
   const policyPanel = ownerPage.locator('section[aria-label="目标驱动验收"]')
   await policyPanel.waitFor({ state: 'visible', timeout: 14000 })
-  const savedMode = await policyPanel.locator('select').first().inputValue()
+  await policyPanel.getByText('调整验收规则', { exact: true }).click()
+  assert.equal(await policyPanel.getByRole('checkbox').isChecked(), false)
+  const savedMode = await policyPanel.getByRole('combobox', { name: /本目标的验收方式/ }).inputValue()
   assert.equal(savedMode, 'practice', 'Roadmap must show goal-specific practice assessment, not a hardcoded interview')
   notes.push('Roadmap UI renders the active goal assessment mode and bounded remediation settings: PASS')
 
   await ownerPage.setViewportSize({ width: 390, height: 844 })
   await ownerPage.reload()
-  await waitForText(ownerPage, '学习路线图')
+  await picker.waitFor({ state: 'visible' })
   const mobileMetrics = await ownerPage.evaluate(() => ({
     scrollWidth: document.documentElement.scrollWidth,
     viewportWidth: window.innerWidth,
@@ -132,8 +168,8 @@ try {
 
   await ownerPage.evaluate(() => localStorage.setItem('mx_locale', 'en-US'))
   await ownerPage.reload()
-  await waitForText(ownerPage, 'Learning roadmap')
-  assert.match(await ownerPage.locator('h1').first().innerText(), /Learning roadmap/)
+  await ownerPage.locator('select[aria-label="Choose a goal or direction"]').waitFor({ state: 'visible' })
+  await waitForText(ownerPage, 'Route Atlas')
   notes.push('English UI after switching locale: PASS')
 
   await ownerPage.evaluate(() => localStorage.setItem('mx_locale', 'zh-CN'))
@@ -246,7 +282,7 @@ try {
   assert.equal(resumeCalls, 0)
   await ownerPage.locator('section[aria-label="Agent 执行时间线"] input[type="checkbox"]').last().check()
   await continueButton.click()
-  await ownerPage.waitForFunction(() => document.body.textContent.includes('QA read-only continuation result'), { timeout: 11000 }).catch(() => {})
+  await waitForText(ownerPage, 'QA read-only continuation result')
   assert.equal(resumeCalls, 1, 'User confirmation should start exactly one continuation request')
   notes.push('Agent checkpoint continuation requires opt-in, then starts one read-only SSE request: PASS')
 
