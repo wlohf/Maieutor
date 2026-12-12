@@ -16,7 +16,8 @@
 - [G1/D01 对话与默认主线](updates/2026/2026-12-12-growth-g1-scope.md)：首页保留阻塞性学习任务，已进入的无绑定对话可以独立继续。已验证到模型上下文，尚未发布。
 - [G1/C02 长间隔续学](updates/2026/2026-12-12-growth-g1-scope.md)：无目标用户隔 4、7、30 天回来可恢复原对话位置，不再重放过期交接文本。双库定向通过，未发布。
 - [G1/D02–D04 指令生命周期与 C03–C05 意图/时间冲突](updates/2026/2026-12-12-growth-g1-scope.md)：新增纯函数 `learning_directives.py`、`learning_intent.py`、`learning_decision_kernel.py`，修复 F3/F4/F7。纯单测 52 项 + SQLite 166 项 + PostgreSQL 16 28 项通过，G1 本地收口，未发布。
-- [G2 统一决策、开放式 L1/L1.5、PromptAssembler 与错题分离](updates/2026/2026-12-12-growth-g2-evidence.md)：打通 F8 无题库教材与探索分流、L1.5 深度理解与异步乱序合并、分层动态 `PromptAssembler`、D08 错题前后端分离与 C10/F5 批量查询（F5 83→47 SQL，10→100 复测 21→21 O(1)）。SQLite 147+ 项、PostgreSQL 16 37 项、前端 `wrongModel` 11 项与 `tsc` 0 错误通过；里程碑 A/B 本地收口，未发布；下一步进入里程碑 C（G3–G5）。
+- [G2 统一决策、开放式 L1/L1.5、PromptAssembler 与错题分离](updates/2026/2026-12-12-growth-g2-evidence.md)：打通 F8 无题库教材与探索分流、L1.5 深度理解与异步乱序合并、分层动态 `PromptAssembler`、D08 错题前后端分离与 C10/F5 批量查询（F5 83→47 SQL，10→100 复测 21→21 O(1)）。SQLite 147+ 项、PostgreSQL 16 37 项、前端 `wrongModel` 11 项与 `tsc` 0 错误通过；里程碑 A/B 本地收口，未发布。
+- [里程碑 C（G3–G5 日常体验、专注保护、桌面唤醒与堂内复习）](updates/2026/2026-12-12-growth-g3-g5-daily-loop.md)：完成内容优先微行动、海明威桥自然收尾、首课定位、今日页懒加载与快控、多目标共享时间窗、专注三点拦截、认知停车场、双轨计时、SQLite 唤醒信号与 F9 精修状态修复、随堂版本化一键提交、自然穿插与复习分流。SQLite 215 项、PostgreSQL 16 27 项、前端 Vitest 77 项与生产构建全通过，未发布；下一步进入里程碑 D（G6–G7）并可同步真机自用。
 
 ## 2026-12-12：无感学习专项
 

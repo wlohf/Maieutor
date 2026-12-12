@@ -8,6 +8,9 @@ from __future__ import annotations
 
 import hmac
 from datetime import datetime
+from hashlib import sha256
+from typing import Any
+from uuid import uuid4
 
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -32,10 +35,157 @@ from app.services.outcome_service import live_retest_question, objective_answer_
 from app.services.project_folder_service import material_matches_folder
 from app.services.review_due_count import due_reviews_where
 from app.services.review_scheduler import apply_review
+from app.utils.mutation_lock import lock_user_mutation
 from app.utils.sync import _canonical_json
+from app.utils.utc import to_utc_iso
 
 _BINDING = "review.card_source"
 _SOURCE = "first_party_outcome"
+_OPPORTUNITY_CLAIM = "review.opportunity_claimed"
+
+
+def _normalize_due_marker(due_marker: datetime | str | int | None) -> str:
+    """Normalize a due timestamp or version marker to one canonical string."""
+    if due_marker is None:
+        return "none"
+    if isinstance(due_marker, datetime):
+        return to_utc_iso(due_marker)
+    if isinstance(due_marker, str):
+        raw = due_marker.strip()
+        if not raw:
+            return "none"
+        try:
+            parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            return to_utc_iso(parsed)
+        except ValueError:
+            return raw
+    return str(due_marker)
+
+
+def _opportunity_dedupe_key(opportunity_kind: str, opportunity_id: str, due_marker: str) -> str:
+    raw = f"opp:{opportunity_kind}:{opportunity_id}:{due_marker}"
+    if len(raw) <= 160:
+        return raw
+    digest = sha256(due_marker.encode("utf-8")).hexdigest()[:32]
+    return f"opp:{opportunity_kind}:{opportunity_id}:sha256:{digest}"
+
+
+async def claim_review_opportunity_once(
+    db: AsyncSession,
+    user_id: int,
+    *,
+    opportunity_kind: str,
+    opportunity_id: int | str,
+    due_marker: datetime | str | int | None,
+    source: str,
+    attempt_id: str,
+    occurred_at: datetime | None = None,
+    receipt_data: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Serialize & claim a due review opportunity `(object, due_at/version)` at most once.
+
+    Guarantees that if ordinary scheduling AND equivalence credit both target the
+    same due opportunity, the first writer succeeds once and the second reads the
+    existing receipt without advancing the due date a second time.
+    """
+    uid = int(user_id)
+    kind = str(opportunity_kind or "").strip().lower()
+    opp_id_str = str(opportunity_id).strip()
+    if not kind or not opp_id_str:
+        raise ValueError("opportunity_kind and opportunity_id are required")
+    clean_source = str(source or "unknown").strip()[:50] or "unknown"
+    clean_attempt = str(attempt_id or "").strip()[:128]
+    if not clean_attempt:
+        raise ValueError("attempt_id is required")
+
+    marker = _normalize_due_marker(due_marker)
+    dedupe_key = _opportunity_dedupe_key(kind, opp_id_str, marker)
+
+    await lock_user_mutation(db, uid)
+
+    existing = await db.scalar(
+        select(LearningEvent)
+        .where(
+            LearningEvent.user_id == uid,
+            LearningEvent.event_type == _OPPORTUNITY_CLAIM,
+            LearningEvent.dedupe_key == dedupe_key,
+        )
+        .order_by(LearningEvent.id.asc())
+        .limit(1)
+    )
+    if existing is not None:
+        data = dict(existing.event_data or {})
+        return {
+            "claimed": False,
+            "already_claimed": True,
+            "event_id": int(existing.id),
+            "opportunity_kind": kind,
+            "opportunity_id": opportunity_id,
+            "due_marker": marker,
+            "dedupe_key": dedupe_key,
+            "claimed_by_source": data.get("source"),
+            "claimed_by_attempt_id": data.get("attempt_id"),
+            "same_attempt": str(data.get("attempt_id") or "") == clean_attempt,
+            "receipt": data,
+        }
+
+    claim_nonce = uuid4().hex
+    payload: dict[str, Any] = {
+        "opportunity_kind": kind,
+        "opportunity_id": opportunity_id,
+        "due_marker": marker,
+        "source": clean_source,
+        "attempt_id": clean_attempt,
+        "claim_nonce": claim_nonce,
+        **(receipt_data or {}),
+    }
+    created = await record_learning_event(
+        db,
+        uid,
+        _OPPORTUNITY_CLAIM,
+        source=clean_source,
+        payload=payload,
+        dedupe_key=dedupe_key,
+        occurred_at=occurred_at,
+    )
+    stored_payload = dict(created.get("payload") or {})
+    won = stored_payload.get("claim_nonce") == claim_nonce
+    return {
+        "claimed": won,
+        "already_claimed": not won,
+        "event_id": int(created["id"]),
+        "opportunity_kind": kind,
+        "opportunity_id": opportunity_id,
+        "due_marker": marker,
+        "dedupe_key": dedupe_key,
+        "claimed_by_source": stored_payload.get("source"),
+        "claimed_by_attempt_id": stored_payload.get("attempt_id"),
+        "same_attempt": str(stored_payload.get("attempt_id") or "") == clean_attempt,
+        "receipt": stored_payload,
+    }
+
+
+async def update_review_opportunity_receipt(
+    db: AsyncSession,
+    user_id: int,
+    event_id: int,
+    *,
+    updates: dict[str, Any],
+) -> dict[str, Any] | None:
+    """Attach final schedule receipt metadata (e.g. next_due_at) onto a claimed opportunity."""
+    row = await db.scalar(
+        select(LearningEvent).where(
+            LearningEvent.id == int(event_id),
+            LearningEvent.user_id == int(user_id),
+            LearningEvent.event_type == _OPPORTUNITY_CLAIM,
+        )
+    )
+    if row is None:
+        return None
+    merged = {**(row.event_data or {}), **updates}
+    row.event_data = merged
+    await db.flush()
+    return dict(merged)
 
 
 async def _scope(db, uid, material_id):
@@ -184,9 +334,21 @@ async def retest_group(db: AsyncSession, uid: int, row: OutcomeRetest, now: date
     return await due_group(db, uid, now, live["material_id"], ids[0], retest=row)
 
 
-async def _reschedule(db, uid, now, target, wrong):
+async def _reschedule(db, uid, now, target, wrong, *, attempt_marker: str = "equiv"):
     kind, field = ("review_schedule", "scheduled_date") if wrong else ("anki_card", "due_at")
     scheduled = getattr(target, field)
+    claim = await claim_review_opportunity_once(
+        db,
+        uid,
+        opportunity_kind=kind,
+        opportunity_id=int(target.id),
+        due_marker=scheduled,
+        source=_SOURCE,
+        attempt_id=f"{attempt_marker}:{kind}:{target.id}",
+        occurred_at=now,
+    )
+    if not claim["claimed"]:
+        return None
     result = apply_review(target, 4, now, due_attr=field)
     if wrong:
         target.completed_at = now
@@ -199,6 +361,17 @@ async def _reschedule(db, uid, now, target, wrong):
     receipt = await record_review_completed_event(db, uid, **common, scheduled_for=scheduled,
         effective_quality=4, next_due_at=result.due_at, scheduler=result.algorithm)
     await record_review_scheduled_event(db, uid, **common, due_at=result.due_at, reason="objective_answer")
+    await update_review_opportunity_receipt(
+        db,
+        uid,
+        int(claim["event_id"]),
+        updates={
+            "next_due_at": to_utc_iso(result.due_at),
+            "review_event_id": int(receipt["id"]),
+            "scheduler": result.algorithm,
+            "repetitions": result.repetitions,
+        },
+    )
     return receipt["id"]
 
 
@@ -214,14 +387,19 @@ async def credit_due_reviews(db: AsyncSession, uid: int, goal_id: int, source: O
         answer = assessment.response_text
         if (assessment.goal_id != goal_id or assessment.status != "passed" or assessment.response_score != 100
                 or assessment.evidence_quality != "answer_key" or assessment.answer_without_hints is not True
-                or assessment.completed_at != now):
+                or assessment.completed_at != now
+                or ref.get("answer_revealed_before_attempt") is True
+                or ref.get("hint_exposure") not in (None, "none")):
             return []
+        attempt_marker = f"retest:{assessment.id}"
     else:
         meta = assessment.assessment_meta or {}
         answer = assessment.output_text
         if (assessment.grounding != "answer_key" or assessment.score != 100 or assessment.passed is not True
-                or meta.get("assessment_status") != "objective_verified" or meta.get("hint_exposure") != "none"):
+                or meta.get("assessment_status") != "objective_verified" or meta.get("hint_exposure") != "none"
+                or meta.get("answer_revealed_before_attempt") is True):
             return []
+        attempt_marker = f"eval:{assessment.id}"
     concepts = meta.get("concept_ids") or []
     if (meta.get("flow") != FIRST_PARTY_OUTCOME or not meta.get("source_event_id") or meta.get("review_event_ids")
             or not answer or not objective_answer_matches(source.question, answer) or len(concepts) != 1
@@ -229,9 +407,13 @@ async def credit_due_reviews(db: AsyncSession, uid: int, goal_id: int, source: O
             or await _scope(db, uid, source.material_id) != goal_id):
         return []
     rows, cards, _ = await _due_items(db, uid, now, source.material_id, concepts[0], goal_id, source=source)
-    receipts = [await _reschedule(db, uid, now, review, wrong) for review, wrong in rows]
+    raw_receipts = [
+        await _reschedule(db, uid, now, review, wrong, attempt_marker=attempt_marker)
+        for review, wrong in rows
+    ]
     for card in cards:
-        receipts.append(await _reschedule(db, uid, now, card, None))
+        raw_receipts.append(await _reschedule(db, uid, now, card, None, attempt_marker=attempt_marker))
+    receipts = [r for r in raw_receipts if r is not None]
     if receipts and isinstance(assessment, OutcomeRetest):
         assessment.source_ref = {**ref, "review_event_ids": receipts}
     elif receipts:
