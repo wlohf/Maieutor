@@ -139,7 +139,10 @@ async def _new_chapter(db, uid, owned):
     materials = await db.scalars(select(Material.id).where(
         *owned, or_(Material.content.is_not(None), Material.outline_status == "scanned", Material.content_status == "failed",
                     select(Chapter.id).where(Chapter.material_id == Material.id).exists()),
-    ).order_by(Material.dynamic_roadmap_json.is_(None), Material.updated_at.desc(), Material.id.desc()))
+    # When looking for a new lesson, a personal draft must not displace its
+    # reference textbook. Explicit chapters and existing stops took priority above.
+    ).order_by(Material.dynamic_roadmap_json.is_(None), Material.doc_role == "notes",
+               Material.updated_at.desc(), Material.id.desc()))
     recovery = None
     for mid in materials:
         entry = await resolve_first_lesson_entry(db, mid, user_id=uid, progress_checked=True)

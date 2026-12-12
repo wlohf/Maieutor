@@ -164,19 +164,19 @@ async def _evidence(db: AsyncSession, user_id: int, goal_id: int, task_id: int |
     if task_id is not None:
         rows = rows.where(LearningEvent.task_id == task_id)
     scoped = rows.subquery()
-    total = await db.scalar(select(func.count(func.distinct(scoped.c.event_id))))
-    summary = {"status": "insufficient_evidence", "verified_attempts": int(total or 0), "refs": []}
-    if not total:
-        return summary, []
-
+    # An event can project to several concepts. Deduplicate before the window
+    # count, so the three references and total come from the same read.
+    events = select(scoped.c.event_id, scoped.c.event_at).distinct().subquery()
     recent = (await db.execute(
-        select(scoped.c.event_id, scoped.c.event_at).distinct()
-        .order_by(scoped.c.event_at.desc(), scoped.c.event_id.desc()).limit(3)
+        select(events.c.event_id, events.c.event_at, func.count().over().label("total"))
+        .order_by(events.c.event_at.desc(), events.c.event_id.desc()).limit(3)
     )).all()
-    summary.update(status="partial", refs=[
-        {"type": "learning_event", "id": event_id, "observed_at": to_utc_iso(moment)}
-        for event_id, moment in recent
-    ])
+    if not recent:
+        return {"status": "insufficient_evidence", "verified_attempts": 0, "refs": []}, []
+    summary = {"status": "partial", "verified_attempts": recent[0].total, "refs": [
+        {"type": "learning_event", "id": row.event_id, "observed_at": to_utc_iso(row.event_at)}
+        for row in recent
+    ]}
     ranked = select(scoped, func.row_number().over(
         partition_by=scoped.c.concept_id,
         order_by=(scoped.c.event_at.desc(), scoped.c.id.desc()),
@@ -200,8 +200,7 @@ async def _evidence(db: AsyncSession, user_id: int, goal_id: int, task_id: int |
     ]
 
 
-async def _retest(db: AsyncSession, user_id: int, goal_id: int, task_id: int | None, day, retest_id=None, *,
-                  preloaded_readiness: dict | None = None, selected: OutcomeRetest | None = None):
+async def _latest_retest(db, user_id, goal_id, task_id, retest_id):
     pending = OutcomeRetest.status.in_(_PENDING_RETESTS)
     query = (
         select(OutcomeRetest)
@@ -221,13 +220,18 @@ async def _retest(db: AsyncSession, user_id: int, goal_id: int, task_id: int | N
         query = query.where(OutcomeRetest.task_id == task_id)
     if retest_id is not None:
         query = query.where(OutcomeRetest.id == retest_id)
-    if selected and (selected.user_id != user_id or selected.goal_id != goal_id or selected.id != retest_id
-                     or (task_id and selected.task_id != task_id)):
-        raise LearningScopeNotFound
-    row = selected or await db.scalar(query.order_by(
+    return await db.scalar(query.order_by(
         case((pending, 0), else_=1), case((pending, OutcomeRetest.due_date)),
         OutcomeRetest.completed_at.desc(), OutcomeRetest.id.desc(),
     ).limit(1))
+
+
+async def _retest(db: AsyncSession, user_id: int, goal_id: int, task_id: int | None, day, retest_id=None, *,
+                  preloaded_readiness: dict | None = None, selected: OutcomeRetest | None = None):
+    if selected and (selected.user_id != user_id or selected.goal_id != goal_id or selected.id != retest_id
+                     or (task_id and selected.task_id != task_id)):
+        raise LearningScopeNotFound
+    row = selected or await _latest_retest(db, user_id, goal_id, task_id, retest_id)
     if row is None:
         return None
     status = row.status if row.status in (*_PENDING_RETESTS, "passed", "failed") else "unknown"

@@ -195,6 +195,7 @@ class NoteDiagnosisServiceTests(unittest.IsolatedAsyncioTestCase):
 
             # Surfaces in next-day learning focus starter_hooks!
             focus = await resolve_learning_focus(db, 1)
+            self.assertEqual(focus["primary_focus"]["material_id"], 10)
             hooks = focus["starter_hooks"]
             self.assertTrue(any(h.get("badge") == "来自昨日笔记的思考" for h in hooks))
             note_hook = next(h for h in hooks if h.get("badge") == "来自昨日笔记的思考")
