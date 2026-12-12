@@ -666,8 +666,11 @@ class CoachKernelTests(unittest.IsolatedAsyncioTestCase):
         )
         result = await LowMotivationSkill().generate(ctx)
         self.assertEqual(result.title, "先做最小一步")
-        self.assertIn("10分钟", result.body)
-        self.assertEqual(result.route, "/pomodoro")
+        self.assertIn("1 分钟", result.body)
+        self.assertIn("复习线性代数", result.body)
+        self.assertEqual(result.route, "/practice/1")
+        self.assertTrue(result.suggested_action["timer_optional"])
+        self.assertFalse(result.suggested_action["counts_as_verified_progress"])
 
     def test_phase2_policy_routes_emotional_and_planning_events(self):
         prefs = ({**default_coach_preferences(), "proactive_enabled": True, "proactivity_level": "medium"})
@@ -907,12 +910,12 @@ class CoachKernelTests(unittest.IsolatedAsyncioTestCase):
                 session,
                 user_id,
                 event_id=None,
-                skill_id="restart_after_interruption",
+                skill_id=FrustrationSupportSkill.id,
                 policy={"channel": "in_app_nudge", "priority": "medium", "reason": "policy_allowed"},
-                result=await LowMotivationSkill().generate(
+                result=await FrustrationSupportSkill().generate(
                     CoachSkillContext(
                         user_id=user_id,
-                        event={"event_type": "chat.low_motivation_detected", "payload": {}},
+                        event={"event_type": "chat.frustration_detected", "payload": {}},
                         snapshot={"tasks": {"today_tasks": []}, "review": {"due_review_count": 0}},
                         policy={},
                     )
