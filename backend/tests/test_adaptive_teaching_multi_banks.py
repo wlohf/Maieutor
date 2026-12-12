@@ -15,6 +15,7 @@ from test_first_party_outcome_loop import (  # noqa: F401
 )
 from app.models.question import Question
 from app.services.learning_session_context import build_learning_session_context
+from app.services.rolling_study_service import explicit_available_minutes as brief_minutes
 
 pytestmark = pytest.mark.asyncio
 
@@ -24,6 +25,35 @@ BANKS = [
     ("RAG 辨别", "Dense 与 Sparse 的作用有什么差别？", "设备 ABC-200 编号应由何种精确检索优先过滤？", "BM25", "Dense"),
     ("基础英语", "She does vs do 的形式怎么选？", "She ___ play tennis on Sunday?", "does", "do"),
 ]
+
+
+async def test_same_topic_changes_scaffolding_and_one_turn_preferences_do_not_change_ability(site):
+    bank = await seed_bank(site, title="异常分类")
+    await configure_policy(site, bank)
+    questions = await site.questions(bank)
+
+    async def move(topic):
+        async with site.sessions() as db:
+            context = await build_learning_session_context(db, 1, goal_id=bank.goal_id, task_id=bank.task_id, topic=topic)
+            return context["teaching_move"]
+
+    assert (await move("解释异常分类"))["move"] == "worked_example"
+    await verified_failure(site, bank)
+    assert (await move("解释异常分类"))["move"] == "contrastive_examples"
+    failed = await site.submit(bank, submission(questions[bank.alternate_id], answer="ValueError"))
+    assert failed.json()["score"] == 0
+    assert (await move("解释异常分类"))["move"] == "prerequisite_probe"
+    assert (await move("讲讲向量检索"))["move"] == "worked_example"
+    assert await move("今天只有十分钟，接着学") == {"move": "short_example", "questions": 0, "minutes": 10}
+    assert await move("直接回答，不要追问") == {"move": "answer_directly", "questions": 0}
+    assert await move("我太累了") == {"move": "pause", "questions": 0}
+    assert (await move("解释异常分类"))["move"] == "prerequisite_probe"
+    passed = await site.submit(bank, submission(questions[bank.initial_id], answer="B"))
+    assert passed.json()["score"] == 100
+    assert (await move("解释异常分类"))["move"] == "fade_support"
+    assert brief_minutes("只有半小时") == 30
+    assert brief_minutes("I only have 5 minutes") == 5
+    assert brief_minutes("这道题只有十分") is None
 
 
 @pytest.mark.parametrize("subject, initial, alternate, correct, wrong", BANKS, ids=[x[0] for x in BANKS])

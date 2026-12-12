@@ -22,7 +22,7 @@ from app.models.outcome import OutcomeRetest
 from app.models.progress import OutputEvaluation
 from app.services.learning_handoff_service import read_handoff, resume_pointer
 from app.services.behavior_evidence_service import resolve_analysis_time_zone
-from app.services.adaptive_teaching_service import scoped_teaching_adjustment
+from app.services.adaptive_teaching_service import is_resume_request, scoped_teaching_adjustment, teaching_move
 from app.services.learning_event_service import CanonicalEventType
 from app.services.learning_snapshot_service import count_due_reviews
 from app.services.outcome_service import ASSESSMENT_MODES, mastery_projection, policy_for, retest_readiness
@@ -269,10 +269,11 @@ async def build_learning_session_context(
     moment = to_db_utc(now) if now is not None else utc_now_db()
     with db.no_autoflush:
         primary = None
-        if not (topic or "").strip():
+        from app.services.rolling_study_service import explicit_available_minutes
+        if not (topic or "").strip() or is_resume_request(topic or "") or explicit_available_minutes(topic) is not None:
             from app.services.learning_focus_service import resolve_learning_focus
             decision = await resolve_learning_focus(db, user_id, goal_id=goal_id, task_id=task_id,
-                                                    now=moment, action_only=True)
+                                                    now=moment, topic=topic, action_only=True)
             primary = decision["primary_focus"]
         if primary and primary.get("conversation_id") and not primary["goal_id"]:
             goal, task, candidates, more_goals = None, None, [], False
@@ -299,10 +300,21 @@ async def build_learning_session_context(
         if goal is not None:
             evidence, gaps = await _evidence(db, user_id, goal.id, task_id, (topic or "").strip()[:MAX_CONTEXT_TOPIC_CHARS])
             retest = await _retest(db, user_id, goal.id, task_id, day, primary["retest_id"] if primary else None)
+            teaching_task = task_id or (task.id if task else None)
+            if primary and primary["retest_id"]:
+                teaching_task = await db.scalar(select(OutcomeRetest.task_id).where(
+                    OutcomeRetest.id == primary["retest_id"], OutcomeRetest.user_id == user_id))
             teaching_adjustment = await scoped_teaching_adjustment(
-                db, user_id, goal.id, task_id,
+                db, user_id, goal.id, teaching_task,
                 pending_remediation=(retest or {}).get("pending_remediation", 0),
             )
+        move = await teaching_move(db, user_id, goal_id=goal.id if goal else None,
+            task_id=teaching_task if goal else None, topic=topic, adjustment=teaching_adjustment, now=moment)
+        if primary and move["move"] not in {"answer_directly", "pause"}:
+            if decision["rolling_brief"]["deferred"]:
+                move = {"move": "pause", "questions": 0, "reason": "time_budget"}
+            elif primary["kind"] == "take_retest":
+                move = {"move": "independent_check", "questions": 1}
 
     snapshot = {
         "policy_version": TEACHING_POLICY_VERSION, "teaching_policy": teaching_policy_view(),
@@ -318,7 +330,7 @@ async def build_learning_session_context(
             if task else None
         ),
         "assessment_mode": assessment.mode if assessment and assessment.mode in ASSESSMENT_MODES else "goal_based",
-        "teaching_adjustment": teaching_adjustment,
+        "teaching_adjustment": teaching_adjustment, "teaching_move": move,
         "evidence_summary": evidence, "suspected_gaps": gaps, "retest": retest,
         "due_reviews": {"count": due, "scope": "account"},
         "source_status": source_status, "source_refs": refs,
@@ -329,27 +341,46 @@ async def build_learning_session_context(
     # ranking the same evidence a second time. Explicit questions retain scope.
     if primary:
         kind = primary["kind"]
-        if not candidates or primary["goal_id"] is None:
-            step = {"kind": kind}
-            if primary["retest_id"]:
-                step["retest_id"] = primary["retest_id"]
-            if kind in ("continue_task", "prepare_task", "complete_remediation"):
-                step.update(task_id=primary["task_id"], overdue=primary.get("overdue", False))
-            if kind == "resume_handoff":
-                brief = primary["handoff_summary"]
-                step.update(goal_id=primary["goal_id"], study_date=brief["study_date"])
-                if primary["goal_id"]:
-                    saved = (await read_handoff(db, user_id, primary["goal_id"]))["handoff"]
-                    if saved:
-                        snapshot["teaching_resume"] = resume_pointer(saved)
-                else:
-                    snapshot["teaching_resume"] = {**brief, "goal_id": None}
-            snapshot["recommended_next_step"] = step
-            snapshot["action_id"] = primary["action_id"]
-            snapshot["action_route"] = primary["route"]
+        step = {"kind": kind}
+        if primary["retest_id"]:
+            step["retest_id"] = primary["retest_id"]
+        if kind in ("continue_task", "prepare_task", "complete_remediation"):
+            step.update(task_id=primary["task_id"], overdue=primary.get("overdue", False))
+        if kind == "resume_handoff":
+            brief = primary["handoff_summary"]
+            step.update(goal_id=primary["goal_id"], study_date=brief["study_date"])
+            if primary["goal_id"]:
+                saved = (await read_handoff(db, user_id, primary["goal_id"]))["handoff"]
+                if saved:
+                    snapshot["teaching_resume"] = resume_pointer(saved)
+            else:
+                snapshot["teaching_resume"] = {**brief, "goal_id": None}
+        snapshot["recommended_next_step"] = step
+        snapshot["action_id"] = primary["action_id"]
+        snapshot["action_route"] = primary["route"]
+        plan = decision["rolling_brief"]
+        snapshot["lesson_plan"] = {key: plan[key] for key in ("estimated_minutes", "focus", "month", "week", "deferred")}
+    if move["move"] in {"answer_directly", "pause"} and move.get("reason") != "time_budget":
+        snapshot["recommended_next_step"] = {"kind": move["move"]}
+        snapshot.pop("action_route", None)
+        snapshot.pop("action_id", None)
+        snapshot.pop("lesson_plan", None)
+    elif (primary and "lesson_plan" in snapshot and not snapshot["lesson_plan"]["deferred"]
+          and snapshot["lesson_plan"]["estimated_minutes"] > 10 and move["questions"] > 0):
+        from app.services.note_diagnosis_service import list_active_note_probes
+        probes = await list_active_note_probes(db, user_id, limit=1, now=moment, primary=primary)
+        if probes:
+            snapshot["optional_counterexample"] = {"probe_id": probes[0].id,
+                "question": redact_sensitive_text(probes[0].socratic_probe, max_chars=140)}
     if skill:
         snapshot["skill"] = {"id": str(skill["id"])[:48], "version": int(skill.get("revision", 1))}
     # Truncate whole optional items only, keeping the JSON and mandatory references intact.
+    if len(_json_bytes(snapshot)) > MAX_CONTEXT_BYTES - 112:
+        snapshot.pop("optional_counterexample", None)
+    for key in ("week", "month", "focus"):
+        if len(_json_bytes(snapshot)) > MAX_CONTEXT_BYTES - 112 and "lesson_plan" in snapshot:
+            snapshot["lesson_plan"].pop(key, None)
+            snapshot["truncated"] = True
     for optional in (gaps, evidence["refs"], refs):
         while optional and len(_json_bytes(snapshot)) > MAX_CONTEXT_BYTES - 112:
             optional.pop()

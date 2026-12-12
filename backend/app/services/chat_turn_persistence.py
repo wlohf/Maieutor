@@ -441,6 +441,7 @@ async def enrich_streamed_chat_turn(
     turn_id: str,
     user_id: int,
     sessionmaker,
+    teaching_move: dict | None = None,
     detect_wrong_questions_fn: Optional[Callable[..., Awaitable[None]]] = None,
     create_provider_fn: Optional[Callable[..., Awaitable[Any]]] = None,
 ) -> None:
@@ -507,15 +508,23 @@ async def enrich_streamed_chat_turn(
             try:
                 from app.models.learning_event import EventType as _EVT
                 from app.services.event_tracker import EventTracker as _ET
+                from app.models.chat import ChatConversation
+                from sqlalchemy import select
 
                 _tracker = _ET(enrich_db, user_id=user_id)
+                chapter = await enrich_db.scalar(select(ChatConversation.chapter_id).where(
+                    ChatConversation.id == conversation_id, ChatConversation.user_id == user_id))
                 await _tracker.track(
                     event_type=_EVT.AI_QUESTION_ASKED,
+                    chapter_id=chapter,
+                    dedupe_key=f"chat-turn:{conversation_id}:{turn_id}" if turn_id else None,
                     event_data={
                         "conversation_id": conversation_id,
                         "message_len": len(message),
                         "reply_len": len(full_reply),
                         "chat_mode": chat_mode,
+                        **({"teaching_move": {k: teaching_move[k] for k in ("move", "concept_id", "basis_event_id")
+                                               if k in teaching_move}} if teaching_move else {}),
                     },
                     session_id=str(conversation_id),
                 )
@@ -557,6 +566,7 @@ async def persist_streamed_chat_turn(
     sessionmaker=None,
     timeline: Optional[list[dict]] = None,
     consulted: Optional[dict] = None,
+    teaching_move: dict | None = None,
     persist_once_fn: Optional[Callable[..., Awaitable[None]]] = None,
     sleep_fn: Optional[Callable[[float], Awaitable[Any]]] = None,
     enrich_fn: Optional[Callable[..., Awaitable[None]]] = None,
@@ -630,5 +640,6 @@ async def persist_streamed_chat_turn(
             turn_id=str(body.turn_id),
             user_id=int(user_id),
             sessionmaker=sessionmaker,
+            **({"teaching_move": teaching_move} if teaching_move else {}),
         ),
     )

@@ -813,6 +813,7 @@ async def _persist_streamed_chat_turn(
     sessionmaker=None,
     timeline: list[dict] | None = None,
     consulted: dict | None = None,
+    teaching_move: dict | None = None,
 ) -> Optional[asyncio.Task]:
     """Persist the recoverable part of a streamed chat turn before SSE success."""
     return await persist_streamed_chat_turn(
@@ -822,6 +823,7 @@ async def _persist_streamed_chat_turn(
         sessionmaker=sessionmaker,
         timeline=timeline,
         consulted=consulted,
+        teaching_move=teaching_move,
         persist_once_fn=_persist_streamed_chat_turn_once,
         sleep_fn=asyncio.sleep,
         enrich_fn=_enrich_streamed_chat_turn,
@@ -837,6 +839,7 @@ async def _enrich_streamed_chat_turn(
     turn_id: str,
     user_id: int,
     sessionmaker,
+    teaching_move: dict | None = None,
 ) -> None:
     """Best-effort summary, memory, reflection, mistake and event enrichment."""
     await enrich_streamed_chat_turn(
@@ -847,6 +850,7 @@ async def _enrich_streamed_chat_turn(
         turn_id=turn_id,
         user_id=user_id,
         sessionmaker=sessionmaker,
+        teaching_move=teaching_move,
         detect_wrong_questions_fn=_detect_and_create_wrong_questions,
     )
 
@@ -1603,6 +1607,8 @@ async def chat_send(
                     user_id=user_id,
                     timeline=timeline_recorder.snapshot(),
                     consulted=consulted_sources,
+                    teaching_move=next((item.content.get("teaching_move") for item in context_bundle.items
+                                        if item.source == "learning_session:shared" and isinstance(item.content, dict)), None),
                 )
                 from app.services.coach_chat_store import persist_tool_receipts
                 await persist_tool_receipts(user_id, body.conversation_id,

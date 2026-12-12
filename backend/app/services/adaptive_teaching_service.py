@@ -6,10 +6,72 @@ decision function: explicit learner confirmation is required to change plans.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 
 from sqlalchemy import select
 
+from app.models.concept import Concept
+from app.models.learner_model import LearnerEvidence
+from app.models.learning_event import LearningEvent
 from app.models.outcome import OutcomeRetest
+from app.services.learning_event_service import CanonicalEventType
+from app.services.rolling_study_service import explicit_available_minutes
+
+
+def is_resume_request(text: str) -> bool:
+    return bool(re.search(r"接着学|继续上次|上次学到哪|接下来学什么|今天学什么|从断点|^继续[吧。！!\s]*$|\b(?:resume|continue where we left off)\b", text, re.I))
+
+
+async def teaching_move(db, uid, *, goal_id, task_id, topic, adjustment, now):
+    """Choose at most one instructional move; scoped evidence never certifies a whole lesson."""
+    text = (topic or "").strip()[:240]
+    minutes = explicit_available_minutes(text)
+    if re.search(r"直接(?:给|说|告诉|回答)|只要答案|别(?:再)?(?:问|考)|不要(?:提问|追问|考我)|just (?:tell|answer)|no quiz", text, re.I):
+        return {"move": "answer_directly", "questions": 0}
+    if re.search(r"累了|先到这|不想复习|学不动|太累|先休息|too tired|stop here", text, re.I):
+        return {"move": "pause", "questions": 0}
+    if minutes == 0:
+        return {"move": "pause", "questions": 0}
+    if minutes is not None and minutes <= 10:
+        return {"move": "short_example", "questions": 0, "minutes": minutes}
+
+    facts = []
+    if goal_id:
+        query = (select(LearnerEvidence.concept_id, Concept.name, LearnerEvidence.score,
+                        LearnerEvidence.source_event_id, LearnerEvidence.source_type)
+            .join(Concept, Concept.id == LearnerEvidence.concept_id)
+            .join(LearningEvent, LearningEvent.id == LearnerEvidence.source_event_id)
+            .where(Concept.user_id == uid, LearnerEvidence.user_id == uid, LearningEvent.user_id == uid,
+                   Concept.review_status == "confirmed", LearningEvent.goal_id == goal_id,
+                   LearningEvent.event_type == CanonicalEventType.OUTCOME_OBJECTIVE_ASSESSED,
+                   LearningEvent.source == "first_party_outcome", LearnerEvidence.evidence_category == "direct",
+                   LearnerEvidence.source_type.in_(("output_evaluation", "outcome_retest")),
+                   LearnerEvidence.observed_at <= now, LearnerEvidence.payload["hint_exposure"].as_string() == "none")
+            .order_by(LearnerEvidence.observed_at.desc(), LearnerEvidence.id.desc()).limit(64))
+        if task_id is not None:
+            query = query.where(LearningEvent.task_id == task_id)
+        facts = (await db.execute(query)).all()
+    # Do not transfer a prior failure to an unrelated topic in the same course.
+    match = next((f for f in facts if len(f.name) >= 2 and f.name.casefold() in text.casefold()), None)
+    if not match and facts and (not text or is_resume_request(text)):
+        match = facts[0]
+    if match:
+        scoped = [f for f in facts if f.concept_id == match.concept_id]
+        failures = 0
+        for fact in scoped:
+            if fact.score != 0:
+                break
+            failures += 1
+        if failures:
+            move = "prerequisite_probe" if failures >= 2 else "contrastive_examples"
+        else:
+            move = "spaced_transfer" if match.source_type == "outcome_retest" else "fade_support"
+        return {"move": move, "concept_id": match.concept_id, "basis_event_id": match.source_event_id, "questions": 1}
+    if text and not is_resume_request(text):
+        return {"move": "worked_example", "questions": 1}
+    if adjustment and task_id and not facts:
+        return {"move": adjustment["method"], "questions": 1}
+    return {"move": "active_recall", "questions": 1}
 
 @dataclass(frozen=True)
 class TeachingEvidence:

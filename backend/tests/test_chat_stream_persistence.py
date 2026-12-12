@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.database import Base
 from app.models.chat import ChatConversation, ChatMessage, ChatTurn
+from app.models.learning_event import LearningEvent
 from app.models.user import User
 from app.routers.chat import ChatRequest, _persist_streamed_chat_turn
 from app.routers.chat import chat_send
@@ -110,11 +111,17 @@ class ChatStreamPersistenceTests(unittest.IsolatedAsyncioTestCase):
             full_reply="好的，我们继续。",
             user_id=user_id,
             sessionmaker=self.sessionmaker,
+            teaching_move={"move": "fade_support", "concept_id": 9, "basis_event_id": 102,
+                           "private_question": "never copy this"},
         )
         await enrichment
 
         async with self.sessionmaker() as session:
             conversation = await session.get(ChatConversation, conversation_id)
+            turn = await session.scalar(select(LearningEvent).where(LearningEvent.event_type == "ai.question.asked"))
+            self.assertEqual(turn.event_data["teaching_move"], {
+                "move": "fade_support", "concept_id": 9, "basis_event_id": 102,
+            })
             result = await session.execute(
                 select(ChatMessage).where(ChatMessage.conversation_id == conversation_id).order_by(ChatMessage.id)
             )

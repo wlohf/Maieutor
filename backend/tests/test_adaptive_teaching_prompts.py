@@ -9,6 +9,7 @@ from app.ai.prompts import EXPLAIN_PROMPT, get_prompt
 from app.models.prompt_template import PromptTemplate
 from app.routers.chat import COACH_SYSTEM_PROMPT, _resolve_materials_and_build_prompt
 from app.services.coach_persona_service import COACH_SAFETY_RULES
+from app.services.context_builder import ContextBuilder
 from scripts.coach_persona_eval_context import evaluation_account
 
 
@@ -33,6 +34,20 @@ async def test_adaptive_teaching_reaches_normal_and_coach_conversations(mode):
     assert "若当前目的是全局能力摸底" in system_prompt
     assert "安全与正确性关键点不能省略" in system_prompt
     assert "不把假设的设计说成项目已实现" in system_prompt
+
+
+@pytest.mark.asyncio
+async def test_returning_learner_uses_their_time_limit_in_real_chat_without_a_goal():
+    async with evaluation_account("zh-CN", "kind-mentor", "普通学习记录") as (db, user_id):
+        context = ContextBuilder()
+        prompt, _, _ = await _resolve_materials_and_build_prompt(
+            "今天只有十分钟，接着学", [], None, db, user_id, chat_mode="coach", context_builder=context,
+        )
+        selected = next(item for item in context.build().items if item.source == "learning_session:shared")
+        assert selected.content["teaching_move"] == {"move": "short_example", "questions": 0, "minutes": 10}
+        assert selected.content["lesson_plan"]["estimated_minutes"] <= 10
+        assert "optional_counterexample" not in selected.content
+        assert "short_example" in prompt
 
 
 @pytest.mark.asyncio
