@@ -186,15 +186,22 @@ async def test_resuming_desktop_does_not_replay_pending_pushes_or_hide_history(s
 
 async def test_stale_note_or_revoked_material_cannot_be_consumed(client, sessions):
     async with sessions.begin() as db:
-        assert len(await notes.list_active_note_probes(db, 1)) == 1
-        blocks = await intervention_blocks(db, 1, NOW, time_zone="Asia/Shanghai")
+        # The fixture has two recent learner turns. Silent preparation must not
+        # become a Today reminder until the continuous-focus window has ended.
+        protected = await intervention_blocks(db, 1, NOW, time_zone="Asia/Shanghai")
+        assert protected["note_diag"] == "focus_protected:continuous_derivation"
+        assert "concept:8" not in protected
+        assert not await notes.list_active_note_probes(db, 1, now=NOW)
+        after = NOW + timedelta(minutes=11)
+        assert len(await notes.list_active_note_probes(db, 1, now=after)) == 1
+        blocks = await intervention_blocks(db, 1, after, time_zone="Asia/Shanghai")
         assert blocks["concept:8"] == "note_candidate_selected"
         assert not policy({"task_type": "review_due", "concept_id": 8}, blocks)["should_intervene"]
-        selected = await intervention_blocks(db, 1, NOW, time_zone="Asia/Shanghai", primary={"note_id": 1})
+        selected = await intervention_blocks(db, 1, after, time_zone="Asia/Shanghai", primary={"note_id": 1})
         assert selected["concept:8"] == "primary_action_selected"
-        assert not await notes.list_active_note_probes(db, 1, primary={"material_id": 2})
+        assert not await notes.list_active_note_probes(db, 1, now=after, primary={"material_id": 2})
         (await db.get(Material, 1)).doc_role = "notes"
-        assert not await notes.list_active_note_probes(db, 1)
+        assert not await notes.list_active_note_probes(db, 1, now=after)
         (await db.get(Material, 1)).doc_role = "textbook"
         (await db.get(Note, 1)).content += "我已经修订过。"
     assert (await client.post("/api/notes/diagnosis-probes/7/surface")).status_code == 404

@@ -555,6 +555,8 @@ async def list_active_note_probes(
     if not rows:
         return []
     blocked = await intervention_blocks(db, user_id, moment, time_zone=zone, primary=primary)
+    if "note_diag" in blocked:
+        return []
     identities = await note_intents(db, user_id, {row.note_id for row, *_ in rows})
     active: list[NoteDiagnosisRecord] = []
     seen = set(blocked)
