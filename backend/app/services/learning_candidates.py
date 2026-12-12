@@ -9,6 +9,7 @@ from app.models.chat import ChatConversation
 from app.models.material import Chapter, ChapterLearningState, Material
 from app.models.question import Question, ReviewSchedule, WrongQuestion
 from app.services.review_due_count import due_reviews_where
+from app.services.review_equivalence import due_group
 from app.utils.error_safety import redact_sensitive_text
 
 
@@ -18,7 +19,7 @@ async def due_candidate(db, uid, now, material_ids=None):
     wq = WrongQuestion
     chapter_id = func.coalesce(Question.chapter_id, Chapter.id)
     valid = (select(review.id, review.item_type, review.scheduled_date, chapter_id.label("chapter_id"),
-                    Chapter.title, wq.knowledge_point, Question.content)
+                    Chapter.title, wq.knowledge_point, Question.content, Material.id.label("material_id"), wq.concept_id)
              .select_from(review)
              .outerjoin(wq, and_(review.item_type == "question", wq.id == review.item_id,
                                  wq.user_id == uid, wq.retracted_at.is_(None)))
@@ -27,11 +28,15 @@ async def due_candidate(db, uid, now, material_ids=None):
                                 Chapter.id == Question.chapter_id))
              .join(Material, Material.id == Chapter.material_id)
              .where(*due_reviews_where(uid, now), Material.user_id == uid))
-    cards = select(AnkiCard.id, AnkiCard.front, AnkiCard.due_at).where(
-        AnkiCard.user_id == uid, AnkiCard.retracted_at.is_(None), AnkiCard.due_at <= now)
+    cards = (select(AnkiCard.id, AnkiCard.front, AnkiCard.due_at, AnkiCard.concept_id,
+                    Material.id.label("material_id"))
+             .outerjoin(Chapter, Chapter.id == AnkiCard.chapter_id)
+             .outerjoin(Material, Material.id == Chapter.material_id)
+             .where(AnkiCard.user_id == uid, AnkiCard.retracted_at.is_(None), AnkiCard.due_at <= now,
+                    or_(AnkiCard.chapter_id.is_(None), Material.user_id == uid)))
     if material_ids is not None:
         valid = valid.where(Material.id.in_(material_ids))
-        cards = cards.where(AnkiCard.chapter_id.in_(select(Chapter.id).where(Chapter.material_id.in_(material_ids))))
+        cards = cards.where(Material.id.in_(material_ids))
     first = (await db.execute(valid.add_columns(func.count().over().label("total"))
                              .order_by(review.scheduled_date, review.id).limit(1))).first()
     card = (await db.execute(cards.add_columns(func.count().over().label("total"))
@@ -41,7 +46,8 @@ async def due_candidate(db, uid, now, material_ids=None):
         topic = redact_sensitive_text(card.front, max_chars=32, fallback="记忆卡")
         return {"kind": "review_due", "card_id": card.id, "title": f"复习「{topic}」",
                 "label": "复习这张卡", "reason": "先试着回忆，再对照答案。", "evidence_label": "到期记忆卡",
-                "route": f"/anki?start=1&card_id={card.id}"}, counts
+                "route": f"/anki?start=1&card_id={card.id}",
+                **await due_group(db, uid, now, card.material_id, card.concept_id, card_id=card.id)}, counts
     if first:
         topic = redact_sensitive_text(first.knowledge_point or first.content or first.title, max_chars=32, fallback="本节内容")
         stop = await db.scalar(select(ChapterLearningState.current_stop_point).where(
@@ -50,7 +56,8 @@ async def due_candidate(db, uid, now, material_ids=None):
         return {"kind": "review_due", "review_id": first.id, "chapter_id": first.chapter_id,
                 "title": f"复习「{topic}」", "label": "用 3 分钟完成复测", "evidence_label": "到期复习",
                 "reason": why + "先回想知识脉络，再试一道换情境练习。",
-                "route": f"/review?start=1&task_id={first.id}"}, counts
+                "route": f"/review?start=1&task_id={first.id}",
+                **await due_group(db, uid, now, first.material_id, first.concept_id, review_id=first.id)}, counts
     return None, counts
 
 

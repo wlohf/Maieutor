@@ -21,7 +21,11 @@ from app.services.outcome_question_service import (
     FIRST_PARTY_OUTCOME, OBJECTIVE_QUESTION_TYPES, OBJECTIVE_SCORING_VERSION, OutcomeQuestion, outcome_questions,
     question_concepts, retest_question,
 )
-from app.services.outcome_service import objective_answer_aliases, objective_answer_matches, policy_for, schedule_bounded_remediation
+from app.services.outcome_service import (
+    live_retest_question, objective_answer_aliases, objective_answer_matches, policy_for,
+    retest_readiness, schedule_bounded_remediation,
+)
+from app.services.review_equivalence import credit_due_reviews
 from app.utils.sync import _canonical_json
 from app.utils.utc import utc_now_db
 
@@ -47,11 +51,57 @@ def _rule_score(source: OutcomeQuestion | None, answer_text: str, hint_exposure:
     return 100 if correct else 0
 
 
+async def _matching_retest(db, uid, goal, task, policy, source, concepts):
+    """Validate before inserting the answer: a previously exposed variant is ineligible."""
+    if len(concepts) != 1 or not policy:
+        return None
+    row = await db.scalar(select(OutcomeRetest).where(
+        OutcomeRetest.user_id == uid, OutcomeRetest.goal_id == goal.id, OutcomeRetest.task_id == task.id,
+        OutcomeRetest.mode == policy.mode, OutcomeRetest.status == "scheduled",
+        OutcomeRetest.question_id == source.question.id, OutcomeRetest.completed_at.is_(None),
+        OutcomeRetest.response_text.is_(None), OutcomeRetest.response_score.is_(None),
+        OutcomeRetest.answer_without_hints.is_(None), OutcomeRetest.linked_evaluation_id.is_(None),
+        OutcomeRetest.evidence_quality.is_(None), OutcomeRetest.evidence_kind.is_(None),
+    ).order_by(OutcomeRetest.id).limit(1).with_for_update().execution_options(populate_existing=True))
+    if row is None:
+        return None
+    # The focus resolver hides older commitments after a newer cycle closed.
+    # Do not reopen one through the ordinary-practice endpoint either.
+    closed = await db.scalar(select(OutcomeRetest.id).where(
+        OutcomeRetest.user_id == uid, OutcomeRetest.goal_id == goal.id, OutcomeRetest.task_id == task.id,
+        OutcomeRetest.status.in_(("passed", "failed", "skipped")),
+        (OutcomeRetest.created_at > row.created_at) |
+        ((OutcomeRetest.created_at == row.created_at) & (OutcomeRetest.id > row.id)),
+    ).limit(1))
+    if closed:
+        return None
+    ref = row.source_ref or {}
+    if (not isinstance(ref, dict) or ref.get("flow") != FIRST_PARTY_OUTCOME or ref.get("concept_ids") != concepts
+            or ref.get("source_event_id") is not None or ref.get("options") != source.public_options
+            or any(ref.get(key) != value for key, value in source.reference().items())
+            or not (await retest_readiness(db, row))["ready"] or not await live_retest_question(db, row)):
+        return None
+    return row
+
+
+async def _spend_reviews(db, uid, goal, source, assessment, now):
+    # A broken legacy schedule must not roll back an already graded answer.
+    try:
+        async with db.begin_nested():
+            return await credit_due_reviews(db, uid, goal.id, source, assessment, now)
+    except Exception as exc:
+        logger.warning("Equivalent review deferred user=%s question=%s reason=%s",
+                       uid, source.question.id, type(exc).__name__)
+        return []
+
+
 async def submit_attempt(
     db: AsyncSession, user_id: int, task: Task, goal: Goal, *,
     attempt_id: str, question_ref: dict | None, answer_text: str, hint_exposure: str,
 ) -> OutputEvaluation:
     """Caller holds the user mutation lock. Store the first original answer."""
+    if goal.user_id != user_id or task.goal_id != goal.id:
+        raise HTTPException(404, "该任务不存在")
     policy = await policy_for(db, user_id, goal.id)
     source = None
     if question_ref is not None:
@@ -73,7 +123,9 @@ async def submit_attempt(
         previous_ref = existing_attempt.source_ref or {}
         same_question = (previous_ref.get("question_id") if isinstance(previous_ref, dict) else None) == (
             question_ref.get("question_id") if question_ref else None)
-        if same_question and (existing_attempt.output_text or "").strip() == answer_text.strip():
+        if (existing_attempt.task_id == task.id and same_question
+                and (question_ref is None or previous_ref.get("revision") == question_ref["revision"])
+                and (existing_attempt.output_text or "").strip() == answer_text.strip()):
             return existing_attempt
         raise HTTPException(409, "作答编号已用于另一份评价")
 
@@ -95,6 +147,24 @@ async def submit_attempt(
     spellings = {answer_text.strip()}
     if source is not None and source.question.question_type in OBJECTIVE_QUESTION_TYPES:
         spellings = objective_answer_aliases(source.question, answer_text)
+    # An answer that itself closed the cycle must still dedupe under a fresh
+    # transport UUID. A different question can start a genuine new cycle.
+    if (source and latest_retest and latest_retest.question_id == source.question.id
+            and latest_retest.goal_id == goal.id
+            and (latest_retest.source_ref or {}).get("flow") == FIRST_PARTY_OUTCOME
+            and (latest_retest.source_ref or {}).get("revision") == source.revision
+            and spellings.intersection(objective_answer_aliases(source.question, latest_retest.response_text or ""))):
+        if latest_retest.linked_evaluation_id is None:
+            # A formal submission won a concurrent race against this practice
+            # page. There is no OutputEvaluation for its answer to return.
+            if latest_retest.completed_at.date() == utc_now_db().date():
+                raise HTTPException(409, "本题已作为今日复测提交，请查看复测结果")
+        else:
+            linked = await db.scalar(select(OutputEvaluation).where(
+                OutputEvaluation.id == latest_retest.linked_evaluation_id,
+                OutputEvaluation.user_id == user_id, OutputEvaluation.task_id == task.id))
+            if linked and (linked.assessment_meta or {}).get("credited_retest_id") == latest_retest.id:
+                return linked
     if after_failed_retest_id is not None:
         identity["after_failed_retest_id"] = after_failed_retest_id
     if after_passed_retest_id is not None:
@@ -123,6 +193,10 @@ async def submit_attempt(
     # Pin the scope for a later independent variant even when today's answer
     # needed help. This mapping alone must not create a verdict or evidence.
     concepts = await question_concepts(db, user_id, source) if source and source.has_answer_key else []
+    active = goal.status == "active"
+    submitted_at = utc_now_db()
+    matched = await _matching_retest(db, user_id, goal, task, policy, source, concepts) if (
+        active and score is not None) else None
     concept_results = []
     if concepts and score is not None:
         labels = await db.execute(select(Concept.id, Concept.name).where(
@@ -164,7 +238,21 @@ async def submit_attempt(
     db.add(evaluation)
     await db.flush()
     if score is not None:
-        await _record_outcome_event(db, user_id, goal.id, evaluation)
+        if matched is None:
+            await _record_outcome_event(db, user_id, goal.id, evaluation)
+        else:
+            # Link the exact same fact instead of projecting another answer.
+            matched.linked_evaluation_id = evaluation.id
+            matched.response_text = answer_text
+            matched.answer_without_hints = True
+            matched.completed_at = submitted_at
+            _set_objective_verdict(matched, score)
+            original = await db.get(OutputEvaluation, matched.evaluation_id)
+            await _record_outcome_event(db, user_id, goal.id, original, retest=matched)
+            evaluation.assessment_meta = {**evaluation.assessment_meta, "credited_retest_id": matched.id,
+                                          "source_event_id": matched.source_ref["source_event_id"]}
+        if active and score == 100:
+            await _spend_reviews(db, user_id, goal, source, matched or evaluation, submitted_at)
     should_auto_schedule = policy.auto_schedule if policy is not None else True
     if (score == 0 or hint_exposure == "assisted") and should_auto_schedule:
         try:
@@ -181,12 +269,32 @@ async def submit_attempt(
     return evaluation
 
 
+def _set_objective_verdict(retest, score):
+    retest.response_score = score
+    retest.status = "passed" if score == 100 else "failed"
+    retest.evidence_kind = "objective_exam"
+    retest.evidence_quality = "answer_key"
+    retest.source_ref = {**retest.source_ref, "scoring_version": OBJECTIVE_SCORING_VERSION}
+
+
 async def submit_first_party_retest(
     db: AsyncSession, user_id: int, task: Task, goal: Goal, evaluation: OutputEvaluation,
     retest: OutcomeRetest, *,
     answer_text: str, without_hints: bool, question_ref: dict | None, question_text: str | None,
 ) -> None:
     """Validate the pinned source and record a separate retest fact."""
+    if (goal.user_id != user_id or task.goal_id != goal.id or retest.user_id != user_id
+            or retest.task_id != task.id or retest.goal_id != goal.id or evaluation.user_id != user_id
+            or evaluation.task_id != task.id or retest.evaluation_id != evaluation.id
+            or (evaluation.assessment_meta or {}).get("flow") != FIRST_PARTY_OUTCOME
+            or (retest.source_ref or {}).get("flow") != FIRST_PARTY_OUTCOME):
+        raise HTTPException(404, "复测所属任务不存在")
+    if (retest.status not in ("scheduled", "needs_question") or retest.response_text is not None
+            or retest.completed_at is not None or retest.response_score is not None
+            or retest.answer_without_hints is not None or retest.evidence_quality is not None
+            or retest.evidence_kind is not None or (retest.source_ref or {}).get("source_event_id") is not None
+            or retest.linked_evaluation_id is not None or not (await retest_readiness(db, retest))["ready"]):
+        raise HTTPException(409, "本次复测尚未开放或已作答")
     policy = await policy_for(db, user_id, goal.id)
     source = None
     reference = retest.source_ref
@@ -235,11 +343,10 @@ async def submit_first_party_retest(
         retest.evidence_kind = "source_question" if source is not None else "learner_provided"
         retest.evidence_quality = "unverified"
         return
-    retest.status = "passed" if score == 100 else "failed"
-    retest.evidence_kind = "objective_exam"
-    retest.evidence_quality = "answer_key"
-    retest.source_ref = {**reference, "scoring_version": OBJECTIVE_SCORING_VERSION}
+    _set_objective_verdict(retest, score)
     await _record_outcome_event(db, user_id, goal.id, evaluation, retest=retest)
+    if score == 100 and goal.status == "active":
+        await _spend_reviews(db, user_id, goal, source, retest, retest.completed_at)
 
 
 async def _record_outcome_event(

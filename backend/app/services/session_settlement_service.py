@@ -55,6 +55,19 @@ _EXPLICIT_SELF_REPORT_RE = re.compile(
     re.IGNORECASE,
 )
 
+_FOLLOWUP_RE = re.compile(
+    r"[?？]|好奇|想知道|想了解|请问|为什么|为何|怎么|如何|是什么|什么是|能否|能不能|举个例子|能.*吗|"
+    r"(?:讲讲|解释|介绍|展开|再说|说说|补充|聊聊)|\b(?:curious|wondering|why|what|how|explain|tell me)\b",
+    re.IGNORECASE,
+)
+
+
+def _gap_evidence(ids, user_messages):
+    """An assistant's diagnosis or one curious question is not a durable gap."""
+    turns = [user_messages[mid] for mid in ids if mid in user_messages]
+    return bool(turns) and (len(turns) > 1 or _EXPLICIT_SELF_REPORT_RE.search(turns[0])
+                            or not _FOLLOWUP_RE.search(turns[0]))
+
 
 class SettledCardCandidate(BaseModel):
     front: str = Field(min_length=2, max_length=600)
@@ -435,6 +448,7 @@ async def settle_conversation_session(
         for r in raw_rows
     ]
     valid_msg_ids = {int(r.id) for r in raw_snapshots}
+    user_messages = {r.id: r.content for r in raw_snapshots if r.role == "user"}
     latest_msg_id = int(raw_snapshots[-1].id)
     latest_msg_at = raw_snapshots[-1].created_at
 
@@ -469,7 +483,8 @@ async def settle_conversation_session(
         if c.retracted_at is not None
     ]
     existing_card_norms = {_normalize_topic(c.front) for c in existing_cards if c.front}
-    retractable_card_ids = {int(c.id) for c in existing_cards if c.retracted_at is None}
+    retractable_card_ids = {c.id: c.sync_version for c in existing_cards if c.retracted_at is None
+                            and c.source_conversation_id == conversation_id and c.source == "ai"}
 
     # Load existing active & retracted wrong questions for this conversation / chapter
     wq_stmt = (
@@ -505,7 +520,8 @@ async def settle_conversation_session(
     existing_wq_norms = {
         _normalize_topic(q.content or wq.knowledge_point or "") for wq, q in existing_wqs
     }
-    retractable_wq_ids = {int(wq.id) for wq, _ in existing_wqs if wq.retracted_at is None}
+    retractable_wq_ids = {wq.id: wq.sync_version for wq, _ in existing_wqs if wq.retracted_at is None
+                          and wq.source_conversation_id == conversation_id}
 
     locale = await user_locale(db, user_id)
     if provider is None:
@@ -608,6 +624,19 @@ async def settle_conversation_session(
     if conv_locked is None:
         return {"status": "missing"}
 
+    # A retry or a concurrent settlement may have moved the watermark during
+    # model I/O. Never apply a partial overlap or stale retractions.
+    summary_locked = await db.scalar(select(ConversationSummary).where(
+        ConversationSummary.user_id == user_id, ConversationSummary.conversation_id == conversation_id,
+    ).execution_options(populate_existing=True))
+    current = int(summary_locked.settled_until_message_id or 0) if summary_locked else 0
+    if (current != prev_watermark or conv_locked.is_archived or conv_locked.chapter_id != chapter_id
+            or conv_locked.material_id != material_id):
+        return {"status": "nothing_to_settle", "conversation_id": conversation_id,
+                "settled_until_message_id": current, "scanned_messages": 0, "created_cards": [],
+                "created_wrong_questions": [], "retracted_card_ids": [], "retracted_wrong_question_ids": [],
+                "summary_note": ""}
+
     now = utc_now_db()
 
     # 1. Execute retroactive retractions (only for active cards/WQs in allowed scope)
@@ -626,6 +655,8 @@ async def settle_conversation_session(
             ).all()
         )
         for card in rows_to_retract:
+            if card.sync_version != retractable_card_ids[card.id]:
+                continue
             card.retracted_at = now
             note_suffix = f"[会话后续澄清自动撤回: {retract_reason}]" if retract_reason else "[会话后续澄清自动撤回]"
             card.note = f"{card.note}\n{note_suffix}".strip() if card.note else note_suffix
@@ -646,6 +677,8 @@ async def settle_conversation_session(
             ).all()
         )
         for wq in wq_rows_to_retract:
+            if wq.sync_version != retractable_wq_ids[wq.id]:
+                continue
             wq.retracted_at = now
             applied_retract_wqs.append(int(wq.id))
         if applied_retract_wqs:
@@ -680,7 +713,7 @@ async def settle_conversation_session(
         if remaining_budget <= 0:
             break
         ev_ids = sorted({int(mid) for mid in cand.evidence_message_ids if int(mid) in valid_msg_ids})
-        if not ev_ids:
+        if not _gap_evidence(ev_ids, user_messages):
             continue
         if _is_duplicate_topic(cand.front, seen_card_norms):
             continue
@@ -719,7 +752,7 @@ async def settle_conversation_session(
         if remaining_budget <= 0:
             break
         ev_ids = sorted({int(mid) for mid in cand.evidence_message_ids if int(mid) in valid_msg_ids})
-        if not ev_ids:
+        if not _gap_evidence(ev_ids, user_messages):
             continue
         if chapter_id is not None:
             if _is_duplicate_topic(cand.content, seen_wq_norms):
@@ -810,14 +843,6 @@ async def settle_conversation_session(
             remaining_budget -= 1
 
     # 4. Advance independent settled_until_message_id watermark (never clobbering covers_until/digest_until)
-    summary_locked = await db.scalar(
-        select(ConversationSummary)
-        .where(
-            ConversationSummary.user_id == user_id,
-            ConversationSummary.conversation_id == conversation_id,
-        )
-        .execution_options(populate_existing=True)
-    )
     if summary_locked is None:
         summary_locked = ConversationSummary(
             user_id=user_id,

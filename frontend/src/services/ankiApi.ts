@@ -39,6 +39,7 @@ export async function listAnkiCards(scope: 'due' | 'all' = 'due', limit = 50): P
 export async function createAnkiCard(data: {
   front: string
   back: string
+  wrong_question_id?: number
   category?: string
   tags?: string
   note?: string

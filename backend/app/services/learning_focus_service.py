@@ -294,6 +294,8 @@ async def resolve_learning_focus(db: AsyncSession, user_id: int, *, goal_id: int
                         primary.update(task_id=pending.id, overdue=bool(pending.planned_date and pending.planned_date < day),
                                        title=_label(pending.title), reason="先补上这个知识点，再独立复测。")
                 if kind == "take_retest":
+                    from app.services.review_equivalence import retest_group
+                    primary.update(await retest_group(db, user_id, chosen, moment))
                     primary["route"] = (primary["route"] + f"&retest_id={chosen.id}"
                         if (chosen.source_ref or {}).get("flow") == "first_party_outcome_v1"
                         else f"/roadmap?goal_id={goal.id}&retest_id={chosen.id}")

@@ -23,6 +23,8 @@ async def resolve_today_primary_action(db: AsyncSession, user_id: int, *, now: d
         display = "next_roadmap_step"
     meta = {k: focus[k] for k in ("task_id", "retest_id", "goal_id", "review_id", "card_id", "chapter_id",
                                   "material_id", "conversation_id") if focus.get(k) is not None}
+    if focus.get("review_group"):
+        meta["review_group"] = focus["review_group"]
     return {"primary_action": {
         "kind": display, "badge": focus["evidence_label"] or "快速开始", "title": focus["title"],
         "handoff": focus["reason"], "cta": focus["label"], "route": focus["route"],

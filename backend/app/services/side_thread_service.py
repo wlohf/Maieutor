@@ -17,6 +17,7 @@ from app.models.ai_model_preference import AIToolRouterSetting
 from app.models.anki import AnkiCard
 from app.models.side_thread import ChatSideThread
 from app.utils.async_cleanup import close_stream
+from app.utils.mutation_lock import lock_user_mutation
 from app.utils.prompt_safety import wrap_untrusted_context
 from app.utils.utc import to_utc_iso, utc_now_db
 
@@ -360,21 +361,33 @@ async def convert_side_thread_to_anki(
     tags: str | None = None,
 ) -> tuple[AnkiCard, bool]:
     """Explicitly convert a distilled side thread into an owned AnkiCard (idempotent)."""
-    if thread.anki_card_id is not None:
-        existing = await db.scalar(
-            select(AnkiCard).where(AnkiCard.id == thread.anki_card_id, AnkiCard.user_id == user_id)
-        )
-        if existing is not None:
-            return existing, False
+    if thread.user_id != user_id:
+        raise ValueError("追问不存在")
 
     has_messages = isinstance(thread.messages_json, list) and len(thread.messages_json) > 0
-    if front is None and back is None and has_messages and (
+    if thread.anki_card_id is None and front is None and back is None and has_messages and (
         thread.distill_model == "rules_fallback"
         or not (thread.review_prompt or "").strip()
         or not (thread.review_answer or "").strip()
     ):
         requested = thread.status if thread.status in ("resolved", "needs_review") else "resolved"
         await distill_side_thread(db, user_id, thread, requested_status=requested)
+
+    # Serialize only the write phase. A stale tab may have read an empty link
+    # before another conversion committed; re-read it under the owner lock.
+    await lock_user_mutation(db, user_id)
+    thread = await db.scalar(select(ChatSideThread).where(
+        ChatSideThread.user_id == user_id, ChatSideThread.id == thread.id,
+    ).with_for_update().execution_options(populate_existing=True))
+    if thread is None:
+        raise ValueError("追问不存在")
+    if thread.anki_card_id is not None:
+        existing = await db.scalar(
+            select(AnkiCard).where(AnkiCard.id == thread.anki_card_id, AnkiCard.user_id == user_id)
+        )
+        if existing is not None:
+            return existing, False
+        raise ValueError("关联卡片不存在")
 
     card_front = (front or thread.review_prompt or f"解释概念：{_short_term(thread.term)}").strip()
     card_back = (back or thread.review_answer or thread.resolution_summary or "").strip()

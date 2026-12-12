@@ -479,6 +479,7 @@ function WrongItem({
       onSelect: async () => {
         const card = await createAnkiCard({
           front: item.content,
+          wrong_question_id: item.id,
           back: cardBack(item),
           tags: ['错题', item.knowledge_point ?? ''].filter(Boolean).join(','),
           note: item.chapter_title && !['未分类', 'Uncategorized'].includes(item.chapter_title) ? item.chapter_title : undefined,

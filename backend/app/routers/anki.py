@@ -51,6 +51,7 @@ class AnkiCardCreate(BaseModel):
     category: Optional[str] = None
     tags: Optional[str] = None
     note: Optional[str] = None
+    wrong_question_id: int | None = Field(None, ge=1, le=2147483647)
 
 
 class AnkiCardReview(BaseModel):
@@ -157,7 +158,8 @@ async def create_card(
 ):
     operation = await begin_idempotent_operation(
         db, user_id=int(current_user.id), idempotency_key=idempotency_key,
-        method="POST", path="/api/anki/cards", body=body.dict(),
+        method="POST", path="/api/anki/cards", body=body.model_dump(
+            exclude={"wrong_question_id"} if body.wrong_question_id is None else set()),
     )
     if operation.replay is not None:
         return operation.replay
@@ -182,9 +184,16 @@ async def create_card(
         ease_factor=250,
         repetitions=0,
     )
+    binding = None
+    if body.wrong_question_id:
+        from app.services.card_origin import resolve_bank_card
+        binding = await resolve_bank_card(db, int(current_user.id), body.wrong_question_id, card)
     db.add(card)
     await db.flush()
     await db.refresh(card)
+    if binding:
+        from app.services.review_equivalence import pin_question_card
+        await pin_question_card(db, int(current_user.id), card_id=card.id, **binding)
     await record_review_scheduled_event(
         db,
         int(current_user.id),

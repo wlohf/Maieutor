@@ -547,6 +547,28 @@ async def test_without_distinct_question_retest_requires_source(site, bank, cloc
     assert len(items) == 1
 
 
+async def test_wrong_book_card_is_bound_only_by_the_owned_live_question(site, bank, clock):
+    from app.models.anki import AnkiCard
+    async with site.sessions.begin() as db:
+        wrong = WrongQuestion(user_id=1, question_id=bank.alternate_id, concept_id=bank.concept_id)
+        db.add(wrong)
+        await db.flush()
+        question = await db.get(Question, bank.alternate_id)
+        body = {"wrong_question_id": wrong.id, "front": question.content, "back": question.answer, "tags": "mistake"}
+    exact = await site.request("POST", "/api/anki/cards", json=body)
+    assert exact.status_code == 200, exact.text
+    assert exact.json()["concept_id"] == bank.concept_id
+    custom = await site.request("POST", "/api/anki/cards", json={**body, "back": "my own interpretation"})
+    assert custom.json()["concept_id"] is None
+    source = (await site.questions(bank))[bank.alternate_id]
+    clock.advance(2)
+    response = await site.submit(bank, submission(source, answer="TypeError"))
+    assert response.status_code == 200, response.text
+    async with site.sessions() as db:
+        assert (await db.get(AnkiCard, exact.json()["id"])).repetitions == 1
+        assert (await db.get(AnkiCard, custom.json()["id"])).repetitions == 0
+
+
 async def test_skipped_retest_rejects_a_stale_page_submission(site, bank, clock):
     original = await verified_failure(site, bank)
     plan = await site.remediate(original["evaluation_id"])
