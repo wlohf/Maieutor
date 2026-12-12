@@ -10,7 +10,7 @@ import logging
 import re
 from typing import Any, Callable, Optional
 
-from sqlalchemy import desc, func, select
+from sqlalchemy import desc, func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.base import close_provider_safely
@@ -402,6 +402,7 @@ async def resolve_handoff_scope(
 
 
 async def handoff_material_ids(db, uid, goal):
+    """Teaching scope only. A shared exam bank must not import unrelated chats or notes."""
     goals = (await db.scalars(_active_handoff_goals(uid))).all()
     if not any(g.id == goal.id for g in goals):
         raise HandoffError(404, "Goal not found")
@@ -414,6 +415,24 @@ async def handoff_material_ids(db, uid, goal):
         materials = materials.where(Material.id == goal.material_id)
     return [mid for mid, title in await db.execute(materials)
             if (owner := _handoff_material_goal(goals, mid, title)) and owner.id == goal.id]
+
+
+def assessment_bank_chapters(uid: int, goal_id: int):
+    """Owned (material, chapter) pairs for objective answers explicitly linked to this goal."""
+    from app.models.material import Chapter, Material
+    from app.models.outcome import GoalOutcomePolicy
+
+    return (select(Material.id, Chapter.id).select_from(GoalOutcomePolicy)
+            .join(Material, Material.id == GoalOutcomePolicy.source_material_id)
+            .join(Chapter, Chapter.material_id == Material.id)
+            .where(GoalOutcomePolicy.user_id == uid, GoalOutcomePolicy.goal_id == goal_id,
+                   Material.user_id == uid))
+
+
+def _bank_source_matches(row, event):
+    ref = row.source_ref or {}
+    return (ref.get("type") == "goal_question_bank" and ref.get("material_id") == event.material_id
+            and ref.get("chapter_id") == event.chapter_id and bool(ref.get("revision")))
 
 
 def _answer_text(value):
@@ -447,7 +466,8 @@ async def verified_answer_time(db, event):
                 OutcomeRetest.id == data["retest_id"], OutcomeRetest.user_id == event.user_id,
                 OutcomeRetest.task_id == event.task_id, OutcomeRetest.goal_id == event.goal_id,
                 OutcomeRetest.evaluation_id == data["evaluation_id"], OutcomeRetest.status.in_(("passed", "failed"))))
-            if (not row or not _answer_text(row.response_text) or event.dedupe_key != f"retest:{row.id}"
+            if (not row or not _bank_source_matches(row, event) or not _answer_text(row.response_text)
+                    or event.dedupe_key != f"retest:{row.id}"
                     or (row.source_ref or {}).get("source_event_id") not in (None, event.id)):
                 return None
             return row.completed_at
@@ -459,7 +479,8 @@ async def verified_answer_time(db, event):
             return None
         meta = row.assessment_meta or {}
         if source == "first_party_outcome" and (
-            event.dedupe_key != f"evaluation:{row.id}" or meta.get("source_event_id") not in (None, event.id)
+            not _bank_source_matches(row, event) or event.dedupe_key != f"evaluation:{row.id}"
+            or meta.get("source_event_id") not in (None, event.id)
             or meta.get("assessment_status") != "objective_verified"
         ):
             return None
@@ -510,7 +531,13 @@ async def _answer_checkpoint(db, uid, goal, source_ids, chapter_ids, material_id
     chat = Event.source.in_(("coach_chat", "coach_practice_feedback"))
     linked = chat & conversation.in_(source_ids)
     goal_scope = Event.goal_id == goal.id if goal else Event.goal_id.is_(None)
+    allowed_source = (or_(Event.chapter_id.is_(None), Event.chapter_id.in_(chapter_ids))
+                      & or_(Event.material_id.is_(None), Event.material_id.in_(material_ids)))
     if goal:
+        allowed_source |= (goal_scope & (Task.goal_id == goal.id)
+                           & (Event.event_type == "outcome.objective_assessed")
+                           & (Event.source == "first_party_outcome")
+                           & tuple_(Event.material_id, Event.chapter_id).in_(assessment_bank_chapters(uid, goal.id)))
         scoped = (goal_scope & ~chat) | (linked & or_(goal_scope, Event.goal_id.is_(None))) | (
             (Event.source == "chapter_quiz") & Event.goal_id.is_(None) & Event.chapter_id.in_(chapter_ids))
     else:
@@ -518,8 +545,7 @@ async def _answer_checkpoint(db, uid, goal, source_ids, chapter_ids, material_id
     stmt = select(Event, Task.title).outerjoin(Task, Task.id == Event.task_id).where(
         Event.user_id == uid, Event.timestamp >= start, Event.timestamp < end,
         Event.event_type.in_(("practice.answered", "task.evaluated", "outcome.objective_assessed")), scoped,
-        or_(Event.chapter_id.is_(None), Event.chapter_id.in_(chapter_ids)),
-        or_(Event.material_id.is_(None), Event.material_id.in_(material_ids)),
+        allowed_source,
         or_(Event.task_id.is_(None), Task.goal_id == (goal.id if goal else None)),
     ).order_by(Event.timestamp.desc(), Event.id.desc()).limit(6)
     if event_id is not None:
@@ -658,12 +684,19 @@ async def _collect_daily_study_evidence(
                    StudySession.ended_at >= start, StudySession.ended_at < end)
             .order_by(StudySession.ended_at.desc(), StudySession.id.desc()).limit(4)
         )).all()
+        from app.services.outcome_question_service import FIRST_PARTY_OUTCOME
+        bank_evaluation = (
+            (OutputEvaluation.assessment_meta["flow"].as_string() == FIRST_PARTY_OUTCOME)
+            & (OutputEvaluation.assessment_meta["assessment_status"].as_string() == "objective_verified")
+            & tuple_(OutputEvaluation.material_id, OutputEvaluation.chapter_id).in_(
+                assessment_bank_chapters(uid, goal.id))
+        )
         eval_rows = (await db.execute(
             select(OutputEvaluation.id, OutputEvaluation.passed, Task.title)
             .join(Task, Task.id == OutputEvaluation.task_id)
             .where(task_scope, OutputEvaluation.user_id == uid,
-                   or_(OutputEvaluation.material_id.is_(None), OutputEvaluation.material_id.in_(material_ids)),
-                   or_(OutputEvaluation.chapter_id.is_(None), OutputEvaluation.chapter_id.in_(chapter_ids)),
+                   bank_evaluation | (or_(OutputEvaluation.material_id.is_(None), OutputEvaluation.material_id.in_(material_ids))
+                                      & or_(OutputEvaluation.chapter_id.is_(None), OutputEvaluation.chapter_id.in_(chapter_ids))),
                    OutputEvaluation.created_at >= start, OutputEvaluation.created_at < end)
             .order_by(OutputEvaluation.created_at.desc(), OutputEvaluation.id.desc()).limit(4)
         )).all()

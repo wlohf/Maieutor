@@ -32,7 +32,7 @@ printf '[BETA QA] Memory, Coach, retrieval, SiliconFlow mock and consent regress
     --tb=short
 )
 learning_gates=(first_party_outcome_loop shared_learning_session_context adaptive_teaching_multi_banks
-  growth12_user_path_review growth12_classroom_entry g2_c10_snapshot_queries)
+  growth12_user_path_review growth12_classroom_entry handoff_action_wiring g2_c10_snapshot_queries)
 for dialect in sqlite postgresql; do
   printf '[BETA QA] Disposable %s migrations, learning loop and growth 1.2 gates\n' "$dialect"
   bash scripts/qa_v21_database.sh "$dialect" "${learning_gates[@]}"

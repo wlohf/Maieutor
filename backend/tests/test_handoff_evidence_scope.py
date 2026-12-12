@@ -10,6 +10,7 @@ from app.models.chat import ChatConversation, ChatMessage
 from app.models.goal import Goal, Task
 from app.models.material import Chapter, ChapterLearningState, Material
 from app.models.memory import ConversationSummary
+from app.models.outcome import GoalOutcomePolicy
 from app.models.progress import OutputEvaluation
 from app.models.question import Question, WrongQuestion
 from app.models.session import StudySession
@@ -26,7 +27,7 @@ class HandoffEvidenceScopeTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         engine = create_async_engine("sqlite+aiosqlite:///:memory:")
         self.addAsyncCleanup(engine.dispose)
-        models = (User, Material, Chapter, ChapterLearningState, ChatConversation, ChatMessage,
+        models = (User, Material, Chapter, ChapterLearningState, ChatConversation, ChatMessage, GoalOutcomePolicy,
                   ConversationSummary, Goal, Task, StudySession, OutputEvaluation, AnkiCard, Question, WrongQuestion)
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all, tables=[m.__table__ for m in models])

@@ -20,7 +20,9 @@ from app.models.outcome import GoalOutcomePolicy, OutcomeRetest
 from app.models.material import Chapter, Material
 from app.models.question import Question
 from app.models.concept import Concept, ConceptLink
-from app.services.outcome_question_service import OBJECTIVE_QUESTION_TYPES, _OBJECTIVE_MODES
+from app.services.outcome_question_service import (
+    OBJECTIVE_QUESTION_TYPES, _OBJECTIVE_MODES, assessment_chapter_id, scoped_question_chapter,
+)
 from app.services.outcome_question_service import FIRST_PARTY_OUTCOME, outcome_question_revision, retest_question
 from app.utils.utc import utc_today
 
@@ -84,8 +86,9 @@ async def _select_distinct_source_question(
         .where(Question.user_id == uid, Material.user_id == uid, Material.id == material_id,
                Question.answer.is_not(None), Question.answer != "")
     )
-    if task.chapter_id:
-        query = query.where(Question.chapter_id == task.chapter_id)
+    chapter_id = await scoped_question_chapter(db, uid, task, goal, policy)
+    if chapter_id:
+        query = query.where(Question.chapter_id == chapter_id)
     if isinstance(exclude, int):
         query = query.where(Question.id != exclude)
     return await db.scalar(query.order_by(Question.id).limit(1))
@@ -439,8 +442,11 @@ async def _available_variants(db: AsyncSession, uid: int, rows: Sequence[Outcome
     """
     originals = (await db.execute(select(
         OutputEvaluation.id, OutputEvaluation.task_id, Task.goal_id, Task.chapter_id,
+        Material.id.label("task_mid"), Goal.material_id.label("goal_mid"),
         OutputEvaluation.source_ref, OutputEvaluation.assessment_meta, GoalOutcomePolicy.source_material_id,
     ).select_from(OutputEvaluation).join(Task, Task.id == OutputEvaluation.task_id)
+        .outerjoin(Chapter, Chapter.id == Task.chapter_id)
+        .outerjoin(Material, (Material.id == Chapter.material_id) & (Material.user_id == uid))
         .join(Goal, Goal.id == Task.goal_id).join(GoalOutcomePolicy, GoalOutcomePolicy.goal_id == Goal.id)
         .where(OutputEvaluation.user_id == uid, Goal.user_id == uid, GoalOutcomePolicy.user_id == uid,
                GoalOutcomePolicy.mode.in_(_OBJECTIVE_MODES), GoalOutcomePolicy.source_material_id.is_not(None),
@@ -502,8 +508,10 @@ async def _available_variants(db: AsyncSession, uid: int, rows: Sequence[Outcome
         required = set(original.assessment_meta.get("concept_ids") or ())
         prior = original.source_ref
         prompt = " ".join((prior.get("question_text") or "").casefold().split())
+        scope_chapter = assessment_chapter_id(original.chapter_id, original.task_mid, original.goal_mid,
+                                               original.source_material_id)
         for chapter, qid, text in pool[original.source_material_id]:
-            if original.chapter_id is not None and original.chapter_id != chapter:
+            if scope_chapter is not None and scope_chapter != chapter:
                 continue
             if r.question_id and (qid != r.question_id or revisions.get(qid) != (
                     r.question_text, r.source_ref.get("revision"))):

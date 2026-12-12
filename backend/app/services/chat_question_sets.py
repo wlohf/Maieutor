@@ -37,7 +37,7 @@ from app.services.learning_event_service import (
 )
 from app.services.learning_session_context import LearningScopeNotFound, build_learning_session_context
 from app.services.outcome_attempt_service import submit_attempt, submit_first_party_retest
-from app.services.outcome_question_service import outcome_questions, question_concepts
+from app.services.outcome_question_service import outcome_questions, question_concepts, scoped_question_chapter
 from app.services.outcome_service import policy_for, retest_readiness
 from app.services.review_attempts import completed_opportunity
 from app.services.review_equivalence import claim_review_opportunity_once, update_review_opportunity_receipt
@@ -282,13 +282,12 @@ async def create_question_set(db: AsyncSession, user_id: int, conversation_id: i
                Question.question_type.in_(("short_answer", "essay")),
                func.length(func.trim(Question.content)).between(1, 1200))
     )
-    if task is not None and task.chapter_id is not None:
-        query = query.where(Question.chapter_id == task.chapter_id)
-        if material_id is not None:
-            query = query.where(Material.id == material_id)
-    elif material_id is not None:
+    chapter_id = await scoped_question_chapter(db, user_id, task, goal, policy)
+    if chapter_id is not None:
+        query = query.where(Question.chapter_id == chapter_id)
+    if material_id is not None:
         query = query.where(Material.id == material_id)
-    else:
+    elif chapter_id is None:
         raise HTTPException(409, "请先给目标关联带有练习题的学习资料")
 
     from app.services.classroom_interleaving_service import reserved_question_content
@@ -343,13 +342,19 @@ async def create_coach_question_set(
         if fmt not in ("free_text", "single_choice", "boolean"):
             fmt = "free_text"
         raw_options = item.get("options") if isinstance(item.get("options"), list) else []
-        options = [str(opt).strip()[:240] for opt in raw_options if str(opt).strip()][:6]
+        options = [str(opt).strip() for opt in raw_options]
+        if fmt in ("single_choice", "boolean") and (
+            len(options) > (6 if fmt == "single_choice" else 2)
+            or any(not opt or len(opt) > 240 for opt in options)
+        ):
+            # Never discard an option or part of an answer to make the card fit.
+            raise ValueError("invalid_question_options")
         if fmt == "single_choice":
             if len(options) < 2:
                 fmt = "free_text"
                 options = []
         elif fmt == "boolean":
-            options = options[:2] if len(options) >= 2 else ["正确", "错误"]
+            options = options if len(options) == 2 else ["正确", "错误"]
         else:
             options = []
         prompts.append(QuestionPromptV2(id=idx, text=text[:1200], format=fmt, options=options,

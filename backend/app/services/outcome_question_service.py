@@ -261,6 +261,23 @@ class OutcomeQuestion:
         return data
 
 
+def assessment_chapter_id(task_chapter_id, task_material_id, goal_material_id, bank_id):
+    """A chapter narrows its own book, never a separately selected exam bank."""
+    if (bank_id and task_material_id and bank_id != task_material_id
+            and goal_material_id in (None, task_material_id)):
+        return None
+    return task_chapter_id
+
+
+async def scoped_question_chapter(db, uid, task, goal, policy):
+    bank_id = policy.source_material_id if policy else None
+    if not task or not task.chapter_id or not bank_id or goal.material_id == bank_id:
+        return task.chapter_id if task else None
+    task_mid = await db.scalar(select(Material.id).join(Chapter, Chapter.material_id == Material.id).where(
+        Material.user_id == uid, Chapter.id == task.chapter_id))
+    return assessment_chapter_id(task.chapter_id, task_mid, goal.material_id, bank_id)
+
+
 async def outcome_questions(
     db: AsyncSession,
     user_id: int,
@@ -287,8 +304,9 @@ async def outcome_questions(
     )
     if material_id is not None:
         query = query.where(Material.id == material_id)
-    if task.chapter_id is not None:
-        query = query.where(Chapter.id == task.chapter_id)
+    chapter_id = await scoped_question_chapter(db, user_id, task, goal, policy)
+    if chapter_id is not None:
+        query = query.where(Chapter.id == chapter_id)
     if question_id is not None:
         query = query.where(Question.id == question_id)
     if question_ids is not None:

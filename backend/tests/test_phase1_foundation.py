@@ -109,6 +109,11 @@ async def test_coach_present_question_set_mixed_formats_and_project_conv_allowed
         await db.commit()
         msg_id = msg.id
 
+    with pytest.raises(ValueError, match="invalid_question_options"):
+        await create_coach_question_set(ids["u1"], conv_id, "turn-qset-1", {"questions": [
+            {"text": "选择最后一项", "format": "single_choice", "options": list("ABCDEFG")},
+        ]}, sessionmaker=factory)
+
     tool_result = await create_coach_question_set(
         ids["u1"],
         conv_id,

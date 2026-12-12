@@ -1,4 +1,5 @@
 """Real G1/G3 submissions, object loss and G4 transaction boundaries."""
+from dataclasses import replace
 from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -7,7 +8,8 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import select
 from test_first_party_outcome_loop import (  # noqa: F401
-    bank, isolated_database_url, migrated_database, migrated_database_url, site, submission,
+    BASE, bank, clock, configure_policy, finish_remediation, isolated_database_url, migrated_database,
+    migrated_database_url, seed_bank, site, submission,
 )
 from test_phase3_settlement_continuation import FakeProvider
 
@@ -16,12 +18,15 @@ from app.models.chat import ChatConversation, ChatMessage, ChatProject, ChatTurn
 from app.models.goal import Task
 from app.models.learning_event import LearningEvent
 from app.models.material import Chapter
+from app.models.outcome import OutcomeRetest
+from app.models.question import Question
 from app.services import coach_idle_digest_worker as worker
 from app.services.chat_turn_persistence import persist_streamed_chat_turn_once
 from app.services.coach_answer_feedback import record_coach_practice_result, revoke_coach_practice_evidence
 from app.services.handoff_refinement import apply_chat_instruction, current_handoff, get_active_directives, prepare_handoff
 from app.services.learning_event_service import record_learning_event
 from app.services.learning_handoff_service import read_handoff
+from app.services.outcome_service import batch_live_retest_question_ids, live_retest_question
 from app.services.session_settlement_service import settle_conversation_session
 from app.services.task_completion import complete_task
 from app.utils.utc import utc_now_db
@@ -39,6 +44,78 @@ async def _edit(db, bank, text, when, project=None):
     await db.flush()
     view = await prepare_handoff(db, 1, conversation_id=conv.id, now=when, timezone="UTC")
     return conv.id, await apply_chat_instruction(db, 1, view, text, now=when, timezone="UTC")
+
+
+@pytest.mark.parametrize("chapter_bound", [False, True])
+async def test_separate_exam_bank_counts_only_for_answering_task(site, bank, chapter_bound):
+    exam = await seed_bank(site, title="共享考试题库")
+    await configure_policy(site, exam)
+    await configure_policy(site, replace(bank, material_id=exam.material_id))
+    now = utc_now_db()
+    async with site.sessions.begin() as db:
+        if not chapter_bound:
+            (await db.get(Task, bank.task_id)).chapter_id = None
+        conv, edit = await _edit(db, bank, "下次先做检查异常类型", now)
+        _, other = await _edit(db, exam, "下次先做检查异常类型", now)
+        assert edit["directives"][0]["bound_id"] == bank.task_id
+        assert other["directives"][0]["bound_id"] == exam.task_id
+    questions = await site.questions(bank)
+    assert set(questions) == {exam.initial_id, exam.alternate_id, exam.subjective_id}
+    response = await site.request("POST", f"/api/conversations/{conv}/question-set", json={
+        "request_id": str(uuid4()), "goal_id": bank.goal_id, "task_id": bank.task_id,
+    })
+    assert response.status_code == 200, response.text
+    result = await site.submit(bank, submission(questions[exam.initial_id], answer="B"))
+    assert result.status_code == 200 and result.json()["score"] == 100
+    async with site.sessions() as db:
+        view = await current_handoff(db, 1, goal_id=bank.goal_id, timezone="UTC")
+        assert view["natural_closure"] and view["handoff"]["completed"]
+        assert not view["active_directives"]
+        assert view["user_directives"][0]["consumed_event_id"] == str(result.json()["source_event_id"])
+        assert view["continue_route"] == f"/conversations/{conv}"
+        sibling = await prepare_handoff(db, 1, goal_id=exam.goal_id, timezone="UTC")
+        assert sibling["active_directives"] and not sibling.get("natural_closure")
+        assert not sibling["handoff"]["completed"]
+
+
+async def test_exam_bank_retest_keeps_teaching_scope_and_live_question_parity(site, bank, clock):
+    exam = await seed_bank(site, title="外部题库")
+    await configure_policy(site, replace(bank, material_id=exam.material_id))
+    questions = await site.questions(bank)
+    result = await site.submit(bank, submission(questions[exam.initial_id], answer="A"))
+    plan = await site.remediate(result.json()["evaluation_id"])
+    rid = plan["retest"]["id"]
+    assert plan["retest"]["question_id"] == exam.alternate_id
+    await finish_remediation(site, plan)
+    clock.advance(3)
+    async with site.sessions.begin() as db:
+        row = await db.get(OutcomeRetest, rid)
+        assert await live_retest_question(db, row)
+        assert await batch_live_retest_question_ids(db, [row]) == {rid}
+        async with db.begin_nested() as savepoint:
+            row.status, row.question_id, row.question_text = "needs_question", None, None
+            await db.flush()
+            assert (await live_retest_question(db, row))["question_id"] == exam.alternate_id
+            assert await batch_live_retest_question_ids(db, [row]) == {rid}
+            await savepoint.rollback()
+        _, edit = await _edit(db, bank, "下次先做检查异常类型", clock.now() - timedelta(minutes=1))
+        assert edit["directives"][0]["bound_id"] == bank.task_id
+    answer = await site.request("POST", f"{BASE}/retests/{rid}/answer", json={
+        "answer_text": "TypeError", "without_hints": True,
+    })
+    assert answer.status_code == 200 and answer.json()["status"] == "passed"
+    async with site.sessions() as db:
+        view = await prepare_handoff(db, 1, goal_id=bank.goal_id, timezone="UTC", now=clock.now())
+        assert not view["active_directives"] and view["natural_closure"]
+
+
+async def test_same_book_still_restricts_to_bound_chapter(site, bank):
+    async with site.sessions.begin() as db:
+        other = Chapter(material_id=bank.material_id, title="不相关章节")
+        db.add(other)
+        await db.flush()
+        db.add(Question(user_id=1, chapter_id=other.id, content="不相关练习", question_type="fill_blank", answer="1"))
+    assert set(await site.questions(bank)) == {bank.initial_id, bank.alternate_id, bank.subjective_id}
 
 
 async def test_task_attempt_replay_and_deleted_object(site, bank):

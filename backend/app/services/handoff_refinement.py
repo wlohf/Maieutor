@@ -48,6 +48,7 @@ from app.services.learning_handoff_service import (
     _handoff_conversations,
     _handoff_material_goal,
     _synthesize_handoff_with_ai,
+    assessment_bank_chapters,
     handoff_material_ids,
     resolve_handoff_day,
     resolve_handoff_scope,
@@ -1062,12 +1063,17 @@ async def consume_learning_action(db: AsyncSession, event: LearningEvent) -> Non
     project_id = None
     chapter_id = event.chapter_id
     task = None
+    bank_answer = False
     if event.task_id:
         task = await db.scalar(select(Task).join(Goal).where(
             Task.id == event.task_id, Goal.user_id == uid, Goal.status == "active"))
         if not task or (gid and task.goal_id != gid) or task.status not in ("pending", "in_progress", "completed"):
             return
-        if chapter_id and task.chapter_id and task.chapter_id != chapter_id:
+        if (event.event_type == "outcome.objective_assessed" and event.source == "first_party_outcome"
+                and gid == task.goal_id and event.material_id and chapter_id):
+            bank_answer = bool(await db.scalar(assessment_bank_chapters(uid, gid).where(
+                Material.id == event.material_id, Chapter.id == chapter_id)))
+        if not bank_answer and chapter_id and task.chapter_id and task.chapter_id != chapter_id:
             return
         gid, chapter_id = task.goal_id, chapter_id or task.chapter_id
     if cid:
@@ -1078,7 +1084,7 @@ async def consume_learning_action(db: AsyncSession, event: LearningEvent) -> Non
             return
         project_id = conv.project_id
         chapter_id = chapter_id or conv.chapter_id
-    if chapter_id:
+    if chapter_id and not bank_answer:
         material = (await db.execute(select(Material.id, Material.title).join(Chapter).where(
             Material.user_id == uid, Chapter.id == chapter_id))).first()
         if not material or (event.material_id and event.material_id != material.id):
@@ -1111,7 +1117,10 @@ async def consume_learning_action(db: AsyncSession, event: LearningEvent) -> Non
             return
     # The same source action may implement a task and its chapter, but an
     # unrelated task in a goal is never evidence for a named sibling project.
-    targets = {("task", event.task_id), ("chapter", chapter_id), ("project", project_id)}
+    targets = {("task", event.task_id), ("project", project_id)}
+    # An external exam answer proves a task attempt, not a visit to either book's chapter.
+    if not bank_answer or not task.chapter_id or task.chapter_id == chapter_id:
+        targets.add(("chapter", chapter_id))
     if task or event.event_type == "artifact.verified":
         targets.add(("goal", gid))
     await lock_user_mutation(db, uid)
