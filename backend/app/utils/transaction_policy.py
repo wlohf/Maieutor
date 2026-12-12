@@ -26,6 +26,18 @@ class TransactionOwner:
 
 
 TRANSACTION_OWNERS: dict[str, TransactionOwner] = {
+    "app.services.chat_titles.generate_and_persist_conversation_title": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Owns the independent post-turn title session and rechecks ownership and the provisional title after model I/O before committing.",
+    ),
+    "app.services.handoff_refinement.refine_handoff": TransactionOwner(
+        TransactionOwnerKind.INDEPENDENT_WORKER,
+        "Owns the dedicated handoff lease and budget transaction and a version-checked publication transaction; no model I/O in a domain transaction.",
+    ),
+    "app.services.handoff_refinement.run_due_handoffs": TransactionOwner(
+        TransactionOwnerKind.INDEPENDENT_WORKER,
+        "Owns cancellation of expired or no-longer-owned handoff jobs in its isolated worker session.",
+    ),
     "app.services.chat_turn_persistence.enrich_streamed_chat_turn": TransactionOwner(
         TransactionOwnerKind.DURABLE_WORKFLOW,
         "Owns the independent post-turn session; commits compaction, evidence-backed mistake proposals and learning-event checkpoints separately after the core message is durable.",

@@ -526,13 +526,15 @@ async def enrich_streamed_chat_turn(
 
             try:
                 from app.services.learning_handoff_service import auto_sync_daily_handoff
+                from app.services.handoff_refinement import apply_chat_instruction
 
-                await auto_sync_daily_handoff(
+                checkpoint = await auto_sync_daily_handoff(
                     enrich_db,
                     user_id,
                     conversation_id=conversation_id,
                     allow_llm=False,
                 )
+                await apply_chat_instruction(enrich_db, user_id, checkpoint, message)
                 await enrich_db.commit()
             except Exception as e:
                 await enrich_db.rollback()

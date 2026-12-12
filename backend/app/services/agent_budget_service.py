@@ -131,7 +131,7 @@ async def get_agent_kernel_daily_budget(
              AgentJob.status.in_(("completed", "failed", "cancelled"))) |
             ((AgentJob.agent == "proactive_ai") & (AgentJob.scenario == "coach_proactive_judgement_v1") &
              AgentJob.status.in_(("running", "completed", "failed"))) |
-            ((AgentJob.agent == "study_brief_gen") & AgentJob.status.in_(("running", "completed", "failed"))),
+            (AgentJob.agent.in_(("study_brief_gen", "daily_handoff_gen")) & AgentJob.status.in_(("running", "completed", "failed"))),
             consumed_at >= day_start,
             consumed_at < day_end,
         )

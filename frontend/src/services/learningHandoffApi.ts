@@ -18,6 +18,9 @@ export interface AutoDailyHandoffResponse {
   is_today: boolean
   generated_by: 'ai' | 'heuristic' | 'saved' | null
   study_date: string
+  scope_key: string
+  version: number
+  next_step_overridden: boolean
   updated_at?: string | null
   goal_id: number | null
   goal_title: string | null
@@ -27,7 +30,18 @@ export interface AutoDailyHandoffResponse {
 
 export function getAutoDailyHandoff(refresh = false) {
   const qs = refresh ? '?refresh=true' : ''
-  return apiFetch<AutoDailyHandoffResponse>('/api/learning/handoffs/auto' + qs)
+  return apiFetch<AutoDailyHandoffResponse>('/api/learning/handoffs/auto' + qs, { quiet: true })
+}
+
+export function updateHandoffNextStep(input: {
+  scope_key: string
+  study_date: string
+  expected_version: number
+  next_step: string | null
+}) {
+  return apiFetch<AutoDailyHandoffResponse>('/api/learning/handoffs/next-step', {
+    method: 'POST', body: JSON.stringify(input), quiet: true,
+  })
 }
 
 export function latestHandoff(goalId: number) {

@@ -5,6 +5,8 @@ from datetime import datetime, timezone
 import json
 import tempfile
 import unittest
+import asyncio
+from datetime import timedelta
 from pathlib import Path
 
 from sqlalchemy import select
@@ -14,9 +16,13 @@ from app.database import Base
 from app.models.chat import ChatConversation
 from app.models.goal import Goal
 from app.models.learning_handoff import LearningHandoff
+from app.models.material import Material
 from app.models.memory import ConversationSummary
 from app.models.user import User
-from app.services.learning_handoff_service import get_or_generate_auto_daily_handoff
+from app.models.coach import CoachPreference
+from app.schemas.learning_handoff import HandoffNextStep
+from app.services.handoff_refinement import apply_chat_instruction, change_next_step, current_handoff, run_due_handoffs
+from app.services.learning_handoff_service import HandoffError, auto_sync_daily_handoff, get_or_generate_auto_daily_handoff
 
 
 class _CountingStubProvider:
@@ -50,6 +56,141 @@ class AutoDailyHandoffTests(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         await self.engine.dispose()
         self.tmp.cleanup()
+
+    async def _checkpoint(self, moment):
+        async with self.sessions.begin() as db:
+            db.add(ChatConversation(id=7, user_id=1, title="Indexing", updated_at=moment))
+            await db.flush()
+            return await auto_sync_daily_handoff(db, 1, conversation_id=7, now=moment, allow_llm=True)
+
+    async def test_checkpoint_refines_once_even_with_concurrent_worker_and_reads(self):
+        now = datetime(2026, 12, 11, 12)
+        first = await self._checkpoint(now)
+        self.assertEqual(first["generated_by"], "heuristic")
+        provider = _CountingStubProvider({"stage": "stage", "next_lesson": "lesson", "next_step": "compare"})
+        started, resume = asyncio.Event(), asyncio.Event()
+        original = provider.chat
+
+        async def slow(**kwargs):
+            started.set()
+            await resume.wait()
+            return await original(**kwargs)
+
+        provider.chat = slow
+
+        async def factory(**kwargs):
+            return provider
+
+        async def worker():
+            await run_due_handoffs(self.sessions, now=now, create_provider_fn=factory)
+
+        running = asyncio.create_task(worker())
+        try:
+            await asyncio.wait_for(started.wait(), timeout=5)
+            await worker()
+            async with self.sessions.begin() as db:
+                self.assertEqual((await get_or_generate_auto_daily_handoff(
+                    db, 1, allow_llm=False, now=now))["version"], first["version"])
+        finally:
+            resume.set()
+            await running
+        async with self.sessions.begin() as db:
+            ready = await get_or_generate_auto_daily_handoff(db, 1, now=now, create_provider_fn=factory)
+            self.assertEqual(ready["generated_by"], "ai")
+            self.assertEqual(ready["handoff"]["next_step"], "compare")
+            self.assertEqual(provider.calls, 1)
+
+    async def test_edit_during_generation_wins_and_is_reversible_without_a_goal(self):
+        now = datetime(2026, 12, 11, 12)
+        view = await self._checkpoint(now)
+        change = HandoffNextStep(scope_key=view["scope_key"], study_date=view["study_date"],
+                                 expected_version=view["version"], next_step="Use my project")
+        provider = _CountingStubProvider({"stage": "late", "next_lesson": "late", "next_step": "late"})
+        original = provider.chat
+
+        async def edit_in_flight(**kwargs):
+            async with self.sessions.begin() as db:
+                await change_next_step(db, 1, change, now=now)
+            return await original(**kwargs)
+
+        provider.chat = edit_in_flight
+
+        async def factory(**kwargs):
+            return provider
+
+        await run_due_handoffs(self.sessions, now=now, create_provider_fn=factory)
+        self.assertEqual(provider.calls, 1)
+        async with self.sessions.begin() as db:
+            edited = await current_handoff(db, 1, now=now)
+            self.assertTrue(edited["next_step_overridden"])
+            self.assertEqual(edited["handoff"]["next_step"], "Use my project")
+            with self.assertRaises(HandoffError) as error:
+                await change_next_step(db, 1, change, now=now)
+            self.assertEqual(error.exception.status, 409)
+            restored = await change_next_step(db, 1, change.model_copy(update={
+                "expected_version": edited["version"], "next_step": None}), now=now)
+            self.assertEqual(restored["handoff"]["next_step"], view["handoff"]["next_step"])
+            self.assertFalse(restored["next_step_overridden"])
+
+    async def test_failed_refinement_retries_without_opening_today_or_refreshing(self):
+        now = datetime(2026, 12, 11, 12)
+        await self._checkpoint(now)
+        provider = _CountingStubProvider(RuntimeError("offline"))
+
+        async def factory(**kwargs):
+            return provider
+
+        await run_due_handoffs(self.sessions, now=now, create_provider_fn=factory)
+        await run_due_handoffs(self.sessions, now=now, create_provider_fn=factory)
+        self.assertEqual(provider.calls, 1)
+        provider.payload = {"stage": "stage", "next_lesson": "lesson", "next_step": "retry"}
+        await run_due_handoffs(self.sessions, now=now + timedelta(minutes=3), create_provider_fn=factory)
+        async with self.sessions() as db:
+            view = await current_handoff(db, 1, now=now)
+            self.assertEqual(view["handoff"]["next_step"], "retry")
+        self.assertEqual(provider.calls, 2)
+
+    async def test_no_background_model_when_disabled_and_chat_correction_is_scoped(self):
+        now = datetime(2026, 12, 11, 12)
+        view = await self._checkpoint(now)
+        async with self.sessions.begin() as db:
+            db.add(CoachPreference(user_id=1, enabled=False))
+            await apply_chat_instruction(db, 1, view, "明天先复习吗？", now=now)
+            await apply_chat_instruction(db, 1, view, "明天先做我的项目", now=now)
+        provider = _CountingStubProvider({})
+
+        async def factory(**kwargs):
+            return provider
+
+        await run_due_handoffs(self.sessions, now=now, create_provider_fn=factory)
+        self.assertEqual(provider.calls, 0)
+        async with self.sessions() as db:
+            saved = await current_handoff(db, 1, now=now + timedelta(days=1))
+            self.assertEqual(saved["handoff"]["next_step"], "明天先做我的项目")
+            self.assertFalse(saved["is_today"])
+
+    async def test_archiving_and_exhausted_budget_fence_the_pending_job(self):
+        from app.models.agent import AgentJob
+        from app.config import settings
+        now = datetime(2026, 12, 11, 12)
+        await self._checkpoint(now)
+        async with self.sessions.begin() as db:
+            db.add(AgentJob(id="budget", user_id=1, agent="study_brief_gen", status="completed",
+                            started_at=now, result={"usage": {"run_model_calls": settings.AGENT_KERNEL_DAILY_MODEL_CALLS_PER_USER}}))
+        stub = _CountingStubProvider({})
+
+        async def factory(**kwargs):
+            return stub
+
+        await run_due_handoffs(self.sessions, now=now, create_provider_fn=factory)
+        self.assertEqual(stub.calls, 0)
+        async with self.sessions.begin() as db:
+            self.assertEqual((await current_handoff(db, 1, now=now))["generated_by"], "heuristic")
+            (await db.get(ChatConversation, 7)).is_archived = True
+        await run_due_handoffs(self.sessions, now=now + timedelta(days=1), create_provider_fn=factory)
+        async with self.sessions() as db:
+            self.assertIsNone(await current_handoff(db, 1, now=now + timedelta(days=1)))
+        self.assertEqual(stub.calls, 0)
 
     async def test_empty_day_without_activity_uses_zero_llm_calls(self):
         stub = _CountingStubProvider({"stage": "x", "next_lesson": "y", "next_step": "z"})
@@ -121,8 +262,10 @@ class AutoDailyHandoffTests(unittest.IsolatedAsyncioTestCase):
     async def test_goal_linked_ai_handoff_persists_to_learning_handoffs_table(self):
         moment = datetime(2026, 12, 11, 13, 0, tzinfo=timezone.utc).replace(tzinfo=None)
         async with self.sessions() as db:
-            db.add(Goal(id=10, user_id=1, title="Agent 架构实战", status="active"))
-            db.add(ChatConversation(id=55, user_id=1, title="回归测试边界集", updated_at=moment))
+            db.add(Material(id=2, user_id=1, title="Agent"))
+            await db.flush()
+            db.add(Goal(id=10, user_id=1, material_id=2, title="Agent 架构实战", status="active"))
+            db.add(ChatConversation(id=55, user_id=1, material_id=2, title="回归测试边界集", updated_at=moment))
             await db.commit()
 
         stub = _CountingStubProvider({

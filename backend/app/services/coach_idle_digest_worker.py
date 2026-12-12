@@ -414,6 +414,10 @@ class CoachIdleDigestWorker:
                     await run_idle_settlement_iteration(
                         self.session_factory, limit=self.batch_size,
                     )
+                # SQLite drains only explicitly queued checkpoints, including
+                # those left pending across a desktop restart. No raw chat scan.
+                from app.services.handoff_refinement import run_due_handoffs
+                await run_due_handoffs(self.session_factory, limit=min(2, self.batch_size))
             except asyncio.CancelledError:
                 raise
             except Exception as exc:

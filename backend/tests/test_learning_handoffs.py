@@ -14,6 +14,7 @@ from app.models.chat import ChatConversation
 from app.models.coach import CoachPreference
 from app.models.goal import Goal, Task
 from app.models.learning_handoff import LearningHandoff
+from app.models.material import Material
 from app.models.learner_model import LearnerEvidence, UserConceptState
 from app.models.learning_event import LearningEvent
 from app.models.note import Note
@@ -36,6 +37,48 @@ async def goals(site):
                     Goal(id=30, user_id=2, title="Private")])
         await db.flush()
         db.add(Task(id=7, goal_id=20, title="R05", status="in_progress"))
+
+
+async def test_auto_checkpoint_and_edit_are_scoped_and_versioned(site, monkeypatch):
+    from app.services import learning_handoff_service as service
+    from app.services.handoff_refinement import run_due_handoffs
+    from unittest.mock import AsyncMock
+    await goals(site)
+    moment = utc_now_db()
+    async with site.sessions.begin() as db:
+        db.add(Material(id=12, user_id=1, title="Agent"))
+        await db.flush()
+        (await db.get(Goal, 10)).material_id = 12
+        db.add(ChatConversation(id=2, title="context", user_id=1, material_id=12, updated_at=moment))
+    model = AsyncMock(return_value=CARD)
+    monkeypatch.setattr("app.services.handoff_refinement._synthesize_handoff_with_ai", model)
+    first = await site.request("GET", URL + "/auto?goal_id=10")
+    assert first.status_code == 200, first.text
+    quick = first.json()
+    assert quick["scope_key"] == "goal:10" and quick["generated_by"] == "heuristic"
+    model.assert_not_awaited()
+    data = {"scope_key": "goal:10", "study_date": quick["study_date"],
+            "expected_version": quick["version"], "next_step": "先画项目架构"}
+    assert (await site.request("POST", URL + "/next-step", user_id=2, json=data)).status_code == 404
+    edited = await site.request("POST", URL + "/next-step", json=data)
+    assert edited.status_code == 200, edited.text
+    assert (await site.request("POST", URL + "/next-step", json=data)).status_code == 409
+    async with site.sessions.begin() as db:
+        await service.auto_sync_daily_handoff(db, 1, conversation_id=2)
+    await run_due_handoffs(site.sessions)
+    model.assert_awaited_once()
+    state = (await site.request("GET", URL + "/auto?goal_id=10")).json()
+    assert state["generated_by"] == "ai" and state["next_step_overridden"]
+    assert state["handoff"]["next_lesson"] == CARD["next_lesson"]
+    assert state["handoff"]["next_step"] == data["next_step"]
+    saved = (await site.request("GET", URL + "?goal_id=10")).json()["handoff"]
+    assert saved["next_step"] == data["next_step"]
+    assert (await site.request("GET", URL + "/auto?goal_id=20")).json()["status"] == "empty"
+    restore = await site.request("POST", URL + "/next-step", json={**data,
+        "expected_version": state["version"], "next_step": None})
+    assert restore.json()["handoff"]["next_step"] == CARD["next_step"]
+    async with site.sessions() as db:
+        assert await db.scalar(select(func.count()).select_from(LearnerEvidence)) == 0
 
 
 async def test_mcp_resume_across_two_chats_and_account_boundaries(site):

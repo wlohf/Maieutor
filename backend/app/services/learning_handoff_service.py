@@ -21,7 +21,6 @@ from app.models.concept import Concept
 from app.models.goal import Goal, Task
 from app.models.learning_handoff import LearningHandoff
 from app.models.learning_roadmap import LearningRoadmapVersion
-from app.models.memory import UserMemory
 from app.models.note import Note
 from app.models.progress import OutputEvaluation
 from app.models.question import WrongQuestion
@@ -35,7 +34,6 @@ from app.utils.prompt_safety import wrap_untrusted_context
 from app.utils.utc import to_utc_iso, utc_now_db
 
 logger = logging.getLogger(__name__)
-_AUTO_HANDOFF_CACHE_KEY = "daily_ai_handoff_cache"
 
 
 class HandoffError(ValueError):
@@ -121,7 +119,8 @@ async def save_handoff(db: AsyncSession, uid: int, data: HandoffSave, *, now=Non
     if day > today:
         raise HandoffError(422, "A handoff cannot be dated in the future")
     row = await db.scalar(select(LearningHandoff).where(
-        LearningHandoff.goal_id == data.goal_id, LearningHandoff.study_date == day))
+        LearningHandoff.goal_id == data.goal_id, LearningHandoff.study_date == day)
+        .execution_options(populate_existing=True))
     payload = data.card.model_dump(mode="json")
     if row is not None and row.content == payload:
         return {"status": "unchanged", "handoff": _view(row)}
@@ -207,57 +206,6 @@ def _extract_json_object(raw: str) -> dict[str, Any]:
     return parsed
 
 
-async def _read_auto_handoff_cache(db: AsyncSession, uid: int) -> Optional[dict[str, Any]]:
-    row = await db.scalar(
-        select(UserMemory).where(
-            UserMemory.user_id == uid,
-            UserMemory.memory_key == _AUTO_HANDOFF_CACHE_KEY,
-        )
-    )
-    if row is None or not row.memory_value:
-        return None
-    try:
-        parsed = json.loads(row.memory_value)
-        return parsed if isinstance(parsed, dict) else None
-    except Exception:
-        return None
-
-
-async def _write_auto_handoff_cache(
-    db: AsyncSession,
-    uid: int,
-    payload: dict[str, Any],
-    moment,
-) -> None:
-    serialized = json.dumps(payload, ensure_ascii=False)
-    row = await db.scalar(
-        select(UserMemory).where(
-            UserMemory.user_id == uid,
-            UserMemory.memory_key == _AUTO_HANDOFF_CACHE_KEY,
-        )
-    )
-    if row is None:
-        row = UserMemory(
-            user_id=uid,
-            memory_key=_AUTO_HANDOFF_CACHE_KEY,
-            memory_value=serialized,
-            category="system",
-            confidence=1.0,
-            status="ignored",
-            memory_type="semantic",
-            last_seen_at=moment,
-            is_locked=1,
-        )
-        db.add(row)
-    else:
-        row.memory_value = serialized
-        row.status = "ignored"
-        row.category = "system"
-        row.last_seen_at = moment
-        row.is_locked = 1
-    await db.flush()
-
-
 async def _create_handoff_provider(
     db: AsyncSession,
     uid: int,
@@ -281,6 +229,101 @@ async def _create_handoff_provider(
     return None
 
 
+def _handoff_conversations(uid: int):
+    """Only expose conversations whose optional material and chapter agree and are owned."""
+    from sqlalchemy import or_
+    from app.models.chat import ChatConversation as Conv
+    from app.models.material import Chapter, Material
+
+    return (
+        select(Conv.id, Conv.title, Conv.chapter_id, Material.id.label("material_id"),
+               Chapter.title.label("chapter_title"), Material.title.label("material_title"))
+        .select_from(Conv)
+        .outerjoin(Chapter, Chapter.id == Conv.chapter_id)
+        .outerjoin(Material, Material.id == func.coalesce(Conv.material_id, Chapter.material_id))
+        .where(
+            Conv.user_id == uid, Conv.is_archived.is_(False),
+            or_(Conv.chapter_id.is_(None), Chapter.material_id == Material.id),
+            or_(Conv.material_id.is_(None) & Conv.chapter_id.is_(None), Material.user_id == uid),
+        )
+    )
+
+
+def _handoff_activity_at():
+    """A rename/pin or an assistant-only turn is not a new day of study."""
+    from sqlalchemy import case, or_
+    from app.models.chat import ChatConversation as Conv, ChatMessage
+    from app.models.memory import ConversationSummary
+    from app.services.chat_titles import PLACEHOLDER_TITLES
+
+    messages = select(ChatMessage.id).where(ChatMessage.conversation_id == Conv.id).correlate(Conv)
+    last_turn = messages.with_only_columns(func.max(ChatMessage.created_at)).where(
+        ChatMessage.role == "user", ChatMessage.status.in_(("completed", "interrupted")),
+        or_(func.trim(ChatMessage.content) != "", ChatMessage.image_data.is_not(None)),
+    ).scalar_subquery()
+    # Older imports may have a topic or digest but no retained messages.
+    digest_at = select(func.coalesce(ConversationSummary.last_message_at, Conv.updated_at)).where(
+        ConversationSummary.user_id == Conv.user_id, ConversationSummary.conversation_id == Conv.id,
+        func.trim(ConversationSummary.summary) != "",
+    ).order_by(ConversationSummary.id.desc()).limit(1).scalar_subquery()
+    return case(
+        (messages.exists(), last_turn),
+        else_=func.coalesce(digest_at, case((func.trim(Conv.title).not_in(PLACEHOLDER_TITLES), Conv.updated_at))),
+    )
+
+
+def _handoff_material_goal(goals, material_id, title) -> Goal | None:
+    from app.services.project_folder_service import material_matches_folder
+
+    if material_id is None:
+        return None
+    matches = [g for g in goals if g.material_id == material_id or (
+        g.material_id is None and g.folder_path and material_matches_folder(title, g.folder_path)
+    )]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _active_handoff_goals(uid: int):
+    from app.models.material import Material
+
+    return select(Goal).where(
+        Goal.user_id == uid, Goal.status == "active",
+        Goal.material_id.is_(None) | Goal.material_id.in_(select(Material.id).where(Material.user_id == uid)),
+    ).order_by(Goal.updated_at.desc().nullslast(), Goal.id.desc()).execution_options(populate_existing=True)
+
+
+async def resolve_handoff_scope(
+    db: AsyncSession, uid: int, *, goal_id: int | None = None, conversation_id: int | None = None,
+) -> tuple[Goal | None, int | None]:
+    """Resolve an owned scope, keeping unbound or ambiguous conversations independent."""
+    from app.models.chat import ChatConversation
+
+    goals = (await db.scalars(_active_handoff_goals(uid))).all()
+    if goal_id is not None:
+        goal = next((g for g in goals if g.id == goal_id), None)
+        if goal is None:
+            raise HandoffError(404, "Goal not found")
+        if conversation_id is None:
+            return goal, None
+
+    stmt = _handoff_conversations(uid)
+    if conversation_id is not None:
+        conv = (await db.execute(stmt.where(ChatConversation.id == conversation_id))).first()
+        if conv is None:
+            raise HandoffError(404, "Conversation not found")
+    else:
+        activity_at = _handoff_activity_at().label("activity_at")
+        conv = (await db.execute(stmt.add_columns(activity_at)
+            .order_by(activity_at.desc().nullslast(), ChatConversation.id.desc()).limit(1))).first()
+        if conv is None or conv.activity_at is None:
+            return (goals[0] if goals else None), None
+
+    linked = _handoff_material_goal(goals, conv.material_id, conv.material_title)
+    if goal_id is not None and (linked is None or linked.id != goal_id):
+        raise HandoffError(422, "Conversation is outside the selected learning scope")
+    return linked, conv.id
+
+
 async def _collect_daily_study_evidence(
     db: AsyncSession,
     uid: int,
@@ -290,58 +333,63 @@ async def _collect_daily_study_evidence(
     start,
     end,
 ) -> dict[str, Any]:
+    from sqlalchemy import or_
     from app.models.chat import ChatConversation
     from app.models.material import Chapter, ChapterLearningState, Material
     from app.models.memory import ConversationSummary
+    from app.models.question import Question
 
-    conv_rows: list[ChatConversation] = []
-    seen_conv_ids: set[int] = set()
+    # Scope before limiting: newer activity elsewhere must neither leak nor crowd out this goal.
+    conversations = _handoff_conversations(uid)
+    material_ids = []
+    if goal is not None:
+        goals = (await db.scalars(_active_handoff_goals(uid))).all()
+        if not any(g.id == goal.id for g in goals):
+            raise HandoffError(404, "Goal not found")
+        if goal.material_id is not None or goal.folder_path:
+            materials = select(Material.id, Material.title).where(Material.user_id == uid)
+            if goal.material_id is not None:
+                materials = materials.where(Material.id == goal.material_id)
+            for mid, title in await db.execute(materials):
+                owner = _handoff_material_goal(goals, mid, title)
+                if owner is not None and owner.id == goal.id:
+                    material_ids.append(mid)
+        conversations = conversations.where(Material.id.in_(material_ids))
+    else:
+        conversations = conversations.where(ChatConversation.id == conversation_id)
+
+    focused = None
     if conversation_id is not None:
-        focused_conv = await db.scalar(
-            select(ChatConversation).where(
-                ChatConversation.id == conversation_id,
-                ChatConversation.user_id == uid,
-            )
-        )
-        if focused_conv is not None:
-            conv_rows.append(focused_conv)
-            seen_conv_ids.add(int(focused_conv.id))
+        focused = (await db.execute(conversations.where(ChatConversation.id == conversation_id))).first()
+        if focused is None:
+            raise HandoffError(404, "Conversation not found in this learning scope")
+        if goal is None and focused.material_id is not None:
+            material_ids.append(focused.material_id)
 
-    today_convs = list(
-        (
-            await db.scalars(
-                select(ChatConversation)
-                .where(
-                    ChatConversation.user_id == uid,
-                    ChatConversation.is_archived.is_(False),
-                    ChatConversation.updated_at >= start,
-                    ChatConversation.updated_at < end,
-                )
-                .order_by(desc(ChatConversation.updated_at), desc(ChatConversation.id))
-                .limit(3)
-            )
-        ).all()
-    )
-    for c in today_convs:
-        if int(c.id) not in seen_conv_ids:
-            conv_rows.append(c)
-            seen_conv_ids.add(int(c.id))
+    scope = conversations.subquery()
+    source_ids = select(scope.c.id)
+    chapter_ids = select(Chapter.id).where(Chapter.material_id.in_(material_ids))
+    if goal is None and focused is not None and focused.chapter_id is not None:
+        chapter_ids = chapter_ids.where(Chapter.id == focused.chapter_id)
+
+    activity = conversations.add_columns(_handoff_activity_at().label("activity_at")).subquery()
+    # Older conversations are resume targets only. Never feed their digests into today's work.
+    recent = (await db.execute(select(activity).where(activity.c.activity_at < end)
+        .order_by(((activity.c.activity_at >= start) & (activity.c.id == conversation_id)).desc(),
+                  activity.c.activity_at.desc(), activity.c.id.desc()).limit(3))).all()
+    conv_rows = [row for row in recent if row.activity_at >= start]
 
     conv_digests: list[dict[str, Any]] = []
     if conv_rows:
-        summary_rows = list(
-            (
-                await db.scalars(
-                    select(ConversationSummary).where(
-                        ConversationSummary.user_id == uid,
-                        ConversationSummary.conversation_id.in_([int(c.id) for c in conv_rows]),
-                    )
-                )
-            ).all()
-        )
-        summary_by_cid = {int(s.conversation_id): s for s in summary_rows}
-        for c in conv_rows[:3]:
+        summary_rows = await db.scalars(select(ConversationSummary).where(
+            ConversationSummary.user_id == uid,
+            ConversationSummary.conversation_id.in_([c.id for c in conv_rows]),
+        ).order_by(ConversationSummary.id).execution_options(populate_existing=True))
+        summary_by_cid = {s.conversation_id: s for s in summary_rows}
+        for c in conv_rows:
             srow = summary_by_cid.get(int(c.id))
+            if srow and srow.last_message_at and not start <= srow.last_message_at < end:
+                srow = None
             summary_snippet = ""
             if srow and (srow.summary or "").strip():
                 summary_snippet = re.sub(r"\s+", " ", srow.summary.strip())[:280]
@@ -351,92 +399,74 @@ async def _collect_daily_study_evidence(
                 "summary": summary_snippet,
                 "open_questions": str(srow.open_questions or "").strip()[:160] if srow and srow.open_questions else "",
                 "confusions": str(srow.confusions or "").strip()[:160] if srow and srow.confusions else "",
-                "updated_at": to_utc_iso(c.updated_at) if c.updated_at else "",
-                "chapter_id": getattr(c, "chapter_id", None),
-                "material_id": getattr(c, "material_id", None),
+                "updated_at": to_utc_iso(c.activity_at),
+                "chapter_id": c.chapter_id,
+                "material_id": c.material_id,
+                "settled_until": srow.settled_until_message_id if srow else None,
             })
 
-    # Chapter learning state (linked to focused conversation, active goal, or latest updated today)
+    # A previous stop can guide resumption, but never enters today's completed list.
     chapter_state: Optional[ChapterLearningState] = None
-    chapter_title: Optional[str] = None
-    material_title: Optional[str] = None
-    target_chapter_id = next((c["chapter_id"] for c in conv_digests if c.get("chapter_id")), None)
-    if target_chapter_id is not None:
-        ch_row = (
-            await db.execute(
-                select(ChapterLearningState, Chapter.title, Material.title)
-                .join(Chapter, Chapter.id == ChapterLearningState.chapter_id)
-                .join(Material, Material.id == Chapter.material_id)
-                .where(
-                    ChapterLearningState.user_id == uid,
-                    ChapterLearningState.chapter_id == target_chapter_id,
-                )
-                .limit(1)
-            )
-        ).first()
+    target = focused or (conv_rows[0] if conv_rows else None)
+    chapter_title = target.chapter_title if target else None
+    material_title = target.material_title if target else None
+    if material_ids:
+        last_source = ChapterLearningState.last_conversation_id
+        valid_source = last_source.in_(source_ids.where(scope.c.chapter_id == ChapterLearningState.chapter_id))
+        if goal is not None:
+            valid_source = or_(last_source.is_(None), valid_source)
+        states = (
+            select(ChapterLearningState, Chapter.title, Material.title)
+            .join(Chapter, Chapter.id == ChapterLearningState.chapter_id)
+            .join(Material, Material.id == Chapter.material_id)
+            .where(ChapterLearningState.user_id == uid, Material.user_id == uid, valid_source,
+                   Material.id.in_(material_ids), ChapterLearningState.updated_at < end)
+            .order_by(ChapterLearningState.updated_at.desc(), ChapterLearningState.id.desc())
+            .execution_options(populate_existing=True)
+        )
+        if target and target.chapter_id is not None:
+            states = states.where(Chapter.id == target.chapter_id)
+        elif target:
+            states = states.where(Material.id == target.material_id)
+        ch_row = (await db.execute(states.limit(1))).first()
         if ch_row:
-            chapter_state, chapter_title, material_title = ch_row[0], ch_row[1], ch_row[2]
-        else:
-            title_row = (
-                await db.execute(
-                    select(Chapter.title, Material.title)
-                    .join(Material, Material.id == Chapter.material_id)
-                    .where(Chapter.id == target_chapter_id, Material.user_id == uid)
-                )
-            ).first()
-            if title_row:
-                chapter_title, material_title = title_row[0], title_row[1]
-    if chapter_state is None and goal is not None and goal.material_id is not None:
-        ch_row = (
-            await db.execute(
-                select(ChapterLearningState, Chapter.title, Material.title)
-                .join(Chapter, Chapter.id == ChapterLearningState.chapter_id)
-                .join(Material, Material.id == Chapter.material_id)
-                .where(ChapterLearningState.user_id == uid, Chapter.material_id == goal.material_id)
-                .order_by(desc(ChapterLearningState.updated_at))
-                .limit(1)
-            )
-        ).first()
-        if ch_row:
-            chapter_state, chapter_title, material_title = ch_row[0], ch_row[1], ch_row[2]
-    if chapter_state is None:
-        ch_row = (
-            await db.execute(
-                select(ChapterLearningState, Chapter.title, Material.title)
-                .join(Chapter, Chapter.id == ChapterLearningState.chapter_id)
-                .join(Material, Material.id == Chapter.material_id)
-                .where(
-                    ChapterLearningState.user_id == uid,
-                    ChapterLearningState.updated_at >= start,
-                    ChapterLearningState.updated_at < end,
-                )
-                .order_by(desc(ChapterLearningState.updated_at))
-                .limit(1)
-            )
-        ).first()
-        if ch_row:
-            chapter_state, chapter_title, material_title = ch_row[0], ch_row[1], ch_row[2]
+            chapter_state, chapter_title, material_title = ch_row
 
-    # Today's study sessions & evaluations
-    session_stmt = select(StudySession.id, Task.title, StudySession.summary, Task.goal_id).join(Task).where(
-        StudySession.user_id == uid,
-        StudySession.ended_at >= start,
-        StudySession.ended_at < end,
-    )
+    # StudySession belongs to a task, not to ChatConversation (even if IDs coincide).
+    session_rows, eval_rows = [], []
+    next_task = None
     if goal is not None:
-        session_stmt = session_stmt.where(Task.goal_id == goal.id)
-    session_rows = (await db.execute(session_stmt.order_by(desc(StudySession.ended_at)).limit(4))).all()
+        task_scope = (Task.goal_id == goal.id) & or_(Task.chapter_id.is_(None), Task.chapter_id.in_(chapter_ids))
+        session_rows = (await db.execute(
+            select(StudySession.id, Task.title, StudySession.summary)
+            .join(Task, Task.id == StudySession.task_id)
+            .where(task_scope, StudySession.user_id == uid,
+                   or_(StudySession.chapter_id.is_(None), StudySession.chapter_id.in_(chapter_ids)),
+                   StudySession.ended_at >= start, StudySession.ended_at < end)
+            .order_by(StudySession.ended_at.desc(), StudySession.id.desc()).limit(4)
+        )).all()
+        eval_rows = (await db.execute(
+            select(OutputEvaluation.id, OutputEvaluation.passed, Task.title)
+            .join(Task, Task.id == OutputEvaluation.task_id)
+            .where(task_scope, OutputEvaluation.user_id == uid,
+                   or_(OutputEvaluation.material_id.is_(None), OutputEvaluation.material_id.in_(material_ids)),
+                   or_(OutputEvaluation.chapter_id.is_(None), OutputEvaluation.chapter_id.in_(chapter_ids)),
+                   OutputEvaluation.created_at >= start, OutputEvaluation.created_at < end)
+            .order_by(OutputEvaluation.created_at.desc(), OutputEvaluation.id.desc()).limit(4)
+        )).all()
+        next_task = (await db.execute(
+            select(Task.id, Task.title).where(task_scope, Task.status.in_(("pending", "in_progress")))
+            .order_by(Task.planned_date.asc().nullslast(), Task.id.asc()).limit(1)
+        )).first()
 
-    eval_stmt = select(OutputEvaluation.id, OutputEvaluation.passed, Task.title).join(
-        Task, Task.id == OutputEvaluation.task_id
-    ).where(
-        OutputEvaluation.user_id == uid,
-        OutputEvaluation.created_at >= start,
-        OutputEvaluation.created_at < end,
-    )
-    if goal is not None:
-        eval_stmt = eval_stmt.where(Task.goal_id == goal.id)
-    eval_rows = (await db.execute(eval_stmt.order_by(desc(OutputEvaluation.id)).limit(4))).all()
+    def captured_in_scope(source, chapter):
+        # A conflicting or archived source cannot be rescued by a chapter match.
+        from_conversation = source.in_(source_ids)
+        from_chapter = chapter.in_(chapter_ids)
+        linked = from_conversation & or_(chapter.is_(None), from_chapter)
+        if goal is None:
+            return linked
+        return or_(linked, source.is_(None) & from_chapter)
 
     # Today's newly captured Anki cards & wrong questions (concise fronts/topics only)
     card_rows = (
@@ -444,6 +474,7 @@ async def _collect_daily_study_evidence(
             select(AnkiCard.id, AnkiCard.front, AnkiCard.category)
             .where(
                 AnkiCard.user_id == uid,
+                captured_in_scope(AnkiCard.source_conversation_id, AnkiCard.chapter_id),
                 AnkiCard.retracted_at.is_(None),
                 AnkiCard.created_at >= start,
                 AnkiCard.created_at < end,
@@ -456,8 +487,11 @@ async def _collect_daily_study_evidence(
     wq_rows = (
         await db.execute(
             select(WrongQuestion.id, WrongQuestion.knowledge_point, WrongQuestion.error_type)
+            .join(Question, Question.id == WrongQuestion.question_id)
             .where(
                 WrongQuestion.user_id == uid,
+                Question.user_id == uid,
+                captured_in_scope(WrongQuestion.source_conversation_id, Question.chapter_id),
                 WrongQuestion.retracted_at.is_(None),
                 WrongQuestion.last_wrong_at >= start,
                 WrongQuestion.last_wrong_at < end,
@@ -467,45 +501,50 @@ async def _collect_daily_study_evidence(
         )
     ).all()
 
-    next_task_title: Optional[str] = None
-    if goal is not None:
-        raw_next_task = await db.scalar(
-            select(Task.title)
-            .where(Task.goal_id == goal.id, Task.status != "completed")
-            .order_by(Task.planned_date.asc().nullslast(), Task.id.asc())
-            .limit(1)
-        )
-        next_task_title = str(raw_next_task).strip() if raw_next_task else None
-
     # Best resume route for one-click "直接续学"
     continue_route = "/"
-    if conv_digests:
-        continue_route = f"/conversations/{conv_digests[0]['id']}"
+    if target:
+        continue_route = f"/conversations/{target.id}"
     elif chapter_state is not None and chapter_state.last_conversation_id:
         continue_route = f"/conversations/{int(chapter_state.last_conversation_id)}"
+    elif recent and chapter_state is None:
+        continue_route = f"/conversations/{recent[0].id}"
     elif goal is not None and goal.material_id is not None:
         continue_route = f"/materials?id={int(goal.material_id)}"
 
     chapter_payload: Optional[dict[str, Any]] = None
     if chapter_state is not None:
+        unresolved = chapter_state.unresolved_confusions or []
+        linked_ids = {c["conversation_id"] for c in unresolved
+                      if isinstance(c, dict) and isinstance(c.get("conversation_id"), int)}
+        valid_ids = set(await db.scalars(source_ids.where(
+            scope.c.id.in_(linked_ids), scope.c.chapter_id == chapter_state.chapter_id,
+        ))) if linked_ids else set()
         confusions = []
-        for conf in (chapter_state.unresolved_confusions or [])[:4]:
+        for conf in unresolved:
+            cid = conf.get("conversation_id") if isinstance(conf, dict) else None
+            if cid is not None and (not isinstance(cid, int) or cid not in valid_ids):
+                continue
             if isinstance(conf, dict) and str(conf.get("topic") or "").strip():
                 confusions.append(str(conf["topic"]).strip()[:80])
             elif isinstance(conf, str) and conf.strip():
                 confusions.append(conf.strip()[:80])
+            if len(confusions) == 4:
+                break
         chapter_payload = {
+            "chapter_id": chapter_state.chapter_id,
             "chapter_title": (chapter_title or "")[:80],
             "material_title": (material_title or "")[:80],
             "stop_point": str(chapter_state.current_stop_point or "").strip()[:140],
-            "mastered": [str(x).strip()[:80] for x in (chapter_state.mastered_points or [])[:4] if str(x).strip()],
+            # Settlement summaries and self-reports are not independently verified answers.
+            "mastered": [],
             "pending_checks": [str(x).strip()[:80] for x in (chapter_state.pending_checks or [])[:4] if str(x).strip()],
             "confusions": confusions,
             "updated_at": to_utc_iso(chapter_state.updated_at) if chapter_state.updated_at else "",
         }
 
     evidence_refs: list[dict[str, Any]] = []
-    for sid, _, _, _ in session_rows:
+    for sid, _, _ in session_rows:
         evidence_refs.append({"kind": "session", "id": int(sid)})
     for eid, _, _ in eval_rows:
         evidence_refs.append({"kind": "evaluation", "id": int(eid)})
@@ -514,10 +553,11 @@ async def _collect_daily_study_evidence(
 
     sessions_payload = [
         {"id": int(sid), "title": str(title or "")[:100], "summary": str(summary or "").strip()[:160]}
-        for sid, title, summary, _ in session_rows
+        for sid, title, summary in session_rows
     ]
     evals_payload = [
-        {"id": int(eid), "passed": passed, "title": str(title or "")[:100]}
+        {"id": int(eid), "passed": False if passed is False else None,
+         "verification": "unverified", "title": str(title or "")[:100]}
         for eid, passed, title in eval_rows
     ]
     cards_payload = [
@@ -529,26 +569,13 @@ async def _collect_daily_study_evidence(
         for wid, kp, et in wq_rows
     ]
 
-    has_today_activity = bool(
-        conv_digests or sessions_payload or evals_payload or cards_payload or wqs_payload or chapter_payload
+    fresh_checkpoint = bool(
+        chapter_payload and start <= chapter_state.updated_at < end
+        and (chapter_payload["stop_point"] or chapter_payload["pending_checks"] or chapter_payload["confusions"])
     )
-
-    fingerprint_material = {
-        "goal_id": int(goal.id) if goal is not None else None,
-        "convs": [(c["id"], c["title"], c["summary"], c["updated_at"]) for c in conv_digests],
-        "chapter": chapter_payload,
-        "sessions": [s["id"] for s in sessions_payload],
-        "evals": [(e["id"], e["passed"]) for e in evals_payload],
-        "cards": [c["id"] for c in cards_payload],
-        "wqs": [w["id"] for w in wqs_payload],
-    }
-    evidence_hash = hashlib.sha256(
-        json.dumps(fingerprint_material, ensure_ascii=False, sort_keys=True).encode("utf-8")
-    ).hexdigest()[:16]
-
-    return {
+    evidence = {
         "goal_title": (goal.title or "").strip()[:120] if goal is not None else None,
-        "next_task_title": next_task_title,
+        "next_task_title": next_task.title.strip() if next_task else None,
         "chapter_title": chapter_title,
         "material_title": material_title,
         "conversations": conv_digests,
@@ -559,9 +586,18 @@ async def _collect_daily_study_evidence(
         "wrong_questions": wqs_payload,
         "evidence_refs": evidence_refs[:16],
         "continue_route": continue_route,
-        "has_today_activity": has_today_activity,
-        "evidence_hash": evidence_hash,
+        "has_today_activity": bool(conv_digests or sessions_payload or evals_payload or cards_payload
+                                   or wqs_payload or fresh_checkpoint),
     }
+    fingerprint_material = {
+        "user_id": uid, "goal_id": goal.id if goal else None,
+        "conversation_id": conversation_id, "next_task_id": next_task.id if next_task else None,
+        "start": to_utc_iso(start), "end": to_utc_iso(end), "evidence": evidence,
+    }
+    evidence["evidence_hash"] = hashlib.sha256(
+        json.dumps(fingerprint_material, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    ).hexdigest()[:16]
+    return evidence
 
 
 def _build_heuristic_handoff(
@@ -695,7 +731,7 @@ async def _synthesize_handoff_with_ai(
             "要求：\n"
             "1. stage: 当前所处学习阶段或主题脉络（1句，<=50字）。\n"
             "2. next_lesson: 明天最值得直接续学的具体节点/课节（<=60字）。\n"
-            "3. completed: 1到4条今天真正拿下的核心进展（用人话提炼收获，不要机械照抄原始标题，每条<=90字）。\n"
+            "3. completed: 0到4条今天有依据的学习活动（每条<=90字）。自评、摘要和 AI 反馈不证明独立掌握，不能把看过写成通过。\n"
             "4. pending_verification: 0到4条今天暴露出、明天需要优先独立验收或防遗忘的薄弱点（每条<=90字）。\n"
             "5. next_step: 明天打开软件第一件事该如何无缝接上（具体可执行的一句话，<=160字）。\n"
             '输出格式：{"stage":"...","next_lesson":"...","completed":["..."],"pending_verification":["..."],"next_step":"..."}\n'
@@ -710,6 +746,8 @@ async def _synthesize_handoff_with_ai(
             timeout=timeout_seconds,
         )
         parsed = _extract_json_object(raw)
+        if not all(isinstance(parsed.get(k), str) and parsed[k].strip() for k in ("stage", "next_lesson", "next_step")):
+            return None
         fallback = _build_heuristic_handoff(evidence, previous_card)
         stage = str(parsed.get("stage") or "").strip()[:180] or fallback["stage"]
         next_lesson = str(parsed.get("next_lesson") or "").strip()[:180] or fallback["next_lesson"]
@@ -736,7 +774,7 @@ async def _synthesize_handoff_with_ai(
             "evidence_refs": evidence.get("evidence_refs") or [],
         }
     except Exception as exc:
-        logger.debug("AI 每日学习交接卡生成降级为规则汇总 uid=%s err=%s", uid, exc)
+        logger.debug("AI 每日学习交接卡生成降级为规则汇总 uid=%s err=%s", uid, type(exc).__name__)
         return None
     finally:
         if provider is not None:
@@ -755,226 +793,19 @@ async def get_or_generate_auto_daily_handoff(
     now=None,
     create_provider_fn: Optional[Callable[..., Any]] = None,
 ) -> dict[str, Any]:
-    """Read or silently AI-synthesize today's daily study handoff (works with or without Goals).
+    """Standalone generation; domain transactions use auto_sync_daily_handoff instead."""
+    from app.services.handoff_refinement import prepare_handoff, refine_handoff
 
-    Uses an evidence fingerprint cache so repeated TodayPage visits cost 0 LLM tokens when
-    no new study progress has happened since the last synthesis.
-    """
-    from app.models.chat import ChatConversation
-    from app.models.material import Chapter
-
-    moment = now or utc_now_db()
-    today, start, end = await day_bounds(db, uid, timezone, moment)
-    today_iso = today.isoformat()
-
-    # Resolve linked active Goal if any (optional — never blocks goal-less learners!)
-    goal: Optional[Goal] = None
-    if goal_id is not None:
-        goal = await db.scalar(select(Goal).where(Goal.id == goal_id, Goal.user_id == uid))
-    if goal is None and conversation_id is not None:
-        conv = await db.scalar(
-            select(ChatConversation).where(
-                ChatConversation.id == conversation_id,
-                ChatConversation.user_id == uid,
-            )
-        )
-        if conv is not None:
-            mat_id = getattr(conv, "material_id", None)
-            if mat_id is None and getattr(conv, "chapter_id", None) is not None:
-                mat_id = await db.scalar(select(Chapter.material_id).where(Chapter.id == conv.chapter_id))
-            if mat_id is not None:
-                goal = await db.scalar(
-                    select(Goal)
-                    .where(Goal.user_id == uid, Goal.status == "active", Goal.material_id == mat_id)
-                    .order_by(Goal.updated_at.desc(), Goal.id.desc())
-                    .limit(1)
-                )
-    if goal is None:
-        goal = await db.scalar(
-            select(Goal)
-            .where(Goal.user_id == uid, Goal.status == "active")
-            .order_by(Goal.updated_at.desc(), Goal.id.desc())
-            .limit(1)
-        )
-
-    goal_id_val = int(goal.id) if goal is not None else None
-    goal_title = (goal.title or "").strip() if goal is not None else None
-
-    evidence = await _collect_daily_study_evidence(
-        db,
-        uid,
-        goal=goal,
-        conversation_id=conversation_id,
-        start=start,
-        end=end,
-    )
-    cached = await _read_auto_handoff_cache(db, uid)
-
-    # 1. Fingerprint cache hit: 0 LLM calls!
-    if (
-        not force
-        and cached
-        and cached.get("study_date") == today_iso
-        and cached.get("evidence_hash") == evidence["evidence_hash"]
-        and cached.get("goal_id") == goal_id_val
-        and isinstance(cached.get("handoff"), dict)
-    ):
-        return {
-            "status": "ready",
-            "is_today": True,
-            "generated_by": cached.get("generated_by") or "ai",
-            "study_date": today_iso,
-            "updated_at": cached.get("updated_at") or to_utc_iso(moment),
-            "goal_id": goal_id_val,
-            "goal_title": goal_title,
-            "continue_route": cached.get("continue_route") or evidence["continue_route"],
-            "handoff": cached["handoff"],
-        }
-
-    # 2. If there is no study activity today yet, return latest saved/cached handoff without burning tokens.
-    if not evidence["has_today_activity"]:
-        if goal is not None:
-            latest_saved = (await read_handoff(db, uid, goal_id_val))["handoff"]
-            if latest_saved:
-                return {
-                    "status": "ready",
-                    "is_today": latest_saved["study_date"] == today_iso,
-                    "generated_by": "saved",
-                    "study_date": latest_saved["study_date"],
-                    "updated_at": latest_saved.get("updated_at"),
-                    "goal_id": goal_id_val,
-                    "goal_title": goal_title,
-                    "continue_route": evidence["continue_route"],
-                    "handoff": {
-                        "stage": latest_saved["stage"],
-                        "teaching_round": latest_saved.get("teaching_round"),
-                        "next_lesson": latest_saved["next_lesson"],
-                        "completed": latest_saved.get("completed") or [],
-                        "pending_verification": latest_saved.get("pending_verification") or [],
-                        "next_step": latest_saved["next_step"],
-                        "evidence_refs": latest_saved.get("evidence_refs") or [],
-                    },
-                }
-        if cached and isinstance(cached.get("handoff"), dict):
-            return {
-                "status": "ready",
-                "is_today": cached.get("study_date") == today_iso,
-                "generated_by": cached.get("generated_by") or "ai",
-                "study_date": cached.get("study_date") or today_iso,
-                "updated_at": cached.get("updated_at"),
-                "goal_id": cached.get("goal_id"),
-                "goal_title": cached.get("goal_title"),
-                "continue_route": cached.get("continue_route") or "/",
-                "handoff": cached["handoff"],
-            }
-        return {
-            "status": "empty",
-            "is_today": False,
-            "generated_by": None,
-            "study_date": today_iso,
-            "updated_at": None,
-            "goal_id": goal_id_val,
-            "goal_title": goal_title,
-            "continue_route": "/",
-            "handoff": None,
-        }
-
-    # 3. Synthesize fresh handoff via AI (with clean heuristic fallback when AI is unavailable).
-    previous_card: Optional[dict[str, Any]] = None
-    expected_version = 0
-    if goal is not None:
-        today_saved = (await read_handoff(db, uid, goal_id_val, today))["handoff"]
-        if today_saved:
-            previous_card = today_saved
-            expected_version = int(today_saved["version"])
-        else:
-            previous_card = (await read_handoff(db, uid, goal_id_val))["handoff"]
-    elif cached and isinstance(cached.get("handoff"), dict):
-        previous_card = cached["handoff"]
-
-    ai_card: Optional[dict[str, Any]] = None
-    if allow_llm:
-        ai_card = await _synthesize_handoff_with_ai(
-            db,
-            uid,
-            evidence,
-            previous_card,
-            create_provider_fn=create_provider_fn,
-        )
-
-    if ai_card is not None:
-        card_payload = ai_card
-        generated_by = "ai"
-    else:
-        card_payload = _build_heuristic_handoff(evidence, previous_card)
-        generated_by = "heuristic"
-
-    # Persist into durable learning_handoffs table when user has an active Goal (keeps MCP/resume in sync).
-    if goal is not None:
-        # Filter evidence_refs to goal-valid refs (sessions/evaluations already scoped to goal; anki_card is user-owned).
-        save_payload = HandoffSave(
-            goal_id=goal_id_val,
-            study_date=today,
-            time_zone=timezone,
-            expected_version=expected_version,
-            card=card_payload,
-        )
-        try:
-            saved_res = await save_handoff(db, uid, save_payload, now=moment)
-            saved_h = saved_res["handoff"]
-            card_payload = {
-                "stage": saved_h["stage"],
-                "teaching_round": saved_h.get("teaching_round"),
-                "next_lesson": saved_h["next_lesson"],
-                "completed": saved_h.get("completed") or [],
-                "pending_verification": saved_h.get("pending_verification") or [],
-                "next_step": saved_h["next_step"],
-                "evidence_refs": saved_h.get("evidence_refs") or [],
-            }
-        except HandoffError as exc:
-            logger.debug("learning_handoffs 持久化跳过（保留自动缓存）: %s", exc)
-
-    updated_iso = to_utc_iso(moment)
-    cache_record = {
-        "study_date": today_iso,
-        "evidence_hash": evidence["evidence_hash"],
-        "generated_by": generated_by,
-        "updated_at": updated_iso,
-        "goal_id": goal_id_val,
-        "goal_title": goal_title,
-        "continue_route": evidence["continue_route"],
-        "handoff": card_payload,
-    }
-    await _write_auto_handoff_cache(db, uid, cache_record, moment)
-
-    return {
-        "status": "ready",
-        "is_today": True,
-        "generated_by": generated_by,
-        "study_date": today_iso,
-        "updated_at": updated_iso,
-        "goal_id": goal_id_val,
-        "goal_title": goal_title,
-        "continue_route": evidence["continue_route"],
-        "handoff": card_payload,
-    }
+    result = await prepare_handoff(db, uid, goal_id=goal_id, conversation_id=conversation_id,
+                                   timezone=timezone, now=now, force=force, immediate=allow_llm)
+    if allow_llm and result.get("refining"):
+        return await refine_handoff(db, uid, result["scope_key"], now=now, create_provider_fn=create_provider_fn)
+    return result
 
 
 async def read_cached_daily_handoff_summary(db: AsyncSession, uid: int) -> Optional[dict[str, Any]]:
-    """Zero-LLM read helper for TodayPrimaryActionCard to stay aligned with the AI handoff card."""
-    cached = await _read_auto_handoff_cache(db, uid)
-    if cached and isinstance(cached.get("handoff"), dict):
-        return cached
-    latest = await read_handoff(db, uid)
-    if latest.get("handoff"):
-        h = latest["handoff"]
-        return {
-            "study_date": h["study_date"],
-            "goal_id": h["goal_id"],
-            "continue_route": "/",
-            "handoff": h,
-        }
-    return None
+    from app.services.handoff_refinement import current_handoff
+    return await current_handoff(db, uid)
 
 
 async def auto_sync_daily_handoff(
@@ -987,14 +818,12 @@ async def auto_sync_daily_handoff(
     now=None,
 ) -> dict | None:
     """Silently build/update today's daily handoff card from study evidence (no manual form needed)."""
-    result = await get_or_generate_auto_daily_handoff(
-        db,
-        uid,
-        conversation_id=conversation_id,
-        goal_id=goal_id,
-        allow_llm=allow_llm,
-        now=now,
-    )
+    from app.services.handoff_refinement import prepare_handoff
+    # Settlement owns its transaction. Enqueue only: never roll back its writes
+    # or wait for a provider while holding the learner's mutation lock.
+    async with db.begin_nested():
+        result = await prepare_handoff(db, uid, goal_id=goal_id, conversation_id=conversation_id,
+                                       immediate=allow_llm, now=now)
     return result if result.get("status") == "ready" else None
 
 

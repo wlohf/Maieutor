@@ -1,13 +1,15 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
 import { ArrowRight, Bookmark, CheckCircle2, CircleAlert, RefreshCw, Sparkles } from 'lucide-react'
-import { Button, Dialog, IconButton, Skeleton } from '../../ui'
+import { Button, Dialog, IconButton, Skeleton, Textarea } from '../../ui'
+import { qk } from '../../app/queryClient'
 import { tr, trf } from '../../i18n'
 import { useAuthStore } from '../../stores/authStore'
-import { getApiErrorMessage } from '../../services/apiClient'
+import { ApiRequestError, getApiErrorMessage } from '../../services/apiClient'
 import {
   getAutoDailyHandoff,
+  updateHandoffNextStep,
   type AutoDailyHandoffResponse,
   type HandoffEvidence,
 } from '../../services/learningHandoffApi'
@@ -39,12 +41,29 @@ function References({ refs }: { refs: HandoffEvidence[] }) {
   )
 }
 
+function sameHandoff(a: AutoDailyHandoffResponse, b: AutoDailyHandoffResponse) {
+  return a.scope_key === b.scope_key && a.study_date === b.study_date
+}
+
 export function LearningHandoff() {
+  const owner = useAuthStore(st => st.user?.id)
+  return <DailyHandoff key={owner} owner={owner} />
+}
+
+function DailyHandoff({ owner }: { owner: number | undefined }) {
   const navigate = useNavigate()
   const qc = useQueryClient()
-  const owner = useAuthStore(st => st.user?.id)
   const [detailOpen, setDetailOpen] = useState(false)
-  const [refreshing, setRefreshing] = useState(false)
+  const [busy, setBusy] = useState<'refresh' | 'save' | 'restore' | null>(null)
+  const [draft, setDraft] = useState<{ source: AutoDailyHandoffResponse; text: string } | null>(null)
+  const [error, setError] = useState('')
+  const editButton = useRef<HTMLButtonElement>(null)
+  const wasEditing = useRef(false)
+  const editing = draft !== null
+  useEffect(() => {
+    if (wasEditing.current && !editing) editButton.current?.focus()
+    wasEditing.current = editing
+  }, [editing])
 
   const queryKey = ['auto-daily-handoff', owner] as const
   const autoQuery = useQuery<AutoDailyHandoffResponse>({
@@ -54,21 +73,13 @@ export function LearningHandoff() {
     refetchOnWindowFocus: false,
   })
 
-  const handleRefresh = async () => {
-    if (refreshing) return
-    setRefreshing(true)
-    try {
-      const fresh = await getAutoDailyHandoff(true)
-      qc.setQueryData(queryKey, fresh)
-    } finally {
-      setRefreshing(false)
-    }
-  }
-
-  const data = autoQuery.data
+  const latest = autoQuery.data
+  // Keep the draft with its original card even if the active scope or study day changes.
+  const moved = draft && (!latest?.handoff || !sameHandoff(draft.source, latest))
+  const data = moved ? draft?.source : latest
   const card = data?.status === 'ready' ? data.handoff : null
 
-  if (autoQuery.isLoading) {
+  if (autoQuery.isLoading && !data) {
     return (
       <section className={s.card} aria-label={tr('今日学习交接')}>
         <Skeleton height={86} radius={12} />
@@ -76,7 +87,7 @@ export function LearningHandoff() {
     )
   }
 
-  if (autoQuery.isError) {
+  if (autoQuery.isError && !data) {
     return (
       <section className={s.card} aria-label={tr('今日学习交接')}>
         <div className={s.emptyRow}>
@@ -124,6 +135,59 @@ export function LearningHandoff() {
     || card.pending_verification.length > 2
     || card.evidence_refs.length > 0
 
+  const editable = data.scope_key && Number.isInteger(data.version)
+  const changed = draft && !moved && draft.source.version !== data.version
+  const text = draft?.text.trim() ?? ''
+  const canSave = !busy && !moved && text.length > 0 && text !== card.next_step
+  const cancel = () => {
+    setDraft(null)
+    setError('')
+  }
+
+  const update = async (action: 'refresh' | 'save' | 'restore') => {
+    if (busy || moved || (action === 'save' && !canSave)) return
+    setBusy(action)
+    setError('')
+    try {
+      const fresh = action === 'refresh'
+        ? await getAutoDailyHandoff(true)
+        : await updateHandoffNextStep({
+            scope_key: data.scope_key,
+            study_date: data.study_date,
+            expected_version: data.version,
+            next_step: action === 'restore' ? null : text,
+          })
+      // An earlier GET must not replace a successful edit, nor a late response a newer card.
+      await qc.cancelQueries({ queryKey })
+      qc.setQueryData<AutoDailyHandoffResponse>(queryKey, current => {
+        if (!current || !sameHandoff(current, data)) return undefined
+        if (sameHandoff(current, fresh) && current.version > fresh.version) return undefined
+        return fresh
+      })
+      setDraft(null)
+      if (action !== 'refresh') {
+        void qc.invalidateQueries({ queryKey: ['coach', 'focus', owner] })
+        void qc.invalidateQueries({ queryKey: ['today', 'primary-action', owner] })
+        void qc.invalidateQueries({ queryKey: ['today', 'coach-suggestion', owner] })
+        void qc.invalidateQueries({ queryKey: qk.brief(false) })
+        void qc.invalidateQueries({ queryKey: qk.goalContext() })
+      }
+    } catch (err) {
+      if (err instanceof ApiRequestError && err.status === 409) {
+        const result = await autoQuery.refetch()
+        if (result.isError || result.data?.version === data.version) {
+          setError(tr('交接卡已更新，暂时无法读取最新内容。请重试。'))
+        } else if (!draft) {
+          setError(tr('交接卡已更新，请核对最新的下一步。'))
+        }
+      } else {
+        setError(getApiErrorMessage(err, action === 'refresh' ? '今日学习交接卡暂时无法读取。' : '交接卡保存失败，请重试。'))
+      }
+    } finally {
+      setBusy(null)
+    }
+  }
+
   return (
     <section className={s.card} aria-label={tr('今日学习交接')}>
       <header className={s.cardHead}>
@@ -145,13 +209,13 @@ export function LearningHandoff() {
           <IconButton
             label={tr('重新整理交接卡')}
             size="sm"
-            disabled={refreshing}
-            onClick={() => void handleRefresh()}
+            disabled={editing || !!busy}
+            onClick={() => void update('refresh')}
           >
-            <RefreshCw className={refreshing ? s.spinning : undefined} />
+            <RefreshCw className={busy === 'refresh' ? s.spinning : undefined} />
           </IconButton>
           {hasDetail && (
-            <Button size="sm" variant="ghost" onClick={() => setDetailOpen(true)}>
+            <Button size="sm" variant="ghost" disabled={editing || !!busy} onClick={() => setDetailOpen(true)}>
               {tr('查看详情')}
             </Button>
           )}
@@ -159,6 +223,7 @@ export function LearningHandoff() {
             size="sm"
             variant="editorial"
             icon={<ArrowRight />}
+            disabled={editing || busy === 'restore'}
             onClick={() => navigate(data.continue_route || '/')}
           >
             {tr('直接续学')}
@@ -172,7 +237,69 @@ export function LearningHandoff() {
             <strong>{card.next_lesson}</strong>
             <span>{card.stage}</span>
           </div>
-          <p className={s.nextStep}>{card.next_step}</p>
+          {draft ? (
+            <>
+              <Textarea
+                aria-label={tr('下一步')}
+                autoFocus
+                rows={2}
+                maxLength={400}
+                className={s.editor}
+                value={draft.text}
+                readOnly={!!busy}
+                onChange={event => setDraft({ ...draft, text: event.target.value })}
+                onKeyDown={event => {
+                  if (event.nativeEvent.isComposing || (event.key !== 'Escape' && event.key !== 'Enter')) return
+                  event.preventDefault()
+                  event.stopPropagation()
+                  if (busy) return
+                  if (event.key === 'Escape') cancel()
+                  else void update('save')
+                }}
+              />
+              {moved ? (
+                <p className={s.meta} role="alert">{tr('学习范围或日期已变更，无法保存到原交接卡。请复制输入后取消。')}</p>
+              ) : changed && (
+                <p className={s.meta} role="alert">
+                  {tr('交接卡已更新，你的输入已保留。请核对后再保存。')}
+                  <br />
+                  {trf('当前下一步：{0}', [card.next_step])}
+                </p>
+              )}
+              <div className={s.stepActions}>
+                <Button size="sm" variant="ghost" disabled={!!busy} onClick={cancel}>{tr('取消')}</Button>
+                <Button size="sm" loading={busy === 'save'} disabled={!canSave} onClick={() => void update('save')}>
+                  {tr('保存')}
+                </Button>
+              </div>
+            </>
+          ) : (
+            <div className={s.stepRow}>
+              <p className={s.nextStep}>{card.next_step}</p>
+              {editable && (
+                <div className={s.stepActions}>
+                  <Button
+                    ref={editButton}
+                    size="sm"
+                    variant="ghost"
+                    disabled={!!busy || detailOpen}
+                    onClick={() => {
+                      setError('')
+                      setDraft({ source: data, text: card.next_step })
+                    }}
+                  >
+                    {tr('改一句')}
+                  </Button>
+                  {data.next_step_overridden && (
+                    <Button size="sm" variant="ghost" disabled={!!busy || detailOpen} loading={busy === 'restore'} onClick={() => void update('restore')}>
+                      {tr('恢复自动')}
+                    </Button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+          {error && <p className={s.meta} role="alert">{error}</p>}
         </div>
 
         {(card.completed.length > 0 || card.pending_verification.length > 0) && (

@@ -27,9 +27,10 @@
 
 .cardHeadActions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.35rem;
-  flex: none;
+  max-width: 100%;
 }
 
 .iconBadge {
@@ -78,6 +79,7 @@
   display: flex;
   flex-direction: column;
   gap: 0.25rem;
+  overflow-wrap: anywhere;
   padding: 0.6875rem 0.8125rem;
   border: 0.5px solid var(--mx-hairline);
   border-radius: var(--mx-r-control);
@@ -102,16 +104,40 @@
   font-size: var(--mx-type-caption);
 }
 
+.stepRow,
+.stepActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25rem;
+}
+
+.stepActions {
+  justify-content: flex-end;
+  margin-inline-start: auto;
+}
+
 .nextStep {
+  flex: 1 1 15rem;
   margin: 0;
   color: var(--mx-text-2);
   font-size: var(--mx-type-meta);
   line-height: 1.6;
 }
 
+.nextBox .editor {
+  min-height: 4rem;
+  margin-block: 0.25rem;
+  font-size: var(--mx-type-meta);
+}
+
+.nextBox .meta {
+  margin: 0;
+}
+
 .columns {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(14rem, 100%), 1fr));
   gap: 0.75rem;
 }
 

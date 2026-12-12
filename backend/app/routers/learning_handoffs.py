@@ -7,7 +7,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth import get_current_user
 from app.database import get_db
 from app.models.user import User
-from app.schemas.learning_handoff import HandoffSave
+from app.schemas.learning_handoff import HandoffNextStep, HandoffSave
+from app.services.handoff_refinement import change_next_step
 from app.services.learning_handoff_service import (
     HandoffError,
     draft_handoff,
@@ -35,9 +36,22 @@ async def auto_daily(
             user.id,
             goal_id=goal_id,
             timezone=zone,
-            allow_llm=True,
+            allow_llm=refresh,
             force=refresh,
         )
+        await db.commit()
+        return result
+    except HandoffError as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
+
+
+@router.post("/handoffs/next-step")
+async def edit_next_step(data: HandoffNextStep, response: Response,
+                         zone: str | None = Header(None, alias="X-Mnemox-Time-Zone"),
+                         user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        result = await change_next_step(db, user.id, data, timezone=zone)
         await db.commit()
         return result
     except HandoffError as exc:

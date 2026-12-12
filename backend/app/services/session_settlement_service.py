@@ -936,7 +936,7 @@ async def settle_conversation_session(
             except Exception as exc:
                 logger.warning("Anchor case settlement linkage skipped: %s", exc)
 
-    # 7. Silently refresh AI daily study handoff card after session settlement (fingerprint-deduped)
+    # 7. Persist the checkpoint and queue refinement atomically with settlement.
     try:
         from app.services.learning_handoff_service import auto_sync_daily_handoff
 
