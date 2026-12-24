@@ -22,6 +22,8 @@ export interface AISettingsFocusTarget {
   nonce: number
 }
 
+export type OnboardingMode = 'tour' | 'quickstart'
+
 interface ShellState {
   sidebarCollapsed: boolean
   mobileNavOpen: boolean
@@ -33,6 +35,7 @@ interface ShellState {
   settingsArg: string | null
   settingsFocus: AISettingsFocusTarget | null
   onboardingOpen: boolean
+  onboardingMode: OnboardingMode
   conflictsOpen: boolean
   coachChatOpen: boolean
   /** True once the user explicitly toggles/persists coachChatOpen instead of following route default. */
@@ -55,6 +58,8 @@ interface ShellState {
   clearSettingsFocus: () => void
   closeSettings: () => void
   setOnboardingOpen: (v: boolean) => void
+  openOnboardingTour: () => void
+  openOnboardingQuickstart: () => void
   setConflictsOpen: (v: boolean) => void
   toggleCoachChatOpen: () => void
   setCoachChatOpen: (v: boolean) => void
@@ -99,6 +104,7 @@ export const useShell = create<ShellState>(set => ({
   settingsArg: null,
   settingsFocus: null,
   onboardingOpen: false,
+  onboardingMode: 'tour',
   conflictsOpen: false,
   coachChatOpen: readBool(COACH_CHAT_OPEN_KEY, false),
   coachChatPinned: hasStoredKey(COACH_CHAT_OPEN_KEY),
@@ -133,7 +139,9 @@ export const useShell = create<ShellState>(set => ({
   }),
   clearSettingsFocus: () => set({ settingsFocus: null }),
   closeSettings: () => set({ settingsOpen: false, settingsFocus: null }),
-  setOnboardingOpen: v => set({ onboardingOpen: v }),
+  setOnboardingOpen: v => set(s => ({ onboardingOpen: v, onboardingMode: v ? s.onboardingMode : 'tour' })),
+  openOnboardingTour: () => set({ onboardingOpen: true, onboardingMode: 'tour', settingsOpen: false, mobileNavOpen: false }),
+  openOnboardingQuickstart: () => set({ onboardingOpen: true, onboardingMode: 'quickstart', settingsOpen: false, mobileNavOpen: false }),
   setConflictsOpen: v => set({ conflictsOpen: v }),
   toggleCoachChatOpen: () =>
     set(s => {
@@ -221,6 +229,7 @@ export function resetShellSession(): void {
     settingsArg: null,
     settingsFocus: null,
     onboardingOpen: false,
+    onboardingMode: 'tour',
     conflictsOpen: false,
     splitNotesOpen: false,
   })

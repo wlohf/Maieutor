@@ -5,6 +5,7 @@ import { Button, Field, Input, Notice, Select, toast } from '../../ui'
 import { ApiRequestError, getApiErrorMessage } from '../../services/apiClient'
 import { modelRequestError } from '../../services/modelFailure'
 import { getPublicSystemConfig } from '../../services/systemApi'
+import { getDesktopBridge } from '../../services/desktopBridge'
 import { tr } from '../../i18n'
 import { quickConnectAI, updateProvider, notifyAIProvidersUpdated, type QuickConnectResult } from '../../services/aiSettingsApi'
 import { qk } from '../../app/queryClient'
@@ -121,11 +122,16 @@ export function ConnectAIPanel({ onConnected, onSkip, initialBaseUrl = '' }: {
   }
 
   const configured = guide.data
+  const isDesktop = Boolean(getDesktopBridge())
   return (
     <section aria-label="连接 AI" className={s.connectPanel}>
       <div className={s.connectHead}>
         <strong className={s.connectTitle}>先连上一个 AI</strong>
-        <p className={s.connectLead}>Key 在服务端加密保存。对话、备课和课后整理可能调用你的模型并消耗额度。</p>
+        <p className={s.connectLead}>
+          {isDesktop
+            ? 'Key 仅加密保存在你本机。支持 OpenAI / Anthropic / Gemini 或本机 Ollama / LM Studio，对话和蒸馏可能消耗对应额度。'
+            : 'Key 在服务端加密保存。对话、备课和课后整理可能调用你的模型并消耗额度。'}
+        </p>
       </div>
       {!result ? (
         <>
@@ -236,9 +242,11 @@ export function ConnectAIPanel({ onConnected, onSkip, initialBaseUrl = '' }: {
         </>
       )}
       <div className={s.connectLinks}>
-        <button type="button" className={s.connectTextBtn} onClick={() => setShowMcp(value => !value)}>
-          我主要在 ChatGPT 里学（不需要 Key）
-        </button>
+        {!isDesktop && (
+          <button type="button" className={s.connectTextBtn} onClick={() => setShowMcp(value => !value)}>
+            我主要在 ChatGPT 里学（不需要 Key）
+          </button>
+        )}
         {onSkip && (
           <button type="button" className={s.connectTextBtn} onClick={onSkip}>
             先跳过

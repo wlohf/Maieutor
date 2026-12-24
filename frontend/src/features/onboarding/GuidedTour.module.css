@@ -1,0 +1,264 @@
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: var(--mx-z-overlay);
+  pointer-events: auto;
+}
+
+.scrimFull {
+  position: fixed;
+  inset: 0;
+  background: var(--mx-scrim);
+  backdrop-filter: blur(3px);
+  -webkit-backdrop-filter: blur(3px);
+  animation: fadeIn 220ms var(--mx-ease) both;
+}
+
+.spotlight {
+  position: fixed;
+  z-index: var(--mx-z-overlay);
+  border-radius: 12px;
+  pointer-events: none;
+  /* Creates the dimmed mask around the highlighted UI target without duplicating DOM */
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--mx-live) 82%, white),
+    0 0 0 6px color-mix(in srgb, var(--mx-live) 18%, transparent),
+    0 0 0 9999px var(--mx-scrim);
+  transition:
+    top 260ms var(--mx-spring),
+    left 260ms var(--mx-spring),
+    width 260ms var(--mx-spring),
+    height 260ms var(--mx-spring);
+}
+
+.card {
+  position: fixed;
+  z-index: var(--mx-z-modal);
+  width: min(25rem, calc(100vw - 2rem));
+  padding: 1.125rem 1.25rem 1rem;
+  border: 0.5px solid var(--mx-hairline-outer);
+  border-radius: 16px;
+  /* Translucent Liquid Glass surface + studio top bezel highlight */
+  background: var(--mx-glass-crisp);
+  backdrop-filter: blur(24px) saturate(165%);
+  -webkit-backdrop-filter: blur(24px) saturate(165%);
+  color: var(--mx-text);
+  box-shadow:
+    inset 0 1px 0 var(--mx-bezel-top),
+    var(--mx-glass-shadow);
+  animation: cardEnter 280ms var(--mx-spring-soft) both;
+  transition:
+    top 260ms var(--mx-spring),
+    left 260ms var(--mx-spring);
+}
+
+.cardCentered {
+  top: 50%;
+  left: 50%;
+  width: min(27.5rem, calc(100vw - 2rem));
+  transform: translate(-50%, -50%);
+  animation: cardEnterCentered 300ms var(--mx-spring-soft) both;
+}
+
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes cardEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0) scale(0.975);
+  }
+}
+
+@keyframes cardEnterCentered {
+  from {
+    opacity: 0;
+    transform: translate(-50%, calc(-50% + 10px)) scale(0.975);
+  }
+}
+
+.topRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.stepMeta {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.emblem {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 1.875rem;
+  height: 1.875rem;
+  border-radius: 8px;
+  background: linear-gradient(168deg, #2c2a26 0%, #121110 100%);
+  color: #F4F1EA;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    0 2px 6px -2px rgba(0, 0, 0, 0.35);
+}
+
+.stepBadge {
+  display: inline-flex;
+  align-items: center;
+  height: 1.375rem;
+  padding: 0 0.5rem;
+  border: 0.5px solid var(--mx-border);
+  border-radius: 999px;
+  background: var(--mx-ink-soft);
+  color: var(--mx-text-2);
+  font-size: 0.6875rem;
+  font-weight: 560;
+  font-variant-numeric: tabular-nums;
+}
+
+.skipBtn {
+  padding: 0.25rem 0.5rem;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--mx-text-3);
+  font-size: 0.75rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color var(--mx-t-fast) var(--mx-ease), color var(--mx-t-fast) var(--mx-ease);
+}
+
+.skipBtn:hover {
+  background: var(--mx-hover);
+  color: var(--mx-text);
+}
+
+.skipBtn:focus-visible {
+  outline: 2px solid var(--mx-focus-color);
+  outline-offset: 2px;
+}
+
+.title {
+  margin: 0.75rem 0 0;
+  font-size: 1.0625rem;
+  font-weight: 620;
+  line-height: 1.35;
+  letter-spacing: -0.015em;
+  color: var(--mx-text);
+}
+
+.desc {
+  margin: 0.4375rem 0 0;
+  font-size: 0.84375rem;
+  line-height: 1.6;
+  color: var(--mx-text-2);
+}
+
+.highlights {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  margin: 0.75rem 0 0;
+  padding: 0.625rem 0.75rem;
+  border: 0.5px solid var(--mx-hairline);
+  border-radius: 10px;
+  background: var(--mx-surface);
+  list-style: none;
+}
+
+.highlightItem {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.4375rem;
+  font-size: 0.78125rem;
+  line-height: 1.45;
+  color: var(--mx-text-2);
+}
+
+.highlightDot {
+  flex: none;
+  width: 5px;
+  height: 5px;
+  margin-top: 0.4375rem;
+  border-radius: 50%;
+  background: var(--mx-live);
+}
+
+.finalActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.875rem;
+}
+
+.quickLink {
+  margin-top: 0.5rem;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--mx-text-3);
+  font-size: 0.75rem;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.quickLink:hover {
+  color: var(--mx-text);
+}
+
+.footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-top: 1rem;
+  padding-top: 0.75rem;
+  border-top: 0.5px solid var(--mx-hairline);
+}
+
+.dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.dot {
+  width: 6px;
+  height: 6px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: var(--mx-border-strong);
+  cursor: pointer;
+  transition: width 220ms var(--mx-spring), background-color var(--mx-t-fast) var(--mx-ease);
+}
+
+.dot[data-active='true'] {
+  width: 18px;
+  background: var(--mx-ink);
+}
+
+.navBtns {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4375rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .scrimFull,
+  .card,
+  .cardCentered {
+    animation: none;
+  }
+  .spotlight,
+  .card,
+  .dot {
+    transition: none;
+  }
+}

@@ -673,7 +673,9 @@ async def check_update(db: AsyncSession = Depends(get_db), current_user: User = 
         )
 
     try:
-        async with httpx.AsyncClient(timeout=10.0, follow_redirects=False, trust_env=False) as client:
+        # Public/server deployments keep trust_env=False; local desktop respects user/system proxy.
+        trust_env = settings.ENVIRONMENT.lower() == "desktop"
+        async with httpx.AsyncClient(timeout=10.0, follow_redirects=False, trust_env=trust_env) as client:
             response = await client.get(manifest_url)
             response.raise_for_status()
             if len(response.content) > MAX_UPDATE_MANIFEST_BYTES:

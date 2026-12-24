@@ -64,6 +64,8 @@ function buildBackendEnv({ baseEnv = process.env, port, userData, frontendDistDi
   const resolvedAppVersion = String(appVersion || baseEnv.APP_VERSION || '').trim()
   return {
     ...baseEnv,
+    PYTHONUTF8: '1',
+    PYTHONIOENCODING: 'utf-8',
     HOST: '127.0.0.1',
     PORT: String(port),
     DEBUG: 'False',

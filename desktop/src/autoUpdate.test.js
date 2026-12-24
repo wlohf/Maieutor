@@ -166,3 +166,29 @@ test('readUpdateSettings falls back to defaults and writeUpdateSettings persists
     lastCheckedAt: 123,
   })
 })
+
+test('concurrent checkForUpdates calls coalesce into a single updater check', async () => {
+  let checkCalls = 0
+  let releaseCheck
+  const updater = new EventEmitter()
+  updater.checkForUpdates = () => {
+    checkCalls += 1
+    return new Promise((resolve) => {
+      releaseCheck = () => {
+        updater.emit('update-available', { version: '2.5.1' })
+        resolve()
+      }
+    })
+  }
+  updater.downloadUpdate = async () => {}
+  updater.quitAndInstall = () => {}
+
+  const manager = createAutoUpdateManager({ app: { getVersion: () => '2.5.0' }, updater })
+  const first = manager.checkForUpdates()
+  const second = manager.checkForUpdates()
+  assert.equal(checkCalls, 1)
+  releaseCheck()
+  const [s1, s2] = await Promise.all([first, second])
+  assert.equal(s1.phase, 'available')
+  assert.equal(s2.version, '2.5.1')
+})

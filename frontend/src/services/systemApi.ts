@@ -76,8 +76,10 @@ export async function getSystemVersion(): Promise<SystemVersionInfo> {
   return await apiFetch<SystemVersionInfo>('/api/system/version')
 }
 
-export async function checkSystemUpdate(): Promise<SystemUpdateInfo> {
-  return await apiFetch<SystemUpdateInfo>('/api/system/update-check')
+export async function checkSystemUpdate(options?: { quiet?: boolean }): Promise<SystemUpdateInfo> {
+  return await apiFetch<SystemUpdateInfo>('/api/system/update-check', {
+    quiet: options?.quiet,
+  })
 }
 
 export async function getOnboardingStatus(): Promise<OnboardingStatus> {

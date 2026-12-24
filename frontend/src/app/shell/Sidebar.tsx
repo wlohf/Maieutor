@@ -3,7 +3,7 @@ import * as RDialog from '@radix-ui/react-dialog'
 import * as RTooltip from '@radix-ui/react-tooltip'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { ChevronDown, Languages, LogOut, Moon, PanelLeft, RefreshCw, Rocket, Search, Settings, Sun, TriangleAlert, UserRound, X } from 'lucide-react'
+import { ChevronDown, Compass, Languages, LogOut, Moon, PanelLeft, RefreshCw, Rocket, Search, Settings, Sun, TriangleAlert, UserRound, X } from 'lucide-react'
 import { IconButton, Kbd, Menu, ProgressRing, Tooltip, Wordmark } from '../../ui'
 import { useAuthStore } from '../../stores/authStore'
 import { usePomodoroStore } from '../../stores/pomodoroStore'
@@ -65,7 +65,8 @@ export function Sidebar({ ready, inert, mobile = false }: { ready: boolean; iner
     setCommandOpen,
     setMobileNav,
     openSettings,
-    setOnboardingOpen,
+    openOnboardingTour,
+    openOnboardingQuickstart,
     setConflictsOpen,
   } = useShell()
   const badges = useNavBadges(ready, user?.created_at)
@@ -366,7 +367,8 @@ export function Sidebar({ ready, inert, mobile = false }: { ready: boolean; iner
               ...(conflictCount > 0
                 ? [{ key: 'conflicts', label: '处理同步冲突', icon: <TriangleAlert />, onSelect: () => setConflictsOpen(true) }]
                 : []),
-              { key: 'guide', label: '新手引导 / Demo', icon: <Rocket />, onSelect: () => setOnboardingOpen(true) },
+              { key: 'tour', label: '功能导览', icon: <Compass />, onSelect: () => openOnboardingTour() },
+              { key: 'guide', label: '新手引导 / Demo', icon: <Rocket />, onSelect: () => openOnboardingQuickstart() },
               { key: 'sep', type: 'separator' },
               {
                 key: 'logout',

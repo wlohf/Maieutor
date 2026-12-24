@@ -3,7 +3,10 @@ const { EventEmitter } = require('node:events')
 const { PassThrough, Writable } = require('node:stream')
 const { spawn } = require('node:child_process')
 const test = require('node:test')
-const { createBackendLifecycle, createQuitCoordinator } = require('./backendLifecycle')
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
+const { createBackendLifecycle, createQuitCoordinator, waitForBackendHealth } = require('./backendLifecycle')
 
 const limits = { graceMs: 10, killMs: 10, flushMs: 20 }
 function fixture(onKill = () => {}) {
@@ -169,4 +172,56 @@ test('real spawned child drains both pipes and ends writer after close', async (
   assert.match(text, /out/)
   assert.match(text, /err/)
   assert.match(text, /backend exited/)
+})
+
+test('waitForBackendHealth fails fast on early backend crash and includes backend.log tail', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'maieutor-health-'))
+  const logPath = path.join(tmpDir, 'backend.log')
+  const { RotatingLogWriter } = require('./rotatingLogWriter')
+  const logWriter = new RotatingLogWriter({ logPath })
+  const child = spawn(process.execPath, [
+    '-e',
+    'console.error("UnicodeDecodeError: gbk codec cannot decode"); process.exit(1)',
+  ])
+  const lifecycle = createBackendLifecycle()
+  const backendState = lifecycle.track(child, logWriter)
+
+  const startedAt = Date.now()
+  await assert.rejects(
+    () =>
+      waitForBackendHealth({
+        port: 19999,
+        timeoutMs: 15000,
+        pollIntervalMs: 500,
+        fetchImpl: async () => {
+          throw new TypeError('fetch failed')
+        },
+        backendState,
+        logPath,
+      }),
+    (error) => {
+      assert.match(error.message, /提前退出（code=1）/)
+      assert.match(error.message, /日志文件：/)
+      assert.match(error.message, /UnicodeDecodeError: gbk codec cannot decode/)
+      return true
+    },
+  )
+  assert.ok(Date.now() - startedAt < 4000, 'should fail fast instead of waiting full timeout')
+  fs.rmSync(tmpDir, { recursive: true, force: true })
+})
+
+test('waitForBackendHealth resolves as soon as /health returns 200', async () => {
+  let attempts = 0
+  await waitForBackendHealth({
+    port: 19998,
+    timeoutMs: 3000,
+    pollIntervalMs: 10,
+    fetchImpl: async (url) => {
+      assert.equal(url, 'http://127.0.0.1:19998/health')
+      attempts += 1
+      if (attempts < 2) throw new TypeError('fetch failed')
+      return { ok: true, status: 200 }
+    },
+  })
+  assert.equal(attempts, 2)
 })

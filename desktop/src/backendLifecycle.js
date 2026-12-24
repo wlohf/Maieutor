@@ -1,3 +1,5 @@
+const fs = require('node:fs')
+
 function within(promise, ms) {
   let timer
   return Promise.race([
@@ -116,4 +118,116 @@ function createQuitCoordinator({ stopBackend, app, onBeforeQuit = () => {}, onEr
   return { beforeQuit, markCleanupComplete, get isQuitting() { return isQuitting } }
 }
 
-module.exports = { createBackendLifecycle, createQuitCoordinator }
+function readLogTail(logPath, { maxLines = 25, maxBytes = 8192 } = {}) {
+  if (!logPath) return ''
+  try {
+    if (!fs.existsSync(logPath)) return ''
+    const stat = fs.statSync(logPath)
+    if (!stat.size) return ''
+    const length = Math.min(stat.size, maxBytes)
+    const buffer = Buffer.alloc(length)
+    const fd = fs.openSync(logPath, 'r')
+    try {
+      fs.readSync(fd, buffer, 0, length, stat.size - length)
+    } finally {
+      fs.closeSync(fd)
+    }
+    return buffer
+      .toString('utf8')
+      .replace(/\r\n/g, '\n')
+      .trim()
+      .split('\n')
+      .slice(-maxLines)
+      .join('\n')
+  } catch {
+    return ''
+  }
+}
+
+function formatBackendStartupFailure({ headline, cause, logPath, tail }) {
+  const parts = [headline]
+  if (cause) parts.push(`错误详情：${cause}`)
+  if (logPath) parts.push(`日志文件：${logPath}`)
+  if (tail) parts.push(`\n最近日志：\n${tail}`)
+  return parts.join('\n')
+}
+
+async function waitForBackendHealth({
+  port,
+  timeoutMs = 45000,
+  pollIntervalMs = 750,
+  fetchImpl = fetch,
+  backendState = null,
+  logPath = null,
+  readLogTailImpl = readLogTail,
+}) {
+  const deadline = Date.now() + timeoutMs
+  let lastError = null
+
+  const throwIfExited = async () => {
+    if (!backendState || (!backendState.exited && !backendState.closed && !backendState.spawnFailed)) {
+      return
+    }
+    const flushTargets = [backendState.closePromise, backendState.flushPromise].filter(Boolean)
+    if (flushTargets.length > 0) {
+      await within(Promise.all(flushTargets), 600)
+    }
+    const tail = readLogTailImpl(logPath)
+    const headline = backendState.spawnFailed
+      ? '无法启动本地后端进程'
+      : `本地后端服务启动失败并提前退出（code=${backendState.code ?? 'unknown'}${backendState.signal ? `, signal=${backendState.signal}` : ''}）`
+    const cause = backendState.error?.message || null
+    throw new Error(formatBackendStartupFailure({ headline, cause, logPath, tail }), {
+      cause: backendState.error || undefined,
+    })
+  }
+
+  const sleepOrExit = async (ms) => {
+    let timer
+    const racers = [new Promise((resolve) => { timer = setTimeout(resolve, ms) })]
+    if (backendState?.exitPromise) racers.push(backendState.exitPromise)
+    if (backendState?.closePromise) racers.push(backendState.closePromise)
+    try {
+      await Promise.race(racers)
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  while (Date.now() < deadline) {
+    await throwIfExited()
+    try {
+      const response = await fetchImpl(`http://127.0.0.1:${port}/health`)
+      if (response.ok) {
+        return
+      }
+      lastError = new Error(`health returned ${response.status}`)
+    } catch (error) {
+      lastError = error
+    }
+    await throwIfExited()
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) break
+    await sleepOrExit(Math.min(pollIntervalMs, remaining))
+  }
+
+  await throwIfExited()
+  const tail = readLogTailImpl(logPath)
+  const cause = lastError?.cause?.code || lastError?.cause?.message || lastError?.message || 'backend health check timed out'
+  throw new Error(
+    formatBackendStartupFailure({
+      headline: `等待本地后端就绪超时（${Math.max(1, Math.round(timeoutMs / 1000))} 秒）`,
+      cause,
+      logPath,
+      tail,
+    }),
+    { cause: lastError || undefined },
+  )
+}
+
+module.exports = {
+  createBackendLifecycle,
+  createQuitCoordinator,
+  readLogTail,
+  waitForBackendHealth,
+}

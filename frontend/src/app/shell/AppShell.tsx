@@ -27,6 +27,7 @@ import { DayCompletionFeedback } from '../../features/today/DayCompletionFeedbac
 import s from './shell.module.css'
 
 const SettingsDialog = lazy(() => import('../../features/settings/SettingsDialog').then(m => ({ default: m.SettingsDialog })))
+const GuidedTour = lazy(() => import('../../features/onboarding/GuidedTour').then(m => ({ default: m.GuidedTour })))
 const OnboardingDialog = lazy(() => import('../../features/onboarding/OnboardingDialog').then(m => ({ default: m.OnboardingDialog })))
 const ConflictDialog = lazy(() => import('../../features/sync/ConflictDialog').then(m => ({ default: m.ConflictDialog })))
 
@@ -263,6 +264,7 @@ export function AppShell() {
     immersive,
     settingsOpen,
     onboardingOpen,
+    onboardingMode,
     conflictsOpen,
   } = useShell()
   const bgImage = useThemeStore(st => st.bgImage)
@@ -390,7 +392,7 @@ export function AppShell() {
       <CommandPalette />
       <Suspense fallback={null}>
         {(settingsOpen || hasOpenedSettings) && <SettingsDialog />}
-        {(onboardingOpen || hasOpenedOnboarding) && <OnboardingDialog />}
+        {(onboardingOpen || hasOpenedOnboarding) && (onboardingMode === 'tour' ? <GuidedTour /> : <OnboardingDialog />)}
         {(conflictsOpen || hasOpenedConflicts) && <ConflictDialog />}
       </Suspense>
     </div>

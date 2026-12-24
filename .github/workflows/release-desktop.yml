@@ -179,6 +179,81 @@ jobs:
           }
           Write-Host "[OK] Silent installer layout verified"
 
+          # Launch the frozen backend WITHOUT PYTHONUTF8 to catch Windows ANSI/GBK startup crashes.
+          $smokeData = Join-Path $env:RUNNER_TEMP "maieutor-backend-smoke-data"
+          New-Item -ItemType Directory -Force -Path $smokeData | Out-Null
+          $stdoutLog = Join-Path $smokeData "stdout.log"
+          $stderrLog = Join-Path $smokeData "stderr.log"
+          $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+          $listener.Start()
+          $smokePort = ($listener.LocalEndpoint).Port
+          $listener.Stop()
+          $backendExe = Join-Path $installDir "resources\backend\mnemox-backend\mnemox-backend.exe"
+          $backendCwd = Join-Path $installDir "resources\backend\mnemox-backend"
+          $frontendDist = Join-Path $installDir "resources\frontend\dist"
+          $dbFile = (Join-Path $smokeData "study.db") -replace "\\", "/"
+          $psi = [System.Diagnostics.ProcessStartInfo]::new()
+          $psi.FileName = $backendExe
+          $psi.WorkingDirectory = $backendCwd
+          $psi.UseShellExecute = $false
+          $psi.CreateNoWindow = $true
+          $psi.RedirectStandardOutput = $true
+          $psi.RedirectStandardError = $true
+          $psi.Environment.Remove("PYTHONUTF8") | Out-Null
+          $psi.Environment.Remove("PYTHONIOENCODING") | Out-Null
+          $psi.Environment["HOST"] = "127.0.0.1"
+          $psi.Environment["PORT"] = [string]$smokePort
+          $psi.Environment["DEBUG"] = "False"
+          $psi.Environment["ENVIRONMENT"] = "desktop"
+          $psi.Environment["SERVE_FRONTEND"] = "True"
+          $psi.Environment["FRONTEND_DIST_DIR"] = $frontendDist
+          $psi.Environment["MNEMOX_DATA_DIR"] = $smokeData
+          $psi.Environment["DATABASE_URL"] = "sqlite+aiosqlite:///$dbFile"
+          $psi.Environment["SECRET_KEY"] = "ci-smoke-secret-key-at-least-32-chars-long-0001"
+          $psi.Environment["AI_KEY_ENCRYPTION_SECRET"] = "ci-smoke-secret-key-at-least-32-chars-long-0001"
+          $psi.Environment["RAG_ENABLED"] = "False"
+          $psi.Environment["RATE_LIMIT_ENABLED"] = "False"
+          $psi.Environment["CORS_ORIGINS"] = "[`"http://127.0.0.1:$smokePort`",`"http://localhost:$smokePort`"]"
+          $backendProc = [System.Diagnostics.Process]::Start($psi)
+          $outTask = $backendProc.StandardOutput.ReadToEndAsync()
+          $errTask = $backendProc.StandardError.ReadToEndAsync()
+          $healthy = $false
+          try {
+            $deadline = (Get-Date).AddSeconds(45)
+            while ((Get-Date) -lt $deadline) {
+              if ($backendProc.HasExited) {
+                throw "Installed mnemox-backend.exe exited early with code $($backendProc.ExitCode)"
+              }
+              try {
+                $resp = Invoke-RestMethod -Uri "http://127.0.0.1:$smokePort/health" -TimeoutSec 2
+                if ($resp.status -eq "ok") {
+                  $healthy = $true
+                  break
+                }
+              } catch {
+                Start-Sleep -Milliseconds 500
+              }
+            }
+            if (-not $healthy) {
+              throw "Installed mnemox-backend.exe did not become healthy on port $smokePort within 45s"
+            }
+            Write-Host "[OK] Installed mnemox-backend.exe passed /health without PYTHONUTF8"
+          } finally {
+            if (-not $backendProc.HasExited) {
+              $backendProc.Kill($true)
+              $backendProc.WaitForExit(5000) | Out-Null
+            }
+            $outText = if ($outTask.Wait(2000)) { $outTask.Result } else { "" }
+            $errText = if ($errTask.Wait(2000)) { $errTask.Result } else { "" }
+            if (-not $healthy) {
+              Write-Host "=== BACKEND STDOUT ==="
+              Write-Host $outText
+              Write-Host "=== BACKEND STDERR ==="
+              Write-Host $errText
+            }
+            Remove-Item -Recurse -Force $smokeData -ErrorAction SilentlyContinue
+          }
+
       - name: Generate SHA256SUMS.txt
         shell: pwsh
         run: |

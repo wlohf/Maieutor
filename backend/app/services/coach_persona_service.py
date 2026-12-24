@@ -12,7 +12,7 @@ from app.models.coach import CoachPreference
 from app.models.coach_persona import CoachPersona
 
 DEFAULT_PERSONA_ID = "kind-mentor"
-PRESET_ROWS = json.loads((Path(__file__).parents[1] / "data/coach_persona_presets.json").read_text())
+PRESET_ROWS = json.loads((Path(__file__).parents[1] / "data/coach_persona_presets.json").read_text(encoding="utf-8"))
 PRESETS = {row["id"]: row for row in PRESET_ROWS}
 PERSONA_PURPOSES = frozenset({"coach_chat", "proactive_copy", "journal_model"})
 

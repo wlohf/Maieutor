@@ -17,6 +17,11 @@ import {
   showDesktopCoachNotification,
 } from '../../services/desktopCoach'
 import { dismissOnboarding, getOnboardingStatus, checkSystemUpdate } from '../../services/systemApi'
+import {
+  checkForDesktopUpdate,
+  getDesktopUpdateState,
+  isDesktopUpdaterAvailable,
+} from '../../services/desktopUpdater'
 import { qk, queryClient } from '../queryClient'
 import { routeWithCoachAttempt, safeInternalRoute } from '../coachRoutes'
 import { refreshNotifications } from '../../features/notifications/NotificationBell'
@@ -186,6 +191,7 @@ export function useOnboardingAutoShow(ready: boolean) {
    Update check (web + desktop share the backend manifest)
 --------------------------------------------------------------------------- */
 const UPDATE_LAST_RESULT_KEY = 'sys_update_last'
+export const APP_UPDATE_INFO_EVENT = 'maieutor:update-info'
 
 export function useUpdateCheck(authenticated: boolean, userId?: number | null) {
   // Runs in App, above the query provider, so it uses the app's client directly.
@@ -197,11 +203,25 @@ export function useUpdateCheck(authenticated: boolean, userId?: number | null) {
     const enabled = () => isAutoUpdateCheckEnabled(userId)
     const intervalMs = () => readUpdateIntervalMinutes(userId) * 60_000
     const run = async () => {
-      const result = await checkSystemUpdate().catch(() => null)
+      const desktopTask = isDesktopUpdaterAvailable()
+        ? getDesktopUpdateState()
+            .then(state => {
+              if (state.phase === 'available' || state.phase === 'downloading' || state.phase === 'downloaded') {
+                return state
+              }
+              return checkForDesktopUpdate()
+            })
+            .catch(() => null)
+        : Promise.resolve(null)
+      const [result] = await Promise.all([
+        checkSystemUpdate({ quiet: true }).catch(() => null),
+        desktopTask,
+      ])
       if (destroyed || !result) return
       const payload = JSON.stringify(result)
       localStorage.setItem(UPDATE_LAST_RESULT_KEY, payload)
       window.dispatchEvent(new StorageEvent('storage', { key: UPDATE_LAST_RESULT_KEY, newValue: payload }))
+      window.dispatchEvent(new CustomEvent(APP_UPDATE_INFO_EVENT, { detail: result }))
       if (!result.has_update || !result.latest_version) return
       if (readSystemPref(SYS_UPDATE_NOTIFIED_VERSION_KEY, userId) === result.latest_version) return
       writeSystemPref(SYS_UPDATE_NOTIFIED_VERSION_KEY, result.latest_version, userId)

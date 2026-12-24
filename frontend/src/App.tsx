@@ -4,6 +4,7 @@ import { QueryClientProvider } from '@tanstack/react-query'
 import { Spinner, Toaster, TooltipProvider, toast } from './ui'
 import { queryClient } from './app/queryClient'
 import { useUpdateCheck } from './app/shell/globalBehaviours'
+import { AppUpdatePrompt } from './app/shell/AppUpdatePrompt'
 import { useScrollRestoration } from './app/shell/useScrollRestoration'
 import { useNewVersionPrompt } from './app/useNewVersionPrompt'
 import { setNotifySink } from './services/notify'
@@ -230,6 +231,7 @@ function App() {
           </Suspense>
         </BrowserRouter>
         <Toaster />
+        <AppUpdatePrompt authenticated={isAuthenticated} />
       </TooltipProvider>
     </QueryClientProvider>
   )

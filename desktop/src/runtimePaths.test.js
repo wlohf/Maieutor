@@ -48,6 +48,8 @@ test('backend environment uses stable user data and localhost-only port', () => 
     appVersion: '1.3.0',
   })
 
+  assert.equal(env.PYTHONUTF8, '1')
+  assert.equal(env.PYTHONIOENCODING, 'utf-8')
   assert.equal(env.HOST, '127.0.0.1')
   assert.equal(env.PORT, '18765')
   assert.equal(env.SERVE_FRONTEND, 'True')

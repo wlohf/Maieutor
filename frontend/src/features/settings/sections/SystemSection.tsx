@@ -74,7 +74,10 @@ export function SystemSection() {
   const check = async () => {
     setChecking(true)
     try {
-      const [sys, d] = await Promise.all([checkSystemUpdate(), desktop ? checkForDesktopUpdate().catch(() => null) : Promise.resolve(null)])
+      const [sys, d] = await Promise.all([
+        checkSystemUpdate({ quiet: true }),
+        desktop ? checkForDesktopUpdate().catch(() => null) : Promise.resolve(null),
+      ])
       setInfo(sys)
       if (d) setDesk(d)
       localStorage.setItem(LAST_KEY, JSON.stringify(sys))

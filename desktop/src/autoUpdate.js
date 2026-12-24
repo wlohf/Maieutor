@@ -154,6 +154,8 @@ function shouldAutoCheckForUpdates(enabled, lastCheckedAt, intervalMinutes, now 
 
 function createAutoUpdateManager({ app, onStateChange = () => {}, beforeInstall = () => {}, onInstallError = () => {}, updater }) {
   const autoUpdater = updater || require('electron-updater').autoUpdater
+  let checkPromise = null
+  let downloadPromise = null
   let installPromise = null
   let state = {
     ...buildInitialUpdateState(),
@@ -226,15 +228,27 @@ function createAutoUpdateManager({ app, onStateChange = () => {}, beforeInstall 
     getState() {
       return state
     },
-    async checkForUpdates() {
-      emit('checking')
-      await autoUpdater.checkForUpdates()
-      return state
+    checkForUpdates() {
+      if (checkPromise) return checkPromise
+      checkPromise = (async () => {
+        emit('checking')
+        await autoUpdater.checkForUpdates()
+        return state
+      })().finally(() => {
+        checkPromise = null
+      })
+      return checkPromise
     },
-    async downloadUpdate() {
-      await autoUpdater.downloadUpdate()
-      if (installPromise) await installPromise
-      return state
+    downloadUpdate() {
+      if (downloadPromise) return downloadPromise
+      downloadPromise = (async () => {
+        await autoUpdater.downloadUpdate()
+        if (installPromise) await installPromise
+        return state
+      })().finally(() => {
+        downloadPromise = null
+      })
+      return downloadPromise
     },
     install,
     quitAndInstall: install,

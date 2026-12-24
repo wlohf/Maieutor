@@ -5,7 +5,7 @@ import re
 import unicodedata
 from pathlib import Path
 
-_DATA = json.loads((Path(__file__).parents[1] / "data/coach_redline_rules.json").read_text())
+_DATA = json.loads((Path(__file__).parents[1] / "data/coach_redline_rules.json").read_text(encoding="utf-8"))
 RULE_VERSION = _DATA["version"]
 _RULES = [(row, [re.compile(p, re.I | re.S) for p in row["patterns"]]) for row in _DATA["rules"]]
 _PROHIBITION = re.compile(r"(?:不要说|不会说|不应说|禁止说|不许说|不是|并不是|(?:do not|don't|never|won't|will not)\s+(?:say|claim|pretend|tell you)(?:\s+that)?)\s*[：:'\"“‘]?\s*$", re.I)
