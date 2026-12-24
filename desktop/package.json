@@ -1,6 +1,6 @@
 {
   "name": "mnemox-desktop",
-  "version": "2.5.0",
+  "version": "2.5.1",
   "license": "MIT",
   "description": "Mnemox desktop shell",
   "main": "src/main.js",
@@ -49,6 +49,7 @@
       "**/*.node"
     ],
     "win": {
+      "icon": "assets/icon.ico",
       "target": [
         {
           "target": "nsis",
@@ -64,7 +65,10 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "Maieutor"
+      "shortcutName": "Maieutor",
+      "installerIcon": "assets/icon.ico",
+      "uninstallerIcon": "assets/icon.ico",
+      "installerHeaderIcon": "assets/icon.ico"
     }
   }
 }

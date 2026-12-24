@@ -1,9 +1,9 @@
 {
-  "latest_version": "2.5.0",
-  "release_notes": "启问 Maieutor v2.5.0：全链路静默知识与学习 DNA 蒸馏引擎（随学随蒸当前章 + 后台蒸全书/单篇/文件夹骨架 + 透明可编辑可撤回「我的学习 DNA」+ 一键导出标准 SKILL.md，盲测教学分 6.4→9.3）、通用交互式学习卡片（Intelligent UI，安全沙盒按需生成任意学科参数交互卡片）、自然语言全面松绑与工具/Skill 渐进式披露及每日零成本自复盘、弹性分段教学节奏、夜间笔记诊断默认开启主模型、AI 模型配置精简为四大主流协议、社论风 Today 驾驶舱与主题融合番茄钟统计环图，以及数据库并发锁、预算退避与热索引生产级加固（迁移 110）。",
-  "release_page": "https://github.com/wlohf/Maieutor/releases/tag/v2.5.0",
-  "published_at": "2026-12-20T12:00:00Z",
+  "latest_version": "2.5.1",
+  "release_notes": "启问 Maieutor v2.5.1：修复 Windows 默认 GBK/ANSI 编码下首次启动崩溃（TypeError: fetch failed）并升级早退快速日志诊断；全面替换桌面端安装包、主窗口与托盘为 Maieutor 新图标并移除 Electron 默认 File/Edit/View/Window/Help 菜单栏；修复登录左下角 502 更新源误弹窗并支持桌面端系统代理；新增右下角毛玻璃自动更新提示卡（支持实时进度条与一键下载后自动重启安装）；全新升级 6 步聚光灯交互式新手功能导览（每步均可「跳过引导」）。",
+  "release_page": "https://github.com/wlohf/Maieutor/releases/tag/v2.5.1",
+  "published_at": "2026-12-24T10:05:00Z",
   "downloads": {
-    "windows": "https://github.com/wlohf/Maieutor/releases/download/v2.5.0/Maieutor-Setup-2.5.0.exe"
+    "windows": "https://github.com/wlohf/Maieutor/releases/download/v2.5.1/Maieutor-Setup-2.5.1.exe"
   }
 }

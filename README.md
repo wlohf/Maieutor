@@ -15,7 +15,7 @@
 [![Backend](https://img.shields.io/badge/Backend-FastAPI%20%2B%20SQLAlchemy%202-009688.svg)](#技术栈与目录速览)
 [![Frontend](https://img.shields.io/badge/Frontend-React%2018%20%2B%20TypeScript-3178c6.svg)](#技术栈与目录速览)
 
-[在线体验](https://maieutor.com) · [Windows v2.5.0](https://github.com/wlohf/Maieutor/releases/tag/v2.5.0) · [为什么做启问](#为什么做启问) · [核心能力](#核心能力与差异化优势) · [自部署](#自部署直接复制给-ai-agent) · [高频避坑](#高频避坑)
+[在线体验](https://maieutor.com) · [Windows v2.5.1](https://github.com/wlohf/Maieutor/releases/tag/v2.5.1) · [为什么做启问](#为什么做启问) · [核心能力](#核心能力与差异化优势) · [自部署](#自部署直接复制给-ai-agent) · [高频避坑](#高频避坑)
 
 注册后可以免 Key 试做样题。自由对话需要连接自己的模型，备课和课后整理也可能消耗模型额度。网页版独立更新，桌面功能以对应版本的发布说明为准。
 
@@ -50,7 +50,7 @@
 - **后台静默备课、夜间笔记诊断与原答反馈闭环**：空闲时结合蒸馏骨架与上次停点按章备课；默认启用主模型夜间轻读个人笔记，次日自然抛出反例追问（原笔记绝不擅自篡改）；识别教材课后习题、按难度筛选随堂题，并用 48 小时无提示防泄题独立复测验证真实掌握。
 - **四大主流协议与生产级并发加固**：精简为 OpenAI Chat Completions / OpenAI Responses / Anthropic Messages / Gemini 四大主流协议（兼容自定义厂商与本地 Ollama / LM Studio）；消除后台任务持写锁调用模型，完善预算退避、错误精细分类与断线重放恢复。
 
-[v2.5.0 发布说明](release-notes-v2.5.0.md) · [近两周完整更新与推广亮点汇总](docs/updates/2026/2026-12-20-promotion-14day-summary.md)
+[v2.5.1 发布说明](release-notes-v2.5.1.md) · [v2.5.0 发布说明](release-notes-v2.5.0.md) · [近两周完整更新与推广亮点汇总](docs/updates/2026/2026-12-20-promotion-14day-summary.md)
 
 
 | 维度 | 传统 AI 聊天 / 普通笔记工具 | 启问 Maieutor |
