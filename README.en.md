@@ -15,7 +15,7 @@
 [![Backend](https://img.shields.io/badge/Backend-FastAPI%20%2B%20SQLAlchemy%202-009688.svg)](#tech-stack--repository-map)
 [![Frontend](https://img.shields.io/badge/Frontend-React%2018%20%2B%20TypeScript-3178c6.svg)](#tech-stack--repository-map)
 
-[Live Demo](https://maieutor.com) · [Windows v2.5.1](https://github.com/wlohf/Maieutor/releases/tag/v2.5.1) · [Why Maieutor](#why-maieutor) · [Core Capabilities](#core-capabilities--differentiators) · [Agent Deployment](#deployment-copy-to-your-ai-agent) · [Common Pitfalls](#common-pitfalls)
+[Live Demo](https://maieutor.com) · [Windows v2.5.2](https://github.com/wlohf/Maieutor/releases/tag/v2.5.2) · [Why Maieutor](#why-maieutor) · [Core Capabilities](#core-capabilities--differentiators) · [Agent Deployment](#deployment-copy-to-your-ai-agent) · [Common Pitfalls](#common-pitfalls)
 
 Try a sample exercise after signup without a key. Chat requires your own model. Preparation and follow-up may use your model credits. The web app updates separately from Windows releases.
 
@@ -50,7 +50,7 @@ Real learning takes effort, yet most study apps and generic AI chats fail in fou
 - **Silent Lesson Prep, Nightly Note Diagnosis & Recall Feedback:** Prepares chapter briefs from distilled skeletons and prior stopping points; uses your main model overnight by default to surface one gentle next-day counterexample probe without editing your notes; pairs textbook exercise extraction with 48h spoiler-free independent transfer retests.
 - **4 Major AI Protocols & Production Concurrency Hardening:** Streamlined provider configuration across OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, and Gemini (plus local Ollama / LM Studio), with zero-lock background model calls, unified backoff, and reconnect replay.
 
-[v2.5.1 Release Notes (Chinese)](release-notes-v2.5.1.md) · [v2.5.0 Release Notes (Chinese)](release-notes-v2.5.0.md) · [2-Week Promotion & Upgrade Summary (Chinese)](docs/updates/2026/2026-12-20-promotion-14day-summary.md)
+[v2.5.2 Release Notes (Chinese)](release-notes-v2.5.2.md) · [v2.5.1 Release Notes (Chinese)](release-notes-v2.5.1.md) · [v2.5.0 Release Notes (Chinese)](release-notes-v2.5.0.md) · [2-Week Promotion & Upgrade Summary (Chinese)](docs/updates/2026/2026-12-20-promotion-14day-summary.md)
 
 
 | Dimension | Generic AI Chat / Note Apps | Maieutor |

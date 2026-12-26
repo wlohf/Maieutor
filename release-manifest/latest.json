@@ -1,9 +1,9 @@
 {
-  "latest_version": "2.5.1",
-  "release_notes": "启问 Maieutor v2.5.1：修复 Windows 默认 GBK/ANSI 编码下首次启动崩溃（TypeError: fetch failed）并升级早退快速日志诊断；全面替换桌面端安装包、主窗口与托盘为 Maieutor 新图标并移除 Electron 默认 File/Edit/View/Window/Help 菜单栏；修复登录左下角 502 更新源误弹窗并支持桌面端系统代理；新增右下角毛玻璃自动更新提示卡（支持实时进度条与一键下载后自动重启安装）；全新升级 6 步聚光灯交互式新手功能导览（每步均可「跳过引导」）。",
-  "release_page": "https://github.com/wlohf/Maieutor/releases/tag/v2.5.1",
-  "published_at": "2026-12-24T10:05:00Z",
+  "latest_version": "2.5.2",
+  "release_notes": "启问 Maieutor v2.5.2：全面修复本地 SQLite + Ollama（含 Qwen3/Qwen3.5 思考模型）后台知识蒸馏锁死、删资料幽灵队列、僵尸任务无回收、退避误标完成与输出/预算/超时受限问题；资料库新增自然排序（数字/章节/字母/时间）与按文件夹独立排序及数据库持久化同步；修复前言/占位章节定位失败、Pandoc 标题残留标记与「导图与导读」头部重复渲染；升级全自动学习 DNA 提纯（未达 8 轮门槛隐藏触发入口、正负向全链路反馈汇聚、思维模型潜移默化升级与跨章节习惯自动沿用）。",
+  "release_page": "https://github.com/wlohf/Maieutor/releases/tag/v2.5.2",
+  "published_at": "2026-12-26T04:15:00Z",
   "downloads": {
-    "windows": "https://github.com/wlohf/Maieutor/releases/download/v2.5.1/Maieutor-Setup-2.5.1.exe"
+    "windows": "https://github.com/wlohf/Maieutor/releases/download/v2.5.2/Maieutor-Setup-2.5.2.exe"
   }
 }
