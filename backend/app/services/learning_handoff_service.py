@@ -1,7 +1,6 @@
 """Owned handoffs. Writes are isolated from grades, learner state and review scheduling."""
 from __future__ import annotations
 
-import asyncio
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 import hashlib
@@ -15,7 +14,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.base import close_provider_safely
 from app.ai.factory import AIProviderFactory
-from app.ai.structured import parse_structured_json, structured_text_call
+from app.ai.structured import parse_structured_json
+from app.config import settings
 from app.i18n import language_instruction, user_locale
 from app.models.anki import AnkiCard
 from app.models.concept import Concept
@@ -29,6 +29,7 @@ from app.models.session import StudySession
 from app.schemas.learning_handoff import HandoffSave
 from app.services.behavior_evidence_service import resolve_analysis_time_zone
 from app.services.coach_time_service import local_day_utc_bounds, normalize_coach_time_zone
+from app.services.silent_ai_policy import call_silent_structured_text, resolve_silent_timeout
 from app.utils.error_safety import redact_sensitive_text
 from app.utils.mutation_lock import lock_user_mutation
 from app.utils.prompt_safety import wrap_untrusted_context
@@ -1009,7 +1010,7 @@ async def _synthesize_handoff_with_ai(
     previous_card: Optional[dict[str, Any]],
     *,
     create_provider_fn: Optional[Callable[..., Any]] = None,
-    timeout_seconds: float = 15.0,
+    timeout_seconds: Optional[float] = None,
 ) -> Optional[dict[str, Any]]:
     provider = None
     try:
@@ -1017,6 +1018,16 @@ async def _synthesize_handoff_with_ai(
         provider = await _create_handoff_provider(db, uid, create_provider_fn=create_provider_fn)
         if provider is None:
             return None
+
+        effective_timeout = (
+            float(timeout_seconds)
+            if timeout_seconds is not None
+            else resolve_silent_timeout(
+                provider,
+                default_timeout=settings.SILENT_HANDOFF_TIMEOUT_SECONDS,
+                local_timeout=settings.SILENT_LOCAL_HANDOFF_TIMEOUT_SECONDS,
+            )
+        )
 
         # Release DB snapshot before upstream LLM network I/O.
         await db.rollback()
@@ -1057,14 +1068,14 @@ async def _synthesize_handoff_with_ai(
             '输出格式：{"stage":"...","next_lesson":"...","completed":["..."],"pending_verification":["..."],"next_step":"..."}\n'
             + language_instruction(locale)
         )
-        raw = await asyncio.wait_for(
-            structured_text_call(
-                provider,
-                messages=[{"role": "user", "content": user_payload}],
-                system_prompt=system_prompt,
-                temperature=0.2,
-            ),
-            timeout=timeout_seconds,
+        raw = await call_silent_structured_text(
+            provider,
+            messages=[{"role": "user", "content": user_payload}],
+            system_prompt=system_prompt,
+            temperature=0.2,
+            base_max_tokens=1000,
+            reasoning_max_tokens=8192,
+            timeout=effective_timeout,
         )
         parsed = parse_structured_json(raw)
         if not isinstance(parsed, dict) or not all(

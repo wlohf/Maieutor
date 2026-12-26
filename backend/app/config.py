@@ -317,12 +317,24 @@ class Settings(BaseSettings):
     AGENT_KERNEL_LEASE_SECONDS: int = Field(default=120, ge=60, le=600)
     AGENT_KERNEL_MAX_MODEL_CALLS: int = Field(default=7, ge=1, le=9)
     AGENT_KERNEL_MAX_ESTIMATED_TOKENS: int = Field(default=32000, ge=512, le=1000000)
-    AGENT_KERNEL_DAILY_MODEL_CALLS_PER_USER: int = Field(default=30, ge=1, le=1000)
+    AGENT_KERNEL_DAILY_MODEL_CALLS_PER_USER: int = Field(default=200, ge=1, le=10000)
     AGENT_KERNEL_DAILY_ESTIMATED_TOKENS_PER_USER: int = Field(
-        default=128000,
+        default=1_500_000,
         ge=512,
-        le=10000000,
+        le=100_000_000,
     )
+    AGENT_KERNEL_LOCAL_DAILY_MODEL_CALLS_PER_USER: int = Field(default=2000, ge=1, le=50000)
+    AGENT_KERNEL_LOCAL_DAILY_ESTIMATED_TOKENS_PER_USER: int = Field(
+        default=20_000_000,
+        ge=4096,
+        le=500_000_000,
+    )
+    SILENT_DISTILLATION_TIMEOUT_SECONDS: float = Field(default=120.0, ge=15.0, le=900.0)
+    SILENT_LOCAL_DISTILLATION_TIMEOUT_SECONDS: float = Field(default=420.0, ge=30.0, le=1800.0)
+    SILENT_HANDOFF_TIMEOUT_SECONDS: float = Field(default=30.0, ge=5.0, le=300.0)
+    SILENT_LOCAL_HANDOFF_TIMEOUT_SECONDS: float = Field(default=90.0, ge=15.0, le=600.0)
+    SILENT_DISTILLATION_REASONING_MAX_TOKENS: int = Field(default=16384, ge=1800, le=65536)
+    SILENT_AI_REASONING_EFFORT: str = Field(default="")  # "" (auto) | "none" | "low" | "medium"
     # Obsidian vault 同步根目录白名单；生产环境必须配置后才允许 vault 同步（决策 D6）
     OBSIDIAN_VAULT_ROOT: str = ""
     CHAT_QUESTION_SETS_ENABLED: bool = True

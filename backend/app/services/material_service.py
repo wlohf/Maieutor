@@ -585,6 +585,7 @@ class MaterialService:
 
     async def _delete_material_dependents(self, material_id: int, user_id: int) -> None:
         """Remove owned exercises; retain independent notes and time history."""
+        from app.models.agent import AgentJob
         from app.models.question import Question, QuizRecord, WrongQuestion, ReviewSchedule
         from app.models.goal import Goal, Task
         from app.models.pomodoro import Pomodoro
@@ -618,6 +619,48 @@ class MaterialService:
                               .values(chapter_id=None, sync_version=Note.sync_version + 1))
         await self.db.execute(update(Note).where(Note.material_id == material_id)
                               .values(material_id=None, sync_version=Note.sync_version + 1))
+
+        # Remove queued distillation jobs tied to this material so deleted materials never leave ghost jobs.
+        chapter_ids = {int(cid) for cid in (await self.db.scalars(chapters)).all()}
+        pending_distill_jobs = list((await self.db.scalars(
+            select(AgentJob).where(
+                AgentJob.user_id == int(user_id),
+                AgentJob.agent.in_(("chapter_distill", "exam_distill")),
+                AgentJob.status == "pending",
+            )
+        )).all())
+        target_mid = int(material_id)
+        mat_run_key_prefixes = (
+            f"docdistill:{int(user_id)}:{target_mid}:",
+            f"bookdistill:{int(user_id)}:{target_mid}:",
+            f"examdistill:{int(user_id)}:{target_mid}:",
+        )
+        stale_job_ids: list[str] = []
+        for job in pending_distill_jobs:
+            payload = job.payload if isinstance(job.payload, dict) else {}
+            payload_mid = payload.get("material_id")
+            matched = False
+            if payload_mid is not None:
+                try:
+                    matched = int(payload_mid) == target_mid
+                except (TypeError, ValueError):
+                    matched = False
+            else:
+                payload_cid = payload.get("chapter_id")
+                if payload_cid is not None:
+                    try:
+                        matched = int(payload_cid) in chapter_ids
+                    except (TypeError, ValueError):
+                        matched = False
+                if not matched:
+                    rk = str(job.run_key or "")
+                    matched = rk.startswith(mat_run_key_prefixes) or any(
+                        rk.startswith(f"chdistill:{int(user_id)}:{cid}:") for cid in chapter_ids
+                    )
+            if matched:
+                stale_job_ids.append(job.id)
+        if stale_job_ids:
+            await self.db.execute(delete(AgentJob).where(AgentJob.id.in_(stale_job_ids)))
 
     async def _retrieve_material_context(
         self,

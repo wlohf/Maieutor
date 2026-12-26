@@ -613,7 +613,7 @@ class CoachIdleDigestWorker:
             if not self._stopping.is_set():
                 from app.services.chapter_lesson import run_due_chapter_lessons
                 await run_due_chapter_lessons(self.session_factory, limit=min(2, self.batch_size))
-            if not self._stopping.is_set() and not self.retry_only:
+            if not self._stopping.is_set():
                 for _distill_mod, _distill_fn, _distill_limit in (
                     ("app.services.learner_dna_distillation_service", "run_due_learner_dna_distillations", 1),
                     ("app.services.material_distillation_service", "run_due_chapter_distillations", 2),

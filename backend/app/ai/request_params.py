@@ -51,9 +51,22 @@ def omit_sampling_parameters(model: str) -> bool:
 
 def is_thinking_model(model: str) -> bool:
     name = _model_id(model)
-    return (omit_sampling_parameters(model)
-            or bool(re.search(r"(?<![a-z0-9])deepseek[-_](?:reasoner|v4(?:[.\-_]|$)|flash(?:[.\-_]|$))", name))
-            or bool(re.search(r"(?<![a-z0-9])thinking(?=$|[.\-_\[\s])", name)))
+    return (
+        omit_sampling_parameters(model)
+        or bool(
+            re.search(
+                r"(?<![a-z0-9])deepseek[-_](?:reasoner|r1(?:[.:_\-/\[\s]|$)|v4(?:[.\-_]|$)|flash(?:[.\-_]|$))",
+                name,
+            )
+        )
+        or bool(
+            re.search(
+                r"(?<![a-z0-9])(?:qwen(?:[-_]?3(?:[.:_\-/\[\s]|$)|[-_]?4(?:[.:_\-/\[\s]|$))|qwq(?:[.:_\-/\[\s]|$))",
+                name,
+            )
+        )
+        or bool(re.search(r"(?<![a-z0-9])thinking(?=$|[.\-_\[\s])", name))
+    )
 
 
 def default_output_tokens(model: str, configured: int | None) -> int:
@@ -69,6 +82,10 @@ def reasoning_effort_parameters(
     Claude budgets are clamped to leave at least 1024 answer tokens.
     """
     if reasoning_effort is None:
+        return {}
+    if reasoning_effort == "none":
+        if protocol in (CHAT_COMPLETIONS, RESPONSES) and is_thinking_model(model):
+            return {"reasoning_effort": "none"} if protocol == CHAT_COMPLETIONS else {"reasoning": {"effort": "none"}}
         return {}
     levels = ("low", "medium", "high", "xhigh", "max")
     if reasoning_effort not in levels:

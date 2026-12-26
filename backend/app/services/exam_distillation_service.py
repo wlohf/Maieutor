@@ -11,7 +11,7 @@ Design principles:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 import json
 import logging
 import re
@@ -30,6 +30,10 @@ from app.models.material import Chapter, Material
 from app.models.material_distillation import MaterialDistillation
 from app.models.question import Question
 from app.services.agent_budget_service import get_agent_kernel_daily_budget
+from app.services.agent_job_recovery_service import (
+    distillation_lease_seconds,
+    recover_stale_distillation_jobs,
+)
 from app.services.context_policy import relevance
 from app.services.folder_mindmap_service import FOLDER_SEP, natural_sort_key, parse_material_folder_parts
 from app.services.material_distillation_service import EXTRACTOR_VERSION, content_hash
@@ -37,7 +41,9 @@ from app.services.silent_ai_policy import (
     call_silent_chat,
     classify_silent_ai_failure,
     get_active_ai_config_state,
+    get_effective_silent_daily_limits,
     is_silent_agent_in_backoff,
+    resolve_silent_timeout,
 )
 from app.utils.mutation_lock import lock_user_mutation
 from app.utils.utc import to_utc_iso, utc_now_db
@@ -47,6 +53,7 @@ logger = logging.getLogger(__name__)
 EXAM_DISTILL_AGENT = "exam_distill"
 EXAM_DISTILL_SCENARIO = "exam_distill_v1"
 MAX_EXAM_INPUT_CHARS = 12000
+TRANSIENT_SKIP_REASONS = frozenset({"backoff", "budget_exhausted", "no_provider"})
 
 _PAGE_MARKER_RE = re.compile(r"^(?:\[P\.(\d+)\]|---\s*Page\s*(\d+)\s*---|第\s*(\d+)\s*页)\s*$", re.I)
 _ANSWER_SECTION_RE = re.compile(
@@ -555,10 +562,11 @@ async def run_exam_distillation(
             config_updated_at=cfg_updated,
         ):
             return {"status": "skipped", "reason": "backoff"}
+        call_limit, token_limit = await get_effective_silent_daily_limits(db, user_id)
         budget = await get_agent_kernel_daily_budget(
             db, user_id, now=current,
-            model_call_limit=settings.AGENT_KERNEL_DAILY_MODEL_CALLS_PER_USER,
-            estimated_token_limit=settings.AGENT_KERNEL_DAILY_ESTIMATED_TOKENS_PER_USER,
+            model_call_limit=call_limit,
+            estimated_token_limit=token_limit,
         )
         if not force and (budget["remaining_model_calls"] <= 0 or budget["remaining_estimated_tokens"] < 3000):
             return {"status": "skipped", "reason": "budget_exhausted"}
@@ -606,6 +614,12 @@ async def run_exam_distillation(
     est_tokens = max(1400, len(prompt_payload) // 3 + 1400)
     model_name = str(getattr(provider, "model", type(provider).__name__))[:120]
 
+    timeout = resolve_silent_timeout(
+        provider,
+        default_timeout=settings.SILENT_DISTILLATION_TIMEOUT_SECONDS,
+        local_timeout=settings.SILENT_LOCAL_DISTILLATION_TIMEOUT_SECONDS,
+    )
+    reasoning_budget = max(4800, int(settings.SILENT_DISTILLATION_REASONING_MAX_TOKENS))
     try:
         raw_reply = await call_silent_chat(
             provider,
@@ -613,13 +627,21 @@ async def run_exam_distillation(
             system_prompt=EXAM_SYSTEM_PROMPT,
             temperature=0.15,
             base_max_tokens=2000,
-            reasoning_max_tokens=4800,
-            timeout=120.0,
+            reasoning_max_tokens=reasoning_budget,
+            timeout=timeout,
         )
         parsed = ExamPlaybookOutput.model_validate(_sanitize_exam_raw(parse_structured_json(raw_reply)))
         playbook = parsed.model_dump()
     except Exception as exc:
         err_code, err_detail = classify_silent_ai_failure(exc)
+        logger.warning(
+            "Silent distillation failed agent=%s task=%s material_id=%s err=%s model=%s",
+            EXAM_DISTILL_AGENT,
+            "distill_exam",
+            int(material_id),
+            err_code,
+            model_name,
+        )
         async with sessions.begin() as db:
             db.add(AgentJob(
                 id=uuid4().hex,
@@ -638,7 +660,7 @@ async def run_exam_distillation(
                     "usage": {"run_model_calls": 1, "run_estimated_total_tokens": est_tokens},
                 },
             ))
-        return {"status": "failed", "error": err_code}
+        return {"status": "failed", "error": err_code, "provider_fingerprint": cfg_fp}
     finally:
         if owns_provider and provider is not None:
             await close_provider_safely(provider)
@@ -730,7 +752,11 @@ async def run_exam_distillation(
 
 async def run_due_exam_distillations(sessions, *, limit: int = 2) -> int:
     """Process due exam distillation jobs in the idle background worker."""
+    target_limit = max(1, int(limit))
+    scan_limit = max(target_limit * 20, 40)
     now = utc_now_db()
+    async with sessions.begin() as db:
+        await recover_stale_distillation_jobs(db, now=now)
     async with sessions() as db:
         due_jobs = list((await db.scalars(
             select(AgentJob)
@@ -741,24 +767,50 @@ async def run_due_exam_distillations(sessions, *, limit: int = 2) -> int:
                 AgentJob.scheduled_for <= now,
             )
             .order_by(AgentJob.scheduled_for.asc(), AgentJob.created_at.asc())
-            .limit(max(1, int(limit)))
+            .limit(scan_limit)
         )).all())
-    processed = 0
+    effective_processed = 0
+    deferred_users: set[int] = set()
     for job in due_jobs:
+        if effective_processed >= target_limit:
+            break
         uid = int(job.user_id)
+        if uid in deferred_users:
+            continue
         payload = job.payload or {}
         async with sessions.begin() as db:
             locked = await db.get(AgentJob, job.id, with_for_update=True)
             if locked is None or locked.status != "pending":
                 continue
+            claim_now = utc_now_db()
             locked.status = "running"
-            locked.started_at = utc_now_db()
-        outcome = await run_exam_distillation(sessions, uid, int(payload["material_id"]), now=now)
+            locked.started_at = claim_now
+            locked.lease_expires_at = claim_now + timedelta(seconds=distillation_lease_seconds())
+            locked.attempt_count = int(locked.attempt_count or 0) + 1
+        outcome = await run_exam_distillation(sessions, uid, int(payload.get("material_id") or 0), now=now)
+        status = outcome.get("status")
+        reason = str(outcome.get("reason") or "")
+        is_transient_skip = status == "skipped" and reason in TRANSIENT_SKIP_REASONS
         async with sessions.begin() as db:
             locked = await db.get(AgentJob, job.id, with_for_update=True)
             if locked is not None:
-                locked.status = "completed" if outcome.get("status") in ("completed", "skipped") else "failed"
-                locked.finished_at = utc_now_db()
-                locked.result = outcome
-        processed += 1
-    return processed
+                locked.lease_owner = None
+                locked.lease_expires_at = None
+                if is_transient_skip:
+                    defer_minutes = 60 if reason == "budget_exhausted" else 15
+                    locked.status = "pending"
+                    locked.started_at = None
+                    locked.finished_at = None
+                    locked.scheduled_for = utc_now_db() + timedelta(minutes=defer_minutes)
+                    locked.result = outcome
+                else:
+                    locked.status = "completed" if status in ("completed", "skipped") else "failed"
+                    locked.finished_at = utc_now_db()
+                    locked.result = outcome
+        if is_transient_skip:
+            deferred_users.add(uid)
+            continue
+        if status == "skipped" and reason == "not_found":
+            continue
+        effective_processed += 1
+    return effective_processed

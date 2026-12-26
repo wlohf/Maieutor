@@ -1,6 +1,7 @@
 """FastAPI 应用入口"""
 import logging
 import os
+import sys
 import time
 from pathlib import Path
 from fastapi import FastAPI, Request
@@ -27,6 +28,47 @@ logging.getLogger("uvicorn.access").addFilter(RedactPasswordResetQuery())
 logger = logging.getLogger(__name__)
 
 from app.config import settings
+
+
+def _has_console_stream_handler(target_logger: logging.Logger) -> bool:
+    for handler in target_logger.handlers:
+        if type(handler).__module__.startswith("_pytest"):
+            continue
+        if isinstance(handler, logging.StreamHandler) and not isinstance(handler, logging.FileHandler):
+            stream = getattr(handler, "stream", None)
+            if stream in (sys.stderr, sys.stdout) or getattr(handler, "_maieutor_app_handler", False):
+                return True
+    return False
+
+
+def _configure_app_logging() -> None:
+    """Ensure ``app.*`` logs emit cleanly to stderr without duplicating handlers.
+
+    Uvicorn only attaches handlers to ``uvicorn*`` loggers by default, leaving
+    ``app`` without a handler or INFO level. We keep ``propagate = True`` so
+    pytest ``caplog`` continues receiving ``app.*`` records while avoiding
+    duplicate console output whenever the root logger already has a stream
+    handler.
+    """
+    app_logger = logging.getLogger("app")
+    target_level = logging.DEBUG if settings.DEBUG else logging.INFO
+    if app_logger.level == logging.NOTSET or app_logger.level > target_level:
+        app_logger.setLevel(target_level)
+
+    for existing in app_logger.handlers:
+        if getattr(existing, "_maieutor_app_handler", False) and isinstance(existing, logging.StreamHandler):
+            if existing.stream is not sys.stderr:
+                existing.setStream(sys.stderr)
+            return
+
+    if not any(isinstance(h, logging.StreamHandler) for h in app_logger.handlers) and not _has_console_stream_handler(logging.getLogger()):
+        handler = logging.StreamHandler(sys.stderr)
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s [%(name)s] %(message)s"))
+        handler._maieutor_app_handler = True  # type: ignore[attr-defined]
+        app_logger.addHandler(handler)
+
+
+_configure_app_logging()
 from app.database import init_db, close_db, _is_sqlite
 from app.middleware.security import RateLimitMiddleware, RequestSizeLimitMiddleware, SecurityHeadersMiddleware
 from app.frontend_static import register_frontend_static
@@ -169,6 +211,7 @@ def create_agent_job_recovery_worker(session_factory):
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """应用生命周期管理"""
+    _configure_app_logging()
     # 启动时初始化数据库
     await init_db()
     ensure_data_dirs()

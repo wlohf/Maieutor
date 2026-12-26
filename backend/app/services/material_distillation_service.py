@@ -15,6 +15,7 @@ import hashlib
 import json
 import logging
 import re
+import unicodedata
 from datetime import datetime, timedelta
 from typing import Any
 from uuid import uuid4
@@ -30,11 +31,17 @@ from app.models.agent import AgentJob
 from app.models.material import Chapter, Material
 from app.models.material_distillation import MaterialDistillation
 from app.services.agent_budget_service import get_agent_kernel_daily_budget
+from app.services.agent_job_recovery_service import (
+    distillation_lease_seconds,
+    recover_stale_distillation_jobs,
+)
 from app.services.silent_ai_policy import (
     call_silent_chat,
     classify_silent_ai_failure,
     get_active_ai_config_state,
+    get_effective_silent_daily_limits,
     is_silent_agent_in_backoff,
+    resolve_silent_timeout,
 )
 from app.utils.mutation_lock import lock_user_mutation
 from app.utils.utc import to_utc_iso, utc_now_db
@@ -47,6 +54,7 @@ BOOK_DISTILL_SCENARIO = "book_distill_v1"
 EXTRACTOR_VERSION = "v1"
 BOOK_MIN_CHAPTERS = 3
 MAX_CHAPTER_INPUT_CHARS = 12000
+TRANSIENT_SKIP_REASONS = frozenset({"backoff", "budget_exhausted", "no_provider"})
 
 _QUESTION_OR_NEGATION_RE = re.compile(
     r"[?？]|不能|无法|未必|不一定|并非|并不是|不能推出|无法断言|无法保证|是否|为什么不|误区|反例|"
@@ -209,6 +217,20 @@ def _normalize_ws(text: str) -> str:
     return re.sub(r"\s+", "", str(text or ""))
 
 
+def _normalize_quote_text(text: str) -> str:
+    """Normalize full/half-width variants, strip whitespace/punctuation/symbols, lowercase ASCII."""
+    normalized = unicodedata.normalize("NFKC", str(text or ""))
+    out: list[str] = []
+    for ch in normalized:
+        if ch.isspace():
+            continue
+        cat = unicodedata.category(ch)
+        if cat[0] in ("P", "S", "C", "Z"):
+            continue
+        out.append(ch.lower() if ch.isascii() else ch)
+    return "".join(out)
+
+
 def quote_grounded_in_source(source_text: str, quote: str) -> bool:
     q = str(quote or "").strip()
     if len(q) < 6:
@@ -216,7 +238,12 @@ def quote_grounded_in_source(source_text: str, quote: str) -> bool:
     if q in source_text:
         return True
     norm_q = _normalize_ws(q)
-    return len(norm_q) >= 6 and norm_q in _normalize_ws(source_text)
+    if len(norm_q) >= 6 and norm_q in _normalize_ws(source_text):
+        return True
+    norm_loose_q = _normalize_quote_text(q)
+    if len(norm_loose_q) < 6:
+        return False
+    return norm_loose_q in _normalize_quote_text(source_text)
 
 
 def has_conclusion_overreach(quote: str, affirmative_claim: str) -> bool:
@@ -1088,6 +1115,8 @@ async def queue_chapter_distillation(
         same_key_job.scheduled_for = scheduled_at
         same_key_job.started_at = None
         same_key_job.finished_at = None
+        same_key_job.lease_owner = None
+        same_key_job.lease_expires_at = None
         same_key_job.result = None
         same_key_job.attempt_count = int(same_key_job.attempt_count or 0) + 1
         same_key_job.payload = {
@@ -1194,6 +1223,8 @@ async def queue_document_distillation(
         same_key_job.scheduled_for = scheduled_at
         same_key_job.started_at = None
         same_key_job.finished_at = None
+        same_key_job.lease_owner = None
+        same_key_job.lease_expires_at = None
         same_key_job.result = None
         same_key_job.attempt_count = int(same_key_job.attempt_count or 0) + 1
         same_key_job.payload = {"material_id": int(material_id), "source_hash": source_hash_val, "priority": int(priority)}
@@ -1678,10 +1709,11 @@ async def run_chapter_distillation(
             config_updated_at=cfg_updated,
         ):
             return {"status": "skipped", "reason": "backoff"}
+        call_limit, token_limit = await get_effective_silent_daily_limits(db, user_id)
         budget = await get_agent_kernel_daily_budget(
             db, user_id, now=current,
-            model_call_limit=settings.AGENT_KERNEL_DAILY_MODEL_CALLS_PER_USER,
-            estimated_token_limit=settings.AGENT_KERNEL_DAILY_ESTIMATED_TOKENS_PER_USER,
+            model_call_limit=call_limit,
+            estimated_token_limit=token_limit,
         )
         if not force and (budget["remaining_model_calls"] <= 0 or budget["remaining_estimated_tokens"] < 3000):
             return {"status": "skipped", "reason": "budget_exhausted"}
@@ -1741,6 +1773,12 @@ async def run_chapter_distillation(
     prompt_body = f"教材：《{mat_title}》\n章节：《{ch_title}》\n\n原文：\n{text[:MAX_CHAPTER_INPUT_CHARS]}"
     est_tokens = max(1400, len(prompt_body) // 3 + 1400)
     model_name = str(getattr(provider, "model", type(provider).__name__))[:120]
+    timeout = resolve_silent_timeout(
+        provider,
+        default_timeout=settings.SILENT_DISTILLATION_TIMEOUT_SECONDS,
+        local_timeout=settings.SILENT_LOCAL_DISTILLATION_TIMEOUT_SECONDS,
+    )
+    reasoning_budget = max(4800, int(settings.SILENT_DISTILLATION_REASONING_MAX_TOKENS))
     try:
         raw_reply = await call_silent_chat(
             provider,
@@ -1748,8 +1786,8 @@ async def run_chapter_distillation(
             system_prompt=CHAPTER_SYSTEM_PROMPT,
             temperature=0.1,
             base_max_tokens=1800,
-            reasoning_max_tokens=4800,
-            timeout=120.0,
+            reasoning_max_tokens=reasoning_budget,
+            timeout=timeout,
         )
         parsed = parse_structured_json(raw_reply)
         payload, verified_status = verify_chapter_distillation(
@@ -1761,6 +1799,15 @@ async def run_chapter_distillation(
         )
     except Exception as exc:
         err_code, err_detail = classify_silent_ai_failure(exc)
+        logger.warning(
+            "Silent distillation failed agent=%s task=%s material_id=%s chapter_id=%s err=%s model=%s",
+            CHAPTER_DISTILL_AGENT,
+            "distill_chapter",
+            int(material_id),
+            int(chapter_id),
+            err_code,
+            model_name,
+        )
         async with sessions.begin() as db:
             db.add(AgentJob(
                 id=uuid4().hex,
@@ -1779,7 +1826,7 @@ async def run_chapter_distillation(
                     "usage": {"run_model_calls": 1, "run_estimated_total_tokens": est_tokens},
                 },
             ))
-        return {"status": "failed", "error": err_code}
+        return {"status": "failed", "error": err_code, "provider_fingerprint": cfg_fp}
     finally:
         if owns_provider and provider is not None:
             await close_provider_safely(provider)
@@ -1904,6 +1951,24 @@ async def run_book_distillation(
     owns_provider = False
 
     async with sessions() as db:
+        cfg_fp, cfg_updated = await get_active_ai_config_state(db, user_id)
+        if not force and await is_silent_agent_in_backoff(
+            db,
+            user_id,
+            agent=CHAPTER_DISTILL_AGENT,
+            now=current,
+            config_fingerprint=cfg_fp,
+            config_updated_at=cfg_updated,
+        ):
+            return {"status": "skipped", "reason": "backoff"}
+        call_limit, token_limit = await get_effective_silent_daily_limits(db, user_id)
+        budget = await get_agent_kernel_daily_budget(
+            db, user_id, now=current,
+            model_call_limit=call_limit,
+            estimated_token_limit=token_limit,
+        )
+        if not force and (budget["remaining_model_calls"] <= 0 or budget["remaining_estimated_tokens"] < 3000):
+            return {"status": "skipped", "reason": "budget_exhausted"}
         material = await db.scalar(
             select(Material).where(Material.id == int(material_id), Material.user_id == int(user_id))
         )
@@ -1967,6 +2032,12 @@ async def run_book_distillation(
 
     prompt_body = json.dumps({"book_title": mat_title, "chapters": chapter_summaries}, ensure_ascii=False)[:10000]
     model_name = str(getattr(provider, "model", type(provider).__name__))[:120]
+    timeout = resolve_silent_timeout(
+        provider,
+        default_timeout=settings.SILENT_DISTILLATION_TIMEOUT_SECONDS,
+        local_timeout=settings.SILENT_LOCAL_DISTILLATION_TIMEOUT_SECONDS,
+    )
+    reasoning_budget = max(4800, int(settings.SILENT_DISTILLATION_REASONING_MAX_TOKENS))
     try:
         raw_reply = await call_silent_chat(
             provider,
@@ -1974,14 +2045,22 @@ async def run_book_distillation(
             system_prompt=BOOK_SYSTEM_PROMPT,
             temperature=0.2,
             base_max_tokens=1600,
-            reasoning_max_tokens=4200,
-            timeout=120.0,
+            reasoning_max_tokens=reasoning_budget,
+            timeout=timeout,
         )
         parsed = BookDistillationOutput.model_validate(_sanitize_book_raw(parse_structured_json(raw_reply)))
         payload = parsed.model_dump()
     except Exception as exc:
         err_code, _ = classify_silent_ai_failure(exc)
-        return {"status": "failed", "error": err_code}
+        logger.warning(
+            "Silent distillation failed agent=%s task=%s material_id=%s err=%s model=%s",
+            CHAPTER_DISTILL_AGENT,
+            "distill_book",
+            int(material_id),
+            err_code,
+            model_name,
+        )
+        return {"status": "failed", "error": err_code, "provider_fingerprint": cfg_fp}
     finally:
         if owns_provider and provider is not None:
             await close_provider_safely(provider)
@@ -2029,12 +2108,13 @@ async def run_document_distillation(
             config_fingerprint=cfg_fp, config_updated_at=cfg_updated,
         ):
             return {"status": "skipped", "reason": "backoff"}
+        call_limit, token_limit = await get_effective_silent_daily_limits(db, user_id)
         budget = await get_agent_kernel_daily_budget(
             db, user_id, now=current,
-            model_call_limit=settings.AGENT_KERNEL_DAILY_MODEL_CALLS_PER_USER,
-            estimated_token_limit=settings.AGENT_KERNEL_DAILY_ESTIMATED_TOKENS_PER_USER,
+            model_call_limit=call_limit,
+            estimated_token_limit=token_limit,
         )
-        if not force and not budget.get("allowed", True):
+        if not force and (budget["remaining_model_calls"] <= 0 or budget["remaining_estimated_tokens"] < 3000):
             return {"status": "skipped", "reason": "budget_exhausted"}
 
         mat = await db.scalar(
@@ -2077,6 +2157,12 @@ async def run_document_distillation(
 
     prompt_body = f"资料：《{mat_title}》（单篇整文）\n\n原文：\n{excerpt_for_llm}"
     model_name = str(getattr(provider, "model", type(provider).__name__))[:120]
+    timeout = resolve_silent_timeout(
+        provider,
+        default_timeout=settings.SILENT_DISTILLATION_TIMEOUT_SECONDS,
+        local_timeout=settings.SILENT_LOCAL_DISTILLATION_TIMEOUT_SECONDS,
+    )
+    reasoning_budget = max(4800, int(settings.SILENT_DISTILLATION_REASONING_MAX_TOKENS))
     try:
         raw_reply = await call_silent_chat(
             provider,
@@ -2084,8 +2170,8 @@ async def run_document_distillation(
             system_prompt=CHAPTER_SYSTEM_PROMPT,
             temperature=0.1,
             base_max_tokens=1800,
-            reasoning_max_tokens=4800,
-            timeout=120.0,
+            reasoning_max_tokens=reasoning_budget,
+            timeout=timeout,
         )
         parsed = parse_structured_json(raw_reply)
         payload, verified_status = verify_chapter_distillation(
@@ -2093,7 +2179,15 @@ async def run_document_distillation(
         )
     except Exception as exc:
         err_code, _ = classify_silent_ai_failure(exc)
-        return {"status": "failed", "error": err_code}
+        logger.warning(
+            "Silent distillation failed agent=%s task=%s material_id=%s err=%s model=%s",
+            CHAPTER_DISTILL_AGENT,
+            "distill_document",
+            int(material_id),
+            err_code,
+            model_name,
+        )
+        return {"status": "failed", "error": err_code, "provider_fingerprint": cfg_fp}
     finally:
         if owns_provider and provider is not None:
             await close_provider_safely(provider)
@@ -2149,7 +2243,11 @@ async def run_document_distillation(
 
 async def run_due_chapter_distillations(sessions, *, limit: int = 2) -> int:
     """Process due chapter, document & book distillation jobs in the idle background worker."""
+    target_limit = max(1, int(limit))
+    scan_limit = max(target_limit * 20, 40)
     now = utc_now_db()
+    async with sessions.begin() as db:
+        await recover_stale_distillation_jobs(db, now=now)
     async with sessions() as db:
         due_jobs = list((await db.scalars(
             select(AgentJob)
@@ -2160,34 +2258,64 @@ async def run_due_chapter_distillations(sessions, *, limit: int = 2) -> int:
                 AgentJob.scheduled_for <= now,
             )
             .order_by(AgentJob.scheduled_for.asc(), AgentJob.created_at.asc())
-            .limit(max(1, int(limit)))
+            .limit(scan_limit)
         )).all())
-    processed = 0
+    effective_processed = 0
+    deferred_users: set[int] = set()
     for job in due_jobs:
+        if effective_processed >= target_limit:
+            break
         uid = int(job.user_id)
+        if uid in deferred_users:
+            continue
         payload = job.payload or {}
         async with sessions.begin() as db:
             locked = await db.get(AgentJob, job.id, with_for_update=True)
             if locked is None or locked.status != "pending":
                 continue
+            claim_now = utc_now_db()
             locked.status = "running"
-            locked.started_at = utc_now_db()
+            locked.started_at = claim_now
+            locked.lease_expires_at = claim_now + timedelta(seconds=distillation_lease_seconds())
+            locked.attempt_count = int(locked.attempt_count or 0) + 1
         if job.task == "distill_book":
-            outcome = await run_book_distillation(sessions, uid, int(payload["material_id"]), now=now)
+            outcome = await run_book_distillation(sessions, uid, int(payload.get("material_id") or 0), now=now)
         elif job.task == "distill_document":
-            outcome = await run_document_distillation(sessions, uid, int(payload["material_id"]), now=now)
+            outcome = await run_document_distillation(sessions, uid, int(payload.get("material_id") or 0), now=now)
         elif job.task == "distill_folder":
             from app.services.folder_distillation_service import run_folder_distillation
             outcome = await run_folder_distillation(sessions, uid, str(payload.get("folder_path") or ""), now=now)
         else:
             outcome = await run_chapter_distillation(
-                sessions, uid, int(payload["material_id"]), int(payload["chapter_id"]), now=now
+                sessions,
+                uid,
+                int(payload.get("material_id") or 0),
+                int(payload.get("chapter_id") or 0),
+                now=now,
             )
+        status = outcome.get("status")
+        reason = str(outcome.get("reason") or "")
+        is_transient_skip = status == "skipped" and reason in TRANSIENT_SKIP_REASONS
         async with sessions.begin() as db:
             locked = await db.get(AgentJob, job.id, with_for_update=True)
             if locked is not None:
-                locked.status = "completed" if outcome.get("status") in ("completed", "skipped") else "failed"
-                locked.finished_at = utc_now_db()
-                locked.result = outcome
-        processed += 1
-    return processed
+                locked.lease_owner = None
+                locked.lease_expires_at = None
+                if is_transient_skip:
+                    defer_minutes = 60 if reason == "budget_exhausted" else 15
+                    locked.status = "pending"
+                    locked.started_at = None
+                    locked.finished_at = None
+                    locked.scheduled_for = utc_now_db() + timedelta(minutes=defer_minutes)
+                    locked.result = outcome
+                else:
+                    locked.status = "completed" if status in ("completed", "skipped") else "failed"
+                    locked.finished_at = utc_now_db()
+                    locked.result = outcome
+        if is_transient_skip:
+            deferred_users.add(uid)
+            continue
+        if status == "skipped" and reason == "not_found":
+            continue
+        effective_processed += 1
+    return effective_processed

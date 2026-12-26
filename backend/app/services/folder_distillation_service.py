@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 from datetime import datetime
 from typing import Any
@@ -39,10 +40,14 @@ from app.services.silent_ai_policy import (
     call_silent_chat,
     classify_silent_ai_failure,
     get_active_ai_config_state,
+    get_effective_silent_daily_limits,
     is_silent_agent_in_backoff,
+    resolve_silent_timeout,
 )
 from app.utils.mutation_lock import lock_user_mutation
 from app.utils.utc import to_utc_iso, utc_now_db
+
+logger = logging.getLogger(__name__)
 
 FOLDER_DISTILL_SCENARIO = "folder_distill_v1"
 FOLDER_MIN_DISTILLED_MATERIALS = 2
@@ -408,12 +413,13 @@ async def run_folder_distillation(
             config_fingerprint=cfg_fp, config_updated_at=cfg_updated,
         ):
             return {"status": "skipped", "reason": "backoff"}
+        call_limit, token_limit = await get_effective_silent_daily_limits(db, user_id)
         budget = await get_agent_kernel_daily_budget(
             db, user_id, now=current,
-            model_call_limit=settings.AGENT_KERNEL_DAILY_MODEL_CALLS_PER_USER,
-            estimated_token_limit=settings.AGENT_KERNEL_DAILY_ESTIMATED_TOKENS_PER_USER,
+            model_call_limit=call_limit,
+            estimated_token_limit=token_limit,
         )
-        if not force and not budget.get("allowed", True):
+        if not force and (budget["remaining_model_calls"] <= 0 or budget["remaining_estimated_tokens"] < 3000):
             return {"status": "skipped", "reason": "budget_exhausted"}
 
         norm, mats = await list_folder_materials(db, user_id, folder_path)
@@ -504,6 +510,12 @@ async def run_folder_distillation(
 
     prompt_body = json.dumps({"folder_path": norm, "materials": prompt_items}, ensure_ascii=False)[:10000]
     model_name = str(getattr(provider, "model", type(provider).__name__))[:120]
+    timeout = resolve_silent_timeout(
+        provider,
+        default_timeout=settings.SILENT_DISTILLATION_TIMEOUT_SECONDS,
+        local_timeout=settings.SILENT_LOCAL_DISTILLATION_TIMEOUT_SECONDS,
+    )
+    reasoning_budget = max(4800, int(settings.SILENT_DISTILLATION_REASONING_MAX_TOKENS))
     try:
         raw_reply = await call_silent_chat(
             provider,
@@ -511,8 +523,8 @@ async def run_folder_distillation(
             system_prompt=FOLDER_SYSTEM_PROMPT,
             temperature=0.2,
             base_max_tokens=1600,
-            reasoning_max_tokens=4200,
-            timeout=120.0,
+            reasoning_max_tokens=reasoning_budget,
+            timeout=timeout,
         )
         parsed = BookDistillationOutput.model_validate(_sanitize_book_raw(parse_structured_json(raw_reply)))
         payload = {
@@ -523,7 +535,16 @@ async def run_folder_distillation(
         }
     except Exception as exc:
         err_code, _ = classify_silent_ai_failure(exc)
-        return {"status": "failed", "error": err_code}
+        logger.warning(
+            "Silent distillation failed agent=%s task=%s scope_key=%s material_id=%s err=%s model=%s",
+            CHAPTER_DISTILL_AGENT,
+            "distill_folder",
+            f_key,
+            int(anchor_mid),
+            err_code,
+            model_name,
+        )
+        return {"status": "failed", "error": err_code, "provider_fingerprint": cfg_fp}
     finally:
         if owns_provider and provider is not None:
             await close_provider_safely(provider)

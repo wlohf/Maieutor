@@ -13,21 +13,40 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import inspect
+import ipaddress
 import json
 import re
 from datetime import datetime, timedelta
 from typing import Any
+from urllib.parse import urlparse
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.request_params import is_thinking_model
 from app.ai.structured import IncompleteResponse, InvalidCandidate, structured_text_call
+from app.config import settings
 from app.models.agent import AgentJob
 from app.models.ai_settings import AIProviderSetting
 from app.utils.utc import to_db_utc
 
 _SAFE_CODE_RE = re.compile(r"^[a-z][a-z0-9_]{1,63}$")
+_HEADROOM_MODEL_RE = re.compile(
+    r"(?<![a-z0-9])(?:"
+    r"qwen(?:[-_]?3(?:[.:_\-/\[\s]|$)|[-_]?4(?:[.:_\-/\[\s]|$))"
+    r"|qwq(?:[.:_\-/\[\s]|$)"
+    r"|glm[-_](?:4[._-]5(?![0-9])|5(?![0-9]))"
+    r"|kimi[-_]k[23](?![0-9])"
+    r")"
+)
+_LOCAL_HOSTS = frozenset({
+    "localhost",
+    "127.0.0.1",
+    "::1",
+    "0.0.0.0",
+    "host.docker.internal",
+    "localhost.localdomain",
+})
 
 
 def classify_silent_ai_failure(exc: Exception) -> tuple[str, str]:
@@ -60,8 +79,13 @@ def _needs_reasoning_headroom(provider: Any) -> bool:
     lower = model.lower()
     if any(tok in lower for tok in ("reason", "think", "-r1", "_r1")):
         return True
+    if _HEADROOM_MODEL_RE.search(lower):
+        return True
     profile = getattr(provider, "model_profile", None)
-    if profile is not None and bool(getattr(profile, "reasoning", False)):
+    if profile is not None and (
+        bool(getattr(profile, "thinking", False))
+        or bool(getattr(profile, "reasoning", False))
+    ):
         return True
     return False
 
@@ -70,23 +94,126 @@ def silent_output_budget(
     provider: Any,
     base_max_tokens: int,
     *,
-    reasoning_max_tokens: int = 2400,
+    reasoning_max_tokens: int = 16384,
 ) -> tuple[int, str | None]:
-    """Compute a safe ``(max_output_tokens, reasoning_effort)`` pair for silent calls.
+    """Compute a user-first ``(max_output_tokens, reasoning_effort)`` pair for silent calls.
 
-    Never raises the provider's configured ceiling. Gives reasoning / Responses
-    models enough room so internal thinking does not starve short JSON answers.
+    Respects explicit user-configured and local provider output ceilings directly
+    without artificially shrinking them, while still capping standard cloud defaults
+    at the provider ceiling and giving generous headroom so JSON/reasoning outputs
+    are not prematurely truncated.
     """
     model = str(getattr(provider, "model", "") or "")
     needs_headroom = _needs_reasoning_headroom(provider)
-    desired = max(int(base_max_tokens), int(reasoning_max_tokens)) if needs_headroom else max(int(base_max_tokens), 900)
-    ceiling = getattr(provider, "max_output_tokens", None)
-    if isinstance(ceiling, int) and ceiling > 0:
-        effective = min(ceiling, desired)
+    profile = getattr(provider, "model_profile", None)
+    sources = getattr(profile, "sources", None)
+    user_configured_output = isinstance(sources, dict) and sources.get("max_output") == "user"
+    raw_ceiling = getattr(provider, "max_output_tokens", None)
+    ceiling = (
+        raw_ceiling
+        if isinstance(raw_ceiling, int) and not isinstance(raw_ceiling, bool) and raw_ceiling > 0
+        else None
+    )
+
+    if ceiling is not None and (user_configured_output or is_local_provider(provider)):
+        effective = ceiling
     else:
-        effective = desired
-    effort = "low" if is_thinking_model(model) else None
+        desired = (
+            max(int(base_max_tokens), int(reasoning_max_tokens))
+            if needs_headroom
+            else max(int(base_max_tokens), 4096)
+        )
+        effective = min(ceiling, desired) if ceiling is not None else desired
+
+    configured_effort = str(getattr(settings, "SILENT_AI_REASONING_EFFORT", "") or "").strip().lower()
+    if is_thinking_model(model):
+        effort: str | None = (
+            configured_effort if configured_effort in ("none", "low", "medium") else "low"
+        )
+    else:
+        effort = None
     return effective, effort
+
+
+def is_local_ai_endpoint(base_url: str | None, provider_name: str | None = None) -> bool:
+    """Return True when the configured AI endpoint targets Ollama or a local host."""
+    if (provider_name or "").strip().lower() == "ollama":
+        return True
+    raw = (base_url or "").strip()
+    if not raw:
+        return False
+    candidate = raw if "://" in raw else f"http://{raw}"
+    try:
+        parsed = urlparse(candidate)
+        host = (parsed.hostname or "").strip().lower().rstrip(".")
+    except ValueError:
+        return False
+    if not host:
+        return False
+    if host in _LOCAL_HOSTS or host.endswith(".local") or host.endswith(".internal"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_loopback:
+            return True
+        mapped = getattr(ip, "ipv4_mapped", None)
+        if mapped is not None and mapped.is_loopback:
+            return True
+    except ValueError:
+        pass
+    return False
+
+
+def is_local_provider(provider: Any) -> bool:
+    """Return True when an instantiated provider points to Ollama or a local endpoint."""
+    if provider is None:
+        return False
+    return is_local_ai_endpoint(
+        getattr(provider, "base_url", None),
+        getattr(provider, "provider_name", None),
+    )
+
+
+def resolve_silent_timeout(
+    provider: Any,
+    *,
+    default_timeout: float,
+    local_timeout: float,
+) -> float:
+    """Select a relaxed timeout for local inference while preserving cloud defaults."""
+    if is_local_provider(provider):
+        return float(max(default_timeout, local_timeout))
+    return float(default_timeout)
+
+
+async def get_effective_silent_daily_limits(
+    db: AsyncSession,
+    user_id: int,
+) -> tuple[int, int]:
+    """Return ``(daily_model_calls, daily_estimated_tokens)`` for silent agents.
+
+    Local Ollama / loopback providers receive relaxed daily quotas so unattended
+    distillation is not throttled by cloud cost caps.
+    """
+    row = await db.scalar(
+        select(AIProviderSetting)
+        .where(
+            AIProviderSetting.user_id == int(user_id),
+            AIProviderSetting.enabled.is_(True),
+            AIProviderSetting.is_active.is_(True),
+        )
+        .order_by(AIProviderSetting.updated_at.desc(), AIProviderSetting.id.desc())
+        .limit(1)
+    )
+    if row is not None and is_local_ai_endpoint(row.base_url, row.provider_name):
+        return (
+            int(settings.AGENT_KERNEL_LOCAL_DAILY_MODEL_CALLS_PER_USER),
+            int(settings.AGENT_KERNEL_LOCAL_DAILY_ESTIMATED_TOKENS_PER_USER),
+        )
+    return (
+        int(settings.AGENT_KERNEL_DAILY_MODEL_CALLS_PER_USER),
+        int(settings.AGENT_KERNEL_DAILY_ESTIMATED_TOKENS_PER_USER),
+    )
 
 
 async def call_silent_structured_text(
@@ -96,7 +223,7 @@ async def call_silent_structured_text(
     system_prompt: str | None,
     temperature: float,
     base_max_tokens: int,
-    reasoning_max_tokens: int = 2400,
+    reasoning_max_tokens: int = 8192,
     timeout: float,
 ) -> str:
     """Invoke ``structured_text_call`` with bounded reasoning headroom and cleanup."""
@@ -159,7 +286,7 @@ async def call_silent_chat(
     system_prompt: str | None,
     temperature: float | None = 0.1,
     base_max_tokens: int = 1200,
-    reasoning_max_tokens: int = 2400,
+    reasoning_max_tokens: int = 8192,
     timeout: float | None = 35.0,
 ) -> str:
     """Invoke ``provider.chat`` with reasoning-aware output headroom and effort."""
