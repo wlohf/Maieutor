@@ -294,8 +294,17 @@ def _is_pure_toc_content(content: str) -> bool:
     return (toc_like / len(lines)) >= 0.6
 
 
+_PANDOC_HEADING_ATTR_RE = re.compile(r"(?:\s+\{(?:[#.][^}\r\n]+|-)\})+\s*$")
+
+
+def _clean_heading_title(title: str | None) -> str:
+    clean = " ".join(str(title or "").split()).strip()
+    clean = _PANDOC_HEADING_ATTR_RE.sub("", clean).strip()
+    return clean.rstrip("#").strip()
+
+
 def _classify_section_role(title: str, content: str) -> str:
-    clean_title = " ".join((title or "").split()).strip()
+    clean_title = _clean_heading_title(title)
     if _is_copyright_or_title_page(clean_title, content):
         return "copyright"
     if _PREFACE_TOC_RE.search(clean_title) or _is_pure_toc_content(content) or re.match(
@@ -307,13 +316,21 @@ def _classify_section_role(title: str, content: str) -> str:
     return "body"
 
 
+_PLACEHOLDER_CHAPTER_BODIES = frozenset({"系统自动创建章节"})
+
+
+def _is_placeholder_chapter(ch: Any) -> bool:
+    clean = " ".join(str(_chapter_field(ch, "content", "") or "").split()).strip()
+    return clean in _PLACEHOLDER_CHAPTER_BODIES
+
+
 def _has_readable_text(ch: Any, *, strict_substantive: bool = True) -> bool:
     status = str(_chapter_field(ch, "content_status", "ready") or "ready").strip().casefold()
     raw_content = str(_chapter_field(ch, "content", "") or "")
     clean = " ".join(raw_content.split()).strip()
     if status in {"scanned", "failed", "error"} and not clean:
         return False
-    if not clean:
+    if not clean or clean in _PLACEHOLDER_CHAPTER_BODIES:
         return False
     title = str(_chapter_field(ch, "title", "") or "")
     if _is_copyright_or_title_page(title, raw_content):
@@ -448,6 +465,24 @@ def select_first_lesson_entry(
                 selection_reason = "first_substantive_body"
                 break
 
+    # 3b. Standalone preface/intro document fallback: if there is no substantive body
+    # chapter at all (and the material is not scanned/failed), allow entering a
+    # substantive non-TOC, non-copyright preface chapter instead of stranding the learner.
+    if (
+        chosen is None
+        and norm_status not in {"scanned", "failed", "error"}
+        and not any(str(_chapter_field(ch, "content_status", "") or "").casefold() == "scanned" for ch in ordered)
+    ):
+        for ch in ordered:
+            if not _has_readable_text(ch, strict_substantive=True):
+                continue
+            title = str(_chapter_field(ch, "title", "") or "")
+            content = str(_chapter_field(ch, "content", "") or "")
+            if _classify_section_role(title, content) == "preface" and not _is_pure_toc_content(content):
+                chosen = ch
+                selection_reason = "first_substantive_preface"
+                break
+
     if chosen is None:
         effective_status = norm_status if norm_status in {"scanned", "failed", "error", "unreadable"} else "unreadable"
         if any(str(_chapter_field(ch, "content_status", "") or "").casefold() == "scanned" for ch in ordered):
@@ -461,7 +496,7 @@ def select_first_lesson_entry(
         )
 
     ch_id = int(_chapter_field(chosen, "id") or 0)
-    ch_title = " ".join(str(_chapter_field(chosen, "title", "") or "").split()).strip() or f"第 {ch_id} 节"
+    ch_title = _clean_heading_title(_chapter_field(chosen, "title", "")) or f"第 {ch_id} 节"
     ch_content = str(_chapter_field(chosen, "content", "") or "")
     ch_mid = _chapter_field(chosen, "material_id")
     effective_mid = int(ch_mid) if ch_mid is not None else resolved_material_id
@@ -521,15 +556,15 @@ def _unchaptered_lesson(content: str, material_id: int, title: str, parse_status
     headings = list(re.finditer(
         r"(?im)^(?:#{1,6}[ \t]+|(?=(?:前言|序言|目录|版权页|附录|第[ \t]*[一二三四五六七八九十\d]+[ \t]*[章节]|chapter\s+\d+)))"
         r"([^\n]{1,120})\n", content))
-    candidates = [(heading[1], content[heading.end():headings[i + 1].start() if i + 1 < len(headings) else None],
-                   heading.end()) for i, heading in enumerate(headings)] or [(title, content, 0)]
-    for heading, body, offset in candidates:
-        if _classify_section_role(heading, body) != "body" or not _has_readable_text({"content": body}):
-            continue
+    candidates = [(_clean_heading_title(heading[1]) or heading[1].strip(),
+                   content[heading.end():headings[i + 1].start() if i + 1 < len(headings) else None],
+                   heading.end()) for i, heading in enumerate(headings)] or [(_clean_heading_title(title) or title, content, 0)]
+
+    def _build_entry(heading: str, body: str, offset: int, section_role: str) -> dict[str, Any]:
         excerpt = _normalize_excerpt(body)
         return {
             "status": "partial_ready", "parse_status": parse_status, "selection_reason": "first_readable_excerpt",
-            "chapter_id": None, "chapter_title": heading, "section_role": "body", "excerpt": excerpt,
+            "chapter_id": None, "chapter_title": heading, "section_role": section_role, "excerpt": excerpt,
             "source_position": {"material_id": material_id, "material_title": title, "chapter_id": None,
                                 "source_start": offset, "source_end": offset + len(body)},
             "action": {"kind": "start_first_lesson", "label": "进入首课", "material_id": material_id,
@@ -538,6 +573,21 @@ def _unchaptered_lesson(content: str, material_id: int, title: str, parse_status
             "requires_goal": False, "requires_whole_book_plan": False, "auto_send_prompt": False,
             "recovery_options": [],
         }
+
+    for heading, body, offset in candidates:
+        if _classify_section_role(heading, body) != "body" or not _has_readable_text({"title": heading, "content": body}):
+            continue
+        return _build_entry(heading, body, offset, "body")
+
+    # Standalone preface/intro document fallback (e.g. a dedicated "00-前言.md" file):
+    # only used when no body section exists, still rejecting copyright pages and pure TOCs.
+    for heading, body, offset in candidates:
+        if (
+            _classify_section_role(heading, body) == "preface"
+            and not _is_pure_toc_content(body)
+            and _has_readable_text({"title": heading, "content": body}, strict_substantive=True)
+        ):
+            return _build_entry(heading, body, offset, "preface")
     return None
 
 
@@ -645,7 +695,8 @@ async def resolve_first_lesson_entry(
     else:
         parse_status = "ready"
 
-    if not chapters and parse_status not in ("scanned", "failed"):
+    async def _try_material_content_fallback() -> dict[str, Any] | None:
+        fallback_status = parse_status
         prefix = await db.scalar(select(func.substr(Material.content, 1, 16_000)).where(
             Material.id == material_id, Material.user_id == user_id))
         if is_pdf and (prefix or "").startswith("[P."):
@@ -656,9 +707,12 @@ async def resolve_first_lesson_entry(
             )
             body = clean_material.get(int(parent.id), parent.content or "")
             if ocr_projection_status(body, page_end=parent.page_count) != "extracted":
-                parse_status = "partial" if body else "scanned"
+                fallback_status = "partial" if body else "scanned"
             prefix = body[:16_000]
-        entry = _unchaptered_lesson(prefix or "", material.id, material.title, parse_status)
+        return _unchaptered_lesson(prefix or "", material.id, material.title, fallback_status)
+
+    if (not chapters or all(_is_placeholder_chapter(ch) for ch in chapters)) and requested_chapter_id is None and parse_status not in ("scanned", "failed"):
+        entry = await _try_material_content_fallback()
         if entry:
             return entry
 
@@ -689,6 +743,20 @@ async def resolve_first_lesson_entry(
         material_title=material.title,
         goal_title=goal_title,
     )
+    if (
+        entry["action"] is None
+        and requested_chapter_id is None
+        and existing_chapter_id is None
+        and roadmap_reason is None
+        and parse_status not in ("scanned", "failed")
+        and not any(str(_chapter_field(ch, "content_status", "") or "").casefold() == "scanned" for ch in chapters)
+        and not any(_has_readable_text(ch, strict_substantive=True) for ch in chapters)
+    ):
+        # Legacy placeholder chapters (e.g. "未分类: 系统自动创建章节") should not block
+        # entering a document whose full Material.content is already extracted and readable.
+        fallback_entry = await _try_material_content_fallback()
+        if fallback_entry:
+            return fallback_entry
     if roadmap_reason and entry['action']:
         entry.update(selection_reason="saved_roadmap", roadmap_reason=roadmap_reason)
     elif roadmap_reason:

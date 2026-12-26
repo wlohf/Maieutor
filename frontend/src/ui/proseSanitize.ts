@@ -15,7 +15,7 @@ function formatAsBlockquote(inner: string): string {
   return '\n\n' + lines.map(line => (line ? `> ${line}` : '>')).join('\n') + '\n\n'
 }
 
-const PANDOC_HEADING_ATTR_RE = /^(#{1,6}[ \t]+[^\r\n]+?)[ \t]+\{[#.][^}\r\n]+\}[ \t]*$/gm
+const PANDOC_HEADING_ATTR_RE = /^(#{1,6}[ \t]+[^\r\n]+?)[ \t]+\{(?:[#.][^}\r\n]+|-)\}[ \t]*$/gm
 const BARE_BRACKET_LOCAL_IMAGE_RE = /!?\[(\/api\/(?:materials|uploads)\/[^\]\s()]+?\.(?:png|jpe?g|gif|webp|svg)(?:\?[^\]\s()]*)?)\](?!\()/gi
 
 /**

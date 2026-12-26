@@ -17,6 +17,7 @@ MAX_CHAPTERS = 60
 MIN_GROUP_COUNT = 3
 MAX_FILE_PARSE_SECONDS = 20.0
 _HEAD = re.compile(r"^(#{1,4})\s+(.+?)\s*#*\s*$")
+_PANDOC_HEADING_ATTR_RE = re.compile(r"(?:\s+\{(?:[#.][^}\r\n]+|-)\})+\s*$")
 _CN_TITLE = re.compile(
     r"^\s*(第[一二三四五六七八九十百零\d]+(?:[章节篇]|部分))\s*[:：、.\s]?\s*(.{0,40})$"
 )
@@ -59,7 +60,9 @@ def _candidate_lines(text: str, *, md: bool):
             if md:
                 hit = _HEAD.match(line)
                 if hit:
-                    entries.append(_Candidate(hit.group(2).strip(), len(hit.group(1)), cursor, None))
+                    clean_md_title = _PANDOC_HEADING_ATTR_RE.sub("", hit.group(2).strip()).strip()
+                    if clean_md_title:
+                        entries.append(_Candidate(clean_md_title, len(hit.group(1)), cursor, None))
             ch = _CN_TITLE.match(line)
             en = _EN_CHAPTER.match(line)
             num = _NUMBERED.match(line)

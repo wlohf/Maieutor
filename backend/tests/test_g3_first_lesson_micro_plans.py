@@ -535,6 +535,107 @@ async def test_d11_no_outline_partial_original_and_scan_recovery(site):
 
 
 @pytest.mark.asyncio
+async def test_d11_placeholder_chapter_and_standalone_preface_fallback(site):
+    """Placeholder 8-char chapters and standalone preface docs must still enter cleanly."""
+    preface_prose = (
+        "# 前言\n\n"
+        "本书讨论如何用可解释、可验证、可复用的工程方法构建 AI Agent 智能体系统，"
+        "从最简执行闭环出发逐步分析工具调用、上下文工程与评测机制。\n"
+    )
+    toc_only = "# 目录\n\n第1章 导论 .... 1\n第2章 架构 .... 15\n第3章 实践 .... 40\n"
+    async with site.sessions.begin() as db:
+        placeholder_doc = Material(
+            user_id=1,
+            title="深入理解agent / 00-前言.md",
+            file_type="md",
+            content_status="extracted",
+            outline_status="pending",
+            content=preface_prose,
+        )
+        toc_doc = Material(
+            user_id=1,
+            title="仅目录.md",
+            file_type="md",
+            content_status="extracted",
+            outline_status="pending",
+            content=toc_only,
+        )
+        db.add_all([placeholder_doc, toc_doc])
+        await db.flush()
+        db.add(Chapter(
+            material_id=placeholder_doc.id,
+            title="未分类",
+            order_index=0,
+            content="系统自动创建章节",
+            content_status="ready",
+        ))
+        placeholder_id, toc_id = placeholder_doc.id, toc_doc.id
+
+    async with site.sessions() as db:
+        entry = await resolve_first_lesson_entry(db, placeholder_id, user_id=1)
+        assert entry["status"] == "partial_ready"
+        assert entry["action"] is not None
+        assert entry["action"]["kind"] == "start_first_lesson"
+        assert entry["section_role"] == "preface"
+        assert "AI Agent" in entry["excerpt"]
+
+        toc_entry = await resolve_first_lesson_entry(db, toc_id, user_id=1)
+        assert toc_entry["status"] == "recovery_required"
+        assert toc_entry["action"] is None
+
+    # Chaptered standalone preface works, while multi-chapter book still skips preface
+    standalone = select_first_lesson_entry(
+        [{"id": 11, "material_id": 92, "order_index": 0, "title": "前言", "content": preface_prose, "content_status": "ready"}],
+        material_id=92,
+    )
+    assert standalone["status"] == "ready"
+    assert standalone["chapter_id"] == 11
+    assert standalone["selection_reason"] == "first_substantive_preface"
+    assert standalone["action"] is not None
+
+
+@pytest.mark.asyncio
+async def test_d11_strips_pandoc_heading_attributes_from_first_lesson_and_outline(site):
+    """Trailing Pandoc/Quarto attributes like {.unnumbered} or {-} must be stripped from headings."""
+    from types import SimpleNamespace
+    from app.services.material_outline import find_outline
+
+    md_text = (
+        "# 前言 {.unnumbered}\n\n"
+        "简短导语。\n\n"
+        "## 本书的使命 {.unnumbered}\n\n"
+        "设想有人把一张手机账单交给助手，请它联系运营商协商减免并说明处理依据。\n\n"
+        "## 集合 {a, b}\n\n"
+        "集合表示保持原样不被误删。\n\n"
+        "## 附录 {-}\n\n"
+        "扩展参考说明。\n"
+    )
+    async with site.sessions.begin() as db:
+        mat = Material(
+            user_id=1,
+            title="00-前言.md",
+            file_type="md",
+            content_status="extracted",
+            outline_status="pending",
+            content=md_text,
+        )
+        db.add(mat)
+        await db.flush()
+        mid = mat.id
+
+    async with site.sessions() as db:
+        entry = await resolve_first_lesson_entry(db, mid, user_id=1)
+        assert entry["chapter_title"] == "本书的使命"
+        assert "{.unnumbered}" not in entry["action"]["prompt_preview"]
+
+    outline = find_outline(SimpleNamespace(content=md_text, file_type="md", file_path=None))
+    titles = [c.title for c in outline.chapters]
+    assert "本书的使命" in titles
+    assert "集合 {a, b}" in titles
+    assert all("{.unnumbered}" not in t and "{-}" not in t for t in titles)
+
+
+@pytest.mark.asyncio
 async def test_d11_resolve_first_lesson_entry_db_wrapper(site):
     async with site.sessions.begin() as db:
         mat = Material(

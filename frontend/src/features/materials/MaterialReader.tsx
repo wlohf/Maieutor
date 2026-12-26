@@ -1487,7 +1487,7 @@ export const MaterialReader = memo(function MaterialReader({
                 </Notice>
               )
             )}
-            <header className={s.head} key={material.id}>
+            <header className={s.head} key={`head-${material.id}`}>
               <div className={s.kicker}>
                 <span className={s.kickerKind}>
                   <FileText strokeWidth={1.5} aria-hidden />
@@ -1692,7 +1692,9 @@ export const MaterialReader = memo(function MaterialReader({
                   <Notice tone="ink" title={tr('暂未定位到可读章节')} actions={
                     <Button size="sm" variant="secondary" loading={lesson.isFetching} onClick={() => void lesson.refetch()}>{tr('重试定位')}</Button>
                   }>
-                    {tr('可在原文中选段追问、识别扫描页，或直接向教练提问。')}
+                    {kind === 'pdf'
+                      ? tr('可在原文中选段追问、识别扫描页，或直接向教练提问。')
+                      : tr('可在原文中选段追问，或直接向教练提问。')}
                     <Button size="sm" variant="ghost" onClick={() => { setReaderView('read'); if (kind === 'pdf') setPdfViewMode('pdf') }}>{tr('查看原文选段')}</Button>
                   </Notice>
                 )
@@ -1779,7 +1781,7 @@ export const MaterialReader = memo(function MaterialReader({
             )}
 
             {!editing && readerView !== 'read' ? (
-              <MaterialWorkspacePanel key={material.id} materialId={material.id}
+              <MaterialWorkspacePanel key={`workspace-${material.id}`} materialId={material.id}
                 analyzedChapters={chapters.data}
                 view={urlView === 'roadmap' ? 'roadmap' : 'mindmap'}
                 onSchedule={ids => onStartLearning(material, ids)} onDiscuss={discussPlan} />
@@ -1787,7 +1789,7 @@ export const MaterialReader = memo(function MaterialReader({
               <div className={`${s.editorHost} mx-md`}>
                 <Suspense fallback={<Skeleton height={320} radius={10} />}>
                   <MarkdownLiveEditor
-                    key={material.id}
+                    key={`editor-${material.id}`}
                     value={draftContent}
                     onChange={setDraftContent}
                     resolveImageSrc={src => materialAssetUrl(material.id, src)}
@@ -1826,7 +1828,7 @@ export const MaterialReader = memo(function MaterialReader({
             ) : kind === 'pdf' && pdfViewMode === 'pdf' ? (
               <div className={s.pdfOriginal} data-material-prose-body="true">
                 <PdfCanvasViewer
-                  key={material.id}
+                  key={`pdf-${material.id}`}
                   materialId={material.id}
                   embedded
                   onPageChange={p => setCurrentPdfPage(p)}
