@@ -199,6 +199,176 @@ def _grounded_generalized_preference(candidate: MemoryCandidate, rows: list) -> 
     return False
 
 
+_STYLE_DOMAIN_CUE_RE = re.compile(
+    r'类比|比喻|举例|例子|案例|示例|例题|导图|思维导图|mermaid|画图|图示|图表|表格|对比|对照|'
+    r'框架|结构|分步|逐步|拆解|大纲|提纲|要点|列表|总结|小结|公式|推导|直觉|通俗|白话|代码|伪代码|'
+    r'提问|反问|互动|苏格拉底|出题|测验|练习|节奏|详细|简短|简洁|精简|精炼|深入|浅显|'
+    r'先讲|先看|先给|先用|再讲|再看|再推|讲解|讲课|解释|呈现|展示|风格|方式|板书|口诀|'
+    r'\b(?:analogy|example|diagram|table|step[- ]by[- ]step|concise|brief|detailed|'
+    r'socratic|visual|bullet|code|intuition|explain|teaching|style|format)\b',
+    re.I,
+)
+_TENTATIVE_STYLE_RE = re.compile(
+    r'可能|也许|大概|似乎|或许|\b(?:maybe|might|perhaps|probably)\b',
+    re.I,
+)
+_RECURRING_WEAKNESS_RE = re.compile(
+    r'经常|总是|老是|一直|长期|反复|反复出错|常常|容易混|总搞混|老忘|一到.{0,8}就卡|屡次|'
+    r'often|always|regularly|keep mixing|struggle with',
+    re.I,
+)
+_DIFFICULTY_CUE_RE = re.compile(
+    r'(?<![不没无未])(?:难|卡住|吃力|困惑|疑惑|迷糊|薄弱|出错|算错|做错|搞混|混淆|容易混|总搞混|老忘|记不住|记混|背不住|做不对|屡次)|'
+    r'搞不懂|没搞懂|没弄懂|弄不懂|搞不清|分不清|没懂|不懂|不太?懂|没理解|不理解|不会|卡壳|一到.{0,8}就卡|'
+    r'(?<!not )(?:\bconfused\b|\bstuck\b|\bstruggle\b|\bhard\b|\bdifficult\b|\bwrong\b|\bforgot\b|keep mixing)',
+    re.I,
+)
+_NEGATED_DIFFICULTY_RE = re.compile(
+    r'不觉得难|觉得不难|并不难|不难|已经(?:懂|理解|掌握|搞懂)|彻底懂了|\bnot\s+(?:hard|difficult|confused|stuck)\b',
+    re.I,
+)
+_GENERIC_WEAKNESS_WORDS_RE = re.compile(
+    r'薄弱|容易混?|总是|经常|老是|一直|反复出错|反复|出错|混淆|总搞混|搞混|卡住|困难|问题|方面|老忘',
+    re.I,
+)
+
+
+def _extract_style_tokens(text: str) -> set[str]:
+    cleaned = _CHAPTER.sub('', text or '')
+    cleaned = re.sub(r'本章|这一章|这章|本节|这一节|这节课', '', cleaned)
+    cleaned = re.sub(
+        r'偏好|更喜欢|喜欢|习惯|风格|方式|倾向|希望|想要|帮我|给我|请|可以|能够|获得|查看|一下|'
+        r'以及|和|与|的|用|来|做|进行|采用|使用|通过|展示|呈现|介绍|说明|学习|讲解|老师|以后|每次|的时候',
+        ' ',
+        cleaned,
+    )
+    tokens: set[str] = set()
+    for part in re.findall(r'[a-z0-9_]{2,}|[\u4e00-\u9fff]{2,}', cleaned.casefold()):
+        if re.fullmatch(r'[\u4e00-\u9fff]+', part):
+            if len(part) <= 3:
+                tokens.add(part)
+            else:
+                tokens.update(part[i:i + 2] for i in range(len(part) - 1))
+        else:
+            tokens.add(part)
+    return tokens
+
+
+def _evidence_in_message(evidence: str, text: str) -> bool:
+    if evidence in text:
+        return True
+    from app.services.memory_compaction_service import normalize_memory
+    norm_ev = normalize_memory(evidence)
+    norm_text = normalize_memory(text)
+    return len(norm_ev) >= 6 and norm_ev in norm_text
+
+
+def _grounded_reusable_style(candidate: MemoryCandidate, valid_rows: list[ChatMessage]) -> bool:
+    """Allow grounded, polarity-safe reusable teaching/presentation styles to auto-activate.
+
+    Applies ONLY to non-ephemeral ``category='style'`` candidates whose
+    ``evidence_text`` is genuinely grounded in an unambiguous user message and
+    passes polarity, hard-number, sensitivity, and non-ephemeral safety guards.
+    """
+    if candidate.category != 'style' or candidate.scope == 'chapter_ephemeral':
+        return False
+    if candidate.kind not in ('stated', 'inferred'):
+        return False
+    key = candidate.key.strip()
+    evidence = candidate.evidence_text.strip()
+    value = candidate.value.strip()
+    if len(evidence) < 6 or len(value) < 6:
+        return False
+    if candidate.sensitive or _sensitive(value, key) or _sensitive(evidence, ''):
+        return False
+    if _EPHEMERAL_CONDITIONAL_RE.search(value) or _EPHEMERAL_CONDITIONAL_RE.search(evidence):
+        return False
+    if _TENTATIVE_STYLE_RE.search(value):
+        return False
+
+    from app.services.memory_compaction_service import (
+        _ANTONYMS,
+        _NEUTRAL_NEGATION_RE,
+        _flips_polarity,
+        _hard_numbers,
+        _polarity_tokens,
+    )
+    if _polarity_tokens(evidence) != _polarity_tokens(value) or _flips_polarity(evidence, value):
+        return False
+    clean_ev = _NEUTRAL_NEGATION_RE.sub('', evidence)
+    clean_val = _NEUTRAL_NEGATION_RE.sub('', value)
+    if any((left in clean_ev and right in clean_val) or (right in clean_ev and left in clean_val)
+           for left, right in _ANTONYMS):
+        return False
+
+    ev_nums = set(_hard_numbers(evidence, ignore_chapter_ordinals=True))
+    val_nums = set(_hard_numbers(value, ignore_chapter_ordinals=True))
+    if not val_nums.issubset(ev_nums):
+        return False
+
+    grounded_in_rows = False
+    for row in valid_rows:
+        text = row.content or ''
+        if _UNCERTAIN.search(text) or _NO_MEMORY.search(text) or _MEMORY_CORRECTION.search(text):
+            continue
+        if _evidence_in_message(evidence, text):
+            grounded_in_rows = True
+            break
+    if not grounded_in_rows:
+        return False
+
+    ev_tokens = _extract_core_tokens(evidence)
+    if not ev_tokens:
+        return False
+    val_lower = value.casefold()
+    ev_lower = evidence.casefold()
+    ev_matched = sum(1 for tok in ev_tokens if tok in val_lower)
+    ev_ratio = ev_matched / len(ev_tokens)
+
+    style_val_tokens = _extract_style_tokens(value)
+    style_val_matched = sum(1 for tok in style_val_tokens if tok in ev_lower)
+    style_val_ratio = (style_val_matched / len(style_val_tokens)) if style_val_tokens else 0.0
+
+    has_teaching_cue = bool(_STYLE_DOMAIN_CUE_RE.search(evidence))
+    if candidate.kind == 'stated':
+        if ev_ratio >= 0.35:
+            return True
+        return has_teaching_cue and max(ev_ratio, style_val_ratio) >= 0.25 and (ev_matched >= 1 or style_val_matched >= 1)
+    if not has_teaching_cue:
+        return False
+    return ev_ratio >= 0.35 or (style_val_ratio >= 0.35 and (ev_matched >= 2 or style_val_matched >= 2))
+
+
+def _repeated_weakness_in_rows(value: str, valid_rows: list[ChatMessage]) -> bool:
+    """Return True when >=2 distinct unambiguous user messages show repeated difficulty on the topic."""
+    if len(valid_rows) < 2:
+        return False
+    val_clean = value.strip().rstrip('。！!.')
+    if not val_clean:
+        return False
+    topic_part = _GENERIC_WEAKNESS_WORDS_RE.sub(' ', val_clean)
+    topic_tokens = _extract_core_tokens(topic_part) or _extract_core_tokens(val_clean)
+    if not topic_tokens:
+        return False
+    from app.services.memory_compaction_service import _hard_numbers
+    val_nums = set(_hard_numbers(val_clean, ignore_chapter_ordinals=True))
+    row_nums: set[str] = set()
+    grounded_count = 0
+    for row in valid_rows:
+        text = (row.content or '').strip()
+        if not text or _UNCERTAIN.search(text) or _NO_MEMORY.search(text) or _MEMORY_CORRECTION.search(text):
+            continue
+        if _NEGATED_DIFFICULTY_RE.search(text) or not _DIFFICULTY_CUE_RE.search(text):
+            continue
+        text_lower = text.casefold()
+        if val_clean.casefold() in text_lower or any(tok in text_lower for tok in topic_tokens):
+            grounded_count += 1
+            row_nums.update(_hard_numbers(text, ignore_chapter_ordinals=True))
+    if grounded_count < 2:
+        return False
+    return val_nums.issubset(row_nums)
+
+
 def _stated_learning_progress(candidate: MemoryCandidate, rows: list) -> bool:
     """Recognize grounded, changing study state, not a new long-term goal.
 
@@ -690,9 +860,18 @@ async def _apply_memory_candidate(db: AsyncSession, *, user_id: int, conversatio
     )
     progress = _stated_learning_progress(candidate, valid_rows)
     generalized_pref = _grounded_generalized_preference(candidate, valid_rows)
-    explicitly_stated = explicitly_stated or progress or generalized_pref
-    if candidate.category == 'weakness' and not re.search(r'经常|总是|老是|一直|长期|反复|常常|often|always|regularly', value, re.I):
-        explicitly_stated = False
+    reusable_style = _grounded_reusable_style(candidate, valid_rows)
+    explicitly_stated = explicitly_stated or progress or generalized_pref or reusable_style
+    if candidate.category == 'weakness':
+        has_recurring_marker = bool(_RECURRING_WEAKNESS_RE.search(value))
+        repeated_across_messages = (
+            candidate.kind == 'stated'
+            and _repeated_weakness_in_rows(value, valid_rows)
+        )
+        if repeated_across_messages:
+            explicitly_stated = True
+        elif not has_recurring_marker:
+            explicitly_stated = False
     # An existing goal can corroborate a direction, never invent one. Keep the
     # literal statement rather than the model's added time frame/summary.
     if (candidate.category == 'goal' and candidate.kind == 'inferred' and candidate.importance == 'low'
@@ -772,7 +951,7 @@ async def _apply_memory_candidate(db: AsyncSession, *, user_id: int, conversatio
         evidence_entry['scope'] = candidate.scope
     if candidate.generalized_from.strip():
         evidence_entry['generalized_from'] = candidate.generalized_from.strip()[:120]
-    if generalized_pref and evidence:
+    if (generalized_pref or reusable_style) and evidence:
         evidence_entry['quote'] = evidence[:300]
     evidence_json = json.dumps([evidence_entry], ensure_ascii=False)
     if silently_archived:

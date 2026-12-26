@@ -14,6 +14,7 @@ export interface MemoryItem {
   evidence?: unknown
   expires_at?: string | null
   review_status?: 'staged' | 'confirmed' | 'ignored' | 'inaccurate' | 'superseded' | 'expired' | 'merged' | string | null
+  confirmed_by?: string | null
   memory_type?: string | null
   material_id?: number | null
   last_seen_at?: string | null
@@ -357,6 +358,12 @@ export interface LearnerDnaBlindSpot {
   scope?: string
 }
 
+export interface LearnerDnaMentalModelShift {
+  current_habit: string
+  gentle_shift: string
+  scope?: string
+}
+
 export interface LearnerDnaCalibrationShot {
   good_example: string
   bad_example?: string
@@ -371,6 +378,7 @@ export interface LearnerDnaPayload {
     visual_preference?: string
   }
   recurring_blind_spots?: LearnerDnaBlindSpot[]
+  mental_model_shifts?: LearnerDnaMentalModelShift[]
   study_rhythm?: string
   calibration_shots?: LearnerDnaCalibrationShot[]
   honest_limits?: string[]
@@ -389,7 +397,10 @@ export interface LearnerDnaItem {
 
 export interface LearnerDnaResponse {
   ready: boolean
-  job_status?: 'ready' | 'pending' | 'running' | 'idle' | string
+  eligible?: boolean
+  turn_count?: number
+  min_turns?: number
+  job_status: 'idle' | 'pending' | 'running' | 'ready' | string
   item: LearnerDnaItem | null
 }
 

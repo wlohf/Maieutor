@@ -932,3 +932,905 @@ async def test_p0_single_document_and_p2_folder_cross_doc_distillation(tmp_path,
     finally:
         await engine.dispose()
 
+
+# ---------------------------------------------------------------------------
+# Hardening Regression Tests (Bugs 1, 2, 3 & Item 6)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_bug1_sqlite_retry_only_worker_drains_queued_chapter_distillation(tmp_path):
+    """Bug 1: SQLite desktop mode (retry_only=True) must still drain queued silent distillations
+    without scanning raw chat sessions."""
+    from unittest.mock import patch
+    import app.services.coach_idle_digest_worker as worker_mod
+    from app.services.coach_idle_digest_worker import CoachIdleDigestWorker
+
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'bug1_worker.db'}")
+    event.listen(engine.sync_engine, "connect", _configure_sqlite_connection)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+
+        ch_text = (
+            "零点存在性定理：若函数在闭区间 [a,b] 上连续，且两端函数值异号，开区间 (a,b) 内至少有一个零点。"
+            "若缺少连续性前提，分段跳跃函数即使两端异号也可能没有零点。"
+        )
+        due_time = utc_now_db() - timedelta(minutes=2)
+        async with sessions.begin() as db:
+            db.add(User(id=1, username="sqlite_u", email="sqlite@test.invalid", hashed_password="x"))
+            await db.flush()
+            db.add(Material(id=1, user_id=1, title="高等数学.pdf", file_type="pdf", content_status="extracted"))
+            await db.flush()
+            db.add(Chapter(id=1, material_id=1, title="第1章 连续函数", order_index=1, content=ch_text))
+            await db.flush()
+            queued = await queue_chapter_distillation(
+                db, 1, 1, 1, source_hash_val=content_hash(ch_text), delay_seconds=0, now=due_time,
+            )
+            assert queued is True
+
+        stub_provider = _StubChatProvider({
+            "summary_index": "连续函数闭区间异号推出至少存在一个零点。",
+            "concepts": [{
+                "title": "零点存在性定理",
+                "quote": "若函数在闭区间 [a,b] 上连续，且两端函数值异号，开区间 (a,b) 内至少有一个零点。",
+                "requires": ["闭区间连续", "两端异号"],
+                "supports": "开区间内至少有一个零点",
+                "does_not_establish": ["不能推出零点唯一"],
+            }],
+        })
+        settlement_called = False
+
+        async def fake_digest_iter(sf, *, limit=8, retry_only=False):
+            assert retry_only is True
+            return {"attempted": 0, "digested": 0, "failed": 0}
+
+        async def fake_settlement_iter(*args, **kwargs):
+            nonlocal settlement_called
+            settlement_called = True
+            return {"attempted": 0, "settled": 0, "failed": 0}
+
+        async def fake_handoffs(sf, *, limit=4, **kwargs):
+            return {"checked": 0, "ai_calls": 0, "outcomes": {}, "items": []}
+
+        async def fake_lessons(sf, *, limit=2, **kwargs):
+            return 0
+
+        worker = CoachIdleDigestWorker(sessions, interval=60.0, batch_size=2, retry_only=True)
+        with (
+            patch.object(worker_mod, "run_idle_digest_iteration", side_effect=fake_digest_iter),
+            patch.object(worker_mod, "run_idle_settlement_iteration", side_effect=fake_settlement_iter),
+            patch("app.services.handoff_refinement.run_due_handoffs", side_effect=fake_handoffs),
+            patch("app.services.chapter_lesson.run_due_chapter_lessons", side_effect=fake_lessons),
+            patch("app.ai.factory.AIProviderFactory.create_provider", new=AsyncMock(return_value=stub_provider)),
+        ):
+            await worker._execute_cycle()
+
+        assert settlement_called is False
+        assert len(stub_provider.calls) == 1
+        async with sessions() as db:
+            job = await db.scalar(select(AgentJob).where(AgentJob.task == "distill_chapter"))
+            assert job is not None
+            assert job.status == "completed"
+            distill = await get_verified_chapter_distillation(db, 1, 1)
+            assert distill is not None
+            assert distill["status"] == "auto_verified"
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_bug2_delete_material_cascades_pending_distillation_jobs(tmp_path):
+    """Bug 2a: Deleting a material cleans up all pending chapter_distill & exam_distill jobs for that material
+    without touching another material's jobs, historical completed jobs, or folder jobs."""
+    from unittest.mock import patch
+
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'bug2_delete.db'}")
+    event.listen(engine.sync_engine, "connect", _configure_sqlite_connection)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+
+        async with sessions.begin() as db:
+            db.add(User(id=1, username="del_u", email="del@test.invalid", hashed_password="x"))
+            await db.flush()
+            db.add(Material(id=1, user_id=1, title="被删教材.md", file_type="md", content="内容A" * 60))
+            db.add(Material(id=2, user_id=1, title="保留教材.md", file_type="md", content="内容B" * 60))
+            await db.flush()
+            db.add(Chapter(id=10, material_id=1, title="第1章", order_index=1, content="章节A" * 40))
+            # Intentionally set chapter_id=1 on Material 2 to verify no run_key false positive with material_id=1!
+            db.add(Chapter(id=1, material_id=2, title="保留第1章", order_index=1, content="章节B" * 40))
+            await db.flush()
+
+            db.add_all([
+                # 5 pending jobs tied to Material 1 (must all be deleted)
+                AgentJob(
+                    id="m1-ch", user_id=1, agent="chapter_distill", task="distill_chapter",
+                    scenario="chapter_distill_v1", status="pending", run_key="chdistill:1:10:aaa:v1",
+                    payload={"material_id": 1, "chapter_id": 10}, scheduled_for=NOW, created_at=NOW,
+                ),
+                AgentJob(
+                    id="m1-doc", user_id=1, agent="chapter_distill", task="distill_document",
+                    scenario="chapter_distill_v1", status="pending", run_key="docdistill:1:1:bbb:v1",
+                    payload={"material_id": 1}, scheduled_for=NOW, created_at=NOW,
+                ),
+                AgentJob(
+                    id="m1-book", user_id=1, agent="chapter_distill", task="distill_book",
+                    scenario="book_distill_v1", status="pending", run_key="bookdistill:1:1:3:v1",
+                    payload={"material_id": 1, "chapter_count": 3}, scheduled_for=NOW, created_at=NOW,
+                ),
+                AgentJob(
+                    id="m1-exam", user_id=1, agent="exam_distill", task="distill_exam",
+                    scenario="exam_distill_v1", status="pending", run_key="examdistill:1:1:ccc:v1",
+                    payload={"material_id": 1}, scheduled_for=NOW, created_at=NOW,
+                ),
+                AgentJob(
+                    id="m1-legacy", user_id=1, agent="chapter_distill", task="distill_chapter",
+                    scenario="chapter_distill_v1", status="pending", run_key="chdistill:1:10:legacy:v1",
+                    payload={}, scheduled_for=NOW, created_at=NOW,
+                ),
+                # 4 jobs that MUST survive deletion of Material 1
+                AgentJob(
+                    id="m1-done", user_id=1, agent="chapter_distill", task="distill_chapter_run",
+                    scenario="chapter_distill_v1", status="completed",
+                    payload={"material_id": 1, "chapter_id": 10}, scheduled_for=NOW, created_at=NOW,
+                ),
+                AgentJob(
+                    id="m2-ch", user_id=1, agent="chapter_distill", task="distill_chapter",
+                    scenario="chapter_distill_v1", status="pending", run_key="chdistill:1:1:other:v1",
+                    payload={"material_id": 2, "chapter_id": 1}, scheduled_for=NOW, created_at=NOW,
+                ),
+                AgentJob(
+                    id="m2-exam", user_id=1, agent="exam_distill", task="distill_exam",
+                    scenario="exam_distill_v1", status="pending", run_key="examdistill:1:2:ddd:v1",
+                    payload={"material_id": 2}, scheduled_for=NOW, created_at=NOW,
+                ),
+                AgentJob(
+                    id="folder-1", user_id=1, agent="chapter_distill", task="distill_folder",
+                    scenario="folder_distill_v1", status="pending", run_key="folderdistill:1:abc:v1",
+                    payload={"folder_path": "课程"}, scheduled_for=NOW, created_at=NOW,
+                ),
+            ])
+
+        async with sessions() as db:
+            with patch("app.services.material_service.get_uploads_dir", return_value=tmp_path):
+                deleted = await MaterialService(db).delete_material(1, user_id=1)
+            assert deleted is True
+
+        async with sessions() as db:
+            remaining_ids = {
+                row.id for row in (await db.scalars(select(AgentJob).where(AgentJob.user_id == 1))).all()
+            }
+            assert remaining_ids == {"m1-done", "m2-ch", "m2-exam", "folder-1"}
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_bug2_ghost_not_found_jobs_do_not_consume_batch_limit(tmp_path):
+    """Bug 2b: Ghost not_found jobs must be marked completed without burning batch limit,
+    so real jobs queued behind them execute in the same poll cycle."""
+    from unittest.mock import patch
+    from app.services.exam_distillation_service import run_due_exam_distillations
+    from app.services.material_distillation_service import run_due_chapter_distillations
+
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'bug2_ghost.db'}")
+    event.listen(engine.sync_engine, "connect", _configure_sqlite_connection)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+
+        ch_text = (
+            "单调性与零点唯一性：若函数在区间上严格单调且存在零点，则该零点在区间内是唯一的。"
+            "单调性补充了零点存在性定理无法单独保证的唯一性。"
+        )
+        exam_text = (
+            "1. 已知函数在闭区间 [0,1] 上连续且 f(0)=-1, f(1)=2，判断区间内零点个数。\n"
+            "2. 说明连续性与严格单调性各自在零点存在性与唯一性中的作用。\n"
+        )
+        base_ts = utc_now_db() - timedelta(minutes=10)
+        async with sessions.begin() as db:
+            db.add(User(id=1, username="ghost_u", email="ghost@test.invalid", hashed_password="x"))
+            await db.flush()
+            db.add(Material(id=10, user_id=1, title="真实教材.pdf", file_type="pdf", content_status="extracted"))
+            db.add(Material(id=20, user_id=1, title="2025期末真题.pdf", file_type="pdf", content=exam_text, content_status="extracted"))
+            await db.flush()
+            db.add(Chapter(id=100, material_id=10, title="第3章 单调性", order_index=1, content=ch_text))
+            await db.flush()
+
+            # 3 older ghost chapter jobs + 1 newer real chapter job
+            for idx in range(3):
+                db.add(AgentJob(
+                    id=f"ghost-ch-{idx}", user_id=1, agent="chapter_distill", task="distill_chapter",
+                    scenario="chapter_distill_v1", status="pending",
+                    payload={"material_id": 9990 + idx, "chapter_id": 8880 + idx},
+                    scheduled_for=base_ts + timedelta(seconds=idx), created_at=base_ts + timedelta(seconds=idx),
+                ))
+            db.add(AgentJob(
+                id="real-ch", user_id=1, agent="chapter_distill", task="distill_chapter",
+                scenario="chapter_distill_v1", status="pending",
+                payload={"material_id": 10, "chapter_id": 100},
+                scheduled_for=base_ts + timedelta(seconds=30), created_at=base_ts + timedelta(seconds=30),
+            ))
+
+            # 3 older ghost exam jobs + 1 newer real exam job
+            for idx in range(3):
+                db.add(AgentJob(
+                    id=f"ghost-ex-{idx}", user_id=1, agent="exam_distill", task="distill_exam",
+                    scenario="exam_distill_v1", status="pending",
+                    payload={"material_id": 7770 + idx},
+                    scheduled_for=base_ts + timedelta(seconds=idx), created_at=base_ts + timedelta(seconds=idx),
+                ))
+            db.add(AgentJob(
+                id="real-ex", user_id=1, agent="exam_distill", task="distill_exam",
+                scenario="exam_distill_v1", status="pending",
+                payload={"material_id": 20},
+                scheduled_for=base_ts + timedelta(seconds=30), created_at=base_ts + timedelta(seconds=30),
+            ))
+
+        ch_provider = _StubChatProvider({
+            "summary_index": "严格单调性保证零点唯一性。",
+            "concepts": [{
+                "title": "零点唯一性",
+                "quote": "若函数在区间上严格单调且存在零点，则该零点在区间内是唯一的。",
+                "requires": ["严格单调", "存在零点"],
+                "supports": "零点唯一",
+                "does_not_establish": ["单调本身保证存在零点"],
+            }],
+        })
+        exam_provider = _StubChatProvider({
+            "summary_index": "期末卷重点考查连续性与单调性边界。",
+            "topic_distribution": [{"topic": "零点存在性与唯一性", "item_nos": ["1", "2"], "weight_hint": "核心"}],
+            "solving_heuristics": ["先查闭区间连续性，再看单调性是否保证唯一"],
+            "common_traps": ["把至少一个零点误写为恰好一个零点"],
+            "item_analyses": [],
+            "honest_limits": ["本卷无官方答案，仅作题型方法分析"],
+        })
+
+        with patch("app.ai.factory.AIProviderFactory.create_provider", new=AsyncMock(return_value=ch_provider)):
+            ch_processed = await run_due_chapter_distillations(sessions, limit=1)
+        assert ch_processed == 1
+
+        with patch("app.ai.factory.AIProviderFactory.create_provider", new=AsyncMock(return_value=exam_provider)):
+            ex_processed = await run_due_exam_distillations(sessions, limit=1)
+        assert ex_processed == 1
+
+        async with sessions() as db:
+            for idx in range(3):
+                g_ch = await db.get(AgentJob, f"ghost-ch-{idx}")
+                assert g_ch is not None and g_ch.status == "completed"
+                assert g_ch.result == {"status": "skipped", "reason": "not_found"}
+                g_ex = await db.get(AgentJob, f"ghost-ex-{idx}")
+                assert g_ex is not None and g_ex.status == "completed"
+                assert g_ex.result == {"status": "skipped", "reason": "not_found"}
+            real_ch = await db.get(AgentJob, "real-ch")
+            assert real_ch is not None and real_ch.status == "completed"
+            assert real_ch.result.get("status") == "completed"
+            real_ex = await db.get(AgentJob, "real-ex")
+            assert real_ex is not None and real_ex.status == "completed"
+            assert real_ex.result.get("status") == "completed"
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_bug3_transient_skips_defer_as_pending_and_preserve_backoff(tmp_path, monkeypatch):
+    """Bug 3: backoff, budget_exhausted, and no_provider must defer jobs as pending (clearing started_at
+    and moving scheduled_for into the future) and never break is_silent_agent_in_backoff."""
+    from unittest.mock import patch
+    import app.services.exam_distillation_service as exam_mod
+    from app.services.exam_distillation_service import run_due_exam_distillations
+    from app.services.learner_dna_distillation_service import run_due_learner_dna_distillations
+    from app.services.material_distillation_service import run_due_chapter_distillations
+    from app.services.silent_ai_policy import is_silent_agent_in_backoff
+
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'bug3_transient.db'}")
+    event.listen(engine.sync_engine, "connect", _configure_sqlite_connection)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+
+        now = utc_now_db()
+        due_ts = now - timedelta(minutes=2)
+        async with sessions.begin() as db:
+            db.add(User(id=1, username="defer_u", email="defer@test.invalid", hashed_password="x"))
+            await db.flush()
+            db.add(Material(
+                id=1, user_id=1, title="教材.pdf", file_type="pdf",
+                content="1. 测试真题题目内容，长度超过四十个字符以便通过最小长度校验。" * 3,
+                content_status="extracted",
+            ))
+            await db.flush()
+            db.add(Chapter(id=1, material_id=1, title="第1章", order_index=1, content="正文内容" * 30))
+            db.add(Chapter(id=2, material_id=1, title="第2章", order_index=2, content="正文内容" * 30))
+            conv = ChatConversation(id=1, user_id=1, title="学习对话")
+            db.add(conv)
+            await db.flush()
+            for i in range(9):
+                db.add(ChatMessage(
+                    conversation_id=1, role="user", status="completed",
+                    content=f"请用直观类比解释第 {i + 1} 个核心概念并给一个反例",
+                    created_at=now - timedelta(minutes=20 - i),
+                ))
+
+            # 1) Put chapter_distill into backoff via 2 recent consecutive failed runs
+            for idx in range(2):
+                db.add(AgentJob(
+                    id=f"fail-ch-{idx}", user_id=1, agent="chapter_distill", task="distill_chapter_run",
+                    scenario="chapter_distill_v1", status="failed",
+                    started_at=now - timedelta(minutes=5 - idx),
+                    finished_at=now - timedelta(minutes=5 - idx),
+                    created_at=now - timedelta(minutes=5 - idx),
+                    result={"error": "TimeoutError"},
+                ))
+            db.add(AgentJob(
+                id="pending-ch-1", user_id=1, agent="chapter_distill", task="distill_chapter",
+                scenario="chapter_distill_v1", status="pending",
+                payload={"material_id": 1, "chapter_id": 1},
+                scheduled_for=due_ts, created_at=due_ts,
+            ))
+            db.add(AgentJob(
+                id="pending-ch-2", user_id=1, agent="chapter_distill", task="distill_chapter",
+                scenario="chapter_distill_v1", status="pending",
+                payload={"material_id": 1, "chapter_id": 2},
+                scheduled_for=due_ts + timedelta(seconds=5), created_at=due_ts + timedelta(seconds=5),
+            ))
+
+            # 2) Consume 1 daily call today so exam_distill hits budget_exhausted when limit=1
+            db.add(AgentJob(
+                id="used-budget-today", user_id=1, agent="exam_distill", task="distill_exam_run",
+                scenario="exam_distill_v1", status="completed",
+                started_at=now - timedelta(minutes=3), finished_at=now - timedelta(minutes=3),
+                created_at=now - timedelta(minutes=3),
+                result={"usage": {"run_model_calls": 1, "run_estimated_total_tokens": 5000}},
+            ))
+            db.add(AgentJob(
+                id="pending-ex-1", user_id=1, agent="exam_distill", task="distill_exam",
+                scenario="exam_distill_v1", status="pending",
+                payload={"material_id": 1},
+                scheduled_for=due_ts, created_at=due_ts,
+            ))
+
+            # 3) Queue a learner_dna job for no_provider test
+            db.add(AgentJob(
+                id="pending-dna-1", user_id=1, agent="learner_dna_distill", task="distill",
+                scenario="learner_dna_distill_v1", status="pending",
+                payload={"force": False},
+                scheduled_for=due_ts, created_at=due_ts,
+            ))
+
+        # Case A: backoff on chapter_distill
+        before_ch = utc_now_db()
+        assert await run_due_chapter_distillations(sessions, limit=2) == 0
+        async with sessions() as db:
+            j1 = await db.get(AgentJob, "pending-ch-1")
+            j2 = await db.get(AgentJob, "pending-ch-2")
+            assert j1 is not None and j1.status == "pending"
+            assert j1.started_at is None and j1.finished_at is None
+            assert j1.scheduled_for >= before_ch + timedelta(minutes=14)
+            assert j1.result == {"status": "skipped", "reason": "backoff"}
+            # Same user's second job was not hammered in the same cycle
+            assert j2 is not None and j2.status == "pending" and j2.started_at is None and j2.result is None
+            # Crucially, backoff state is preserved (never corrupted by a fake 'completed' job)!
+            assert await is_silent_agent_in_backoff(db, 1, agent="chapter_distill", now=utc_now_db()) is True
+
+        # Case B: budget_exhausted on exam_distill (60-minute defer)
+        async def _tiny_budget(db, user_id):
+            return (1, 10000)
+
+        monkeypatch.setattr(exam_mod, "get_effective_silent_daily_limits", _tiny_budget)
+        before_ex = utc_now_db()
+        assert await run_due_exam_distillations(sessions, limit=1) == 0
+        async with sessions() as db:
+            je = await db.get(AgentJob, "pending-ex-1")
+            assert je is not None and je.status == "pending"
+            assert je.started_at is None and je.finished_at is None
+            assert je.scheduled_for >= before_ex + timedelta(minutes=59)
+            assert je.result == {"status": "skipped", "reason": "budget_exhausted"}
+
+        # Case C: no_provider on learner_dna_distill (15-minute defer)
+        before_dna = utc_now_db()
+        with patch(
+            "app.ai.factory.AIProviderFactory.create_provider",
+            new=AsyncMock(side_effect=RuntimeError("no_active_provider")),
+        ):
+            assert await run_due_learner_dna_distillations(sessions, limit=1) == 0
+        async with sessions() as db:
+            jd = await db.get(AgentJob, "pending-dna-1")
+            assert jd is not None and jd.status == "pending"
+            assert jd.started_at is None and jd.finished_at is None
+            assert jd.scheduled_for >= before_dna + timedelta(minutes=14)
+            assert jd.result == {"status": "skipped", "reason": "no_provider"}
+    finally:
+        await engine.dispose()
+
+
+def test_item6_quote_grounding_punctuation_and_fullwidth_tolerance():
+    """Item 6.2: quote_grounded_in_source tolerates full/half-width and punctuation variance
+    while still rejecting fabricated or <6-char quotes and keeping overreach guard strict."""
+    from app.services.material_distillation_service import quote_grounded_in_source
+
+    source = (
+        "零点存在性定理：若函数在闭区间 [a, b] 上连续，且两端函数值异号，"
+        "开区间内至少有一个零点……这被称为“介值推论”。\n"
+        "在多轮工具调用中，保持 `KV Cache` 前缀稳定至关重要。"
+    )
+    # Exact & whitespace-normalized fast paths
+    assert quote_grounded_in_source(source, "若函数在闭区间 [a, b] 上连续，且两端函数值异号")
+    assert quote_grounded_in_source(source, "若函数在闭区间[a,b]上连续，且两端函数值异号")
+    # Punctuation & full/half-width differences (comma, quotes, ellipsis, backticks, full-width ASCII)
+    assert quote_grounded_in_source(source, "若函数在闭区间[a,b]上连续,且两端函数值异号,开区间内至少有一个零点")
+    assert quote_grounded_in_source(source, '开区间内至少有一个零点...这被称为"介值推论"')
+    assert quote_grounded_in_source(source, "保持 ＫＶ　Ｃａｃｈｅ 前缀稳定至关重要")
+    assert quote_grounded_in_source(source, "保持 **kv cache** 前缀稳定至关重要")
+    # Fabricated quote rejected
+    assert not quote_grounded_in_source(source, "函数在开区间内恰好有唯一一个零点")
+    # Short quotes (<6 real content characters even with heavy punctuation) rejected
+    assert not quote_grounded_in_source(source, "零点……！")
+    assert not quote_grounded_in_source(source, "a, b, c, d")
+    # Conclusion overreach guard remains untouched and strict
+    assert has_conclusion_overreach("开区间内至少有一个零点", "开区间内恰好有一个零点")
+
+
+@pytest.mark.asyncio
+async def test_item6_distillation_failure_logs_redacted_warning(tmp_path, caplog):
+    """Item 6.1: Silent distillation failure logs concise redacted warning without leaking raw source text."""
+    import logging
+
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'item6_log.db'}")
+    event.listen(engine.sync_engine, "connect", _configure_sqlite_connection)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+
+        secret_text = "PRIVATE_CHAPTER_SENTINEL_TEXT " + ("连续函数零点存在性定理正文。" * 10)
+        async with sessions.begin() as db:
+            db.add(User(id=1, username="log_u", email="log@test.invalid", hashed_password="x"))
+            await db.flush()
+            db.add(Material(id=1, user_id=1, title="日志测试.pdf", file_type="pdf", content_status="extracted"))
+            await db.flush()
+            db.add(Chapter(id=1, material_id=1, title="第1章", order_index=1, content=secret_text))
+
+        class _FailingProvider:
+            model = "qwen3.5:9b"
+
+            async def chat(self, *args, **kwargs):
+                raise TimeoutError("RAW_SECRET_PAYLOAD_SHOULD_NOT_BE_LOGGED")
+
+        with caplog.at_level(logging.WARNING, logger="app.services.material_distillation_service"):
+            res = await run_chapter_distillation(
+                sessions, 1, 1, 1, now=NOW, provider_override=_FailingProvider(), force=True,
+            )
+        assert res["status"] == "failed"
+        assert res["error"] == "TimeoutError"
+        warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        assert any(
+            "distill_chapter" in msg and "material_id=1" in msg and "chapter_id=1" in msg
+            and "TimeoutError" in msg and "qwen3.5:9b" in msg
+            for msg in warnings
+        )
+        assert all("PRIVATE_CHAPTER_SENTINEL_TEXT" not in msg and "RAW_SECRET_PAYLOAD" not in msg for msg in warnings)
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_zombie_distillation_recovery_via_kernel_recovery_requeues_expired_and_legacy_only(tmp_path):
+    """Expired-lease and stale legacy NULL-lease distillation queue jobs recover to pending;
+    active jobs and *_run audit rows are never touched."""
+    from app.services.agent_job_recovery_service import (
+        distillation_lease_seconds,
+        recover_expired_agent_kernel_jobs,
+    )
+    from app.utils.utc import utc_now_db
+
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'zombie_recovery.db'}")
+    event.listen(engine.sync_engine, "connect", _configure_sqlite_connection)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+
+        now = utc_now_db().replace(microsecond=0)
+        lease_secs = distillation_lease_seconds()
+        assert lease_secs >= 240
+
+        async with sessions.begin() as db:
+            db.add(User(id=1, username="z_u", email="z@test.invalid", hashed_password="x"))
+            await db.flush()
+            db.add_all([
+                # 1) Expired leases across all 3 distillation agents
+                AgentJob(
+                    id="ch-expired",
+                    user_id=1,
+                    agent="chapter_distill",
+                    task="distill_chapter",
+                    status="running",
+                    started_at=now - timedelta(minutes=10),
+                    lease_owner="dead-worker-1",
+                    lease_expires_at=now - timedelta(seconds=10),
+                    scheduled_for=now - timedelta(minutes=11),
+                ),
+                AgentJob(
+                    id="exam-expired",
+                    user_id=1,
+                    agent="exam_distill",
+                    task="distill_exam",
+                    status="running",
+                    started_at=now - timedelta(minutes=10),
+                    lease_owner="dead-worker-2",
+                    lease_expires_at=now - timedelta(seconds=5),
+                    scheduled_for=now - timedelta(minutes=11),
+                ),
+                AgentJob(
+                    id="dna-expired",
+                    user_id=1,
+                    agent="learner_dna_distill",
+                    task="distill",
+                    status="running",
+                    started_at=now - timedelta(minutes=10),
+                    lease_owner="dead-worker-3",
+                    lease_expires_at=now - timedelta(seconds=1),
+                    scheduled_for=now - timedelta(minutes=11),
+                ),
+                AgentJob(
+                    id="dna-alias-expired",
+                    user_id=1,
+                    agent="learner_dna_distill",
+                    task="distill_learner_dna",
+                    status="running",
+                    started_at=now - timedelta(minutes=10),
+                    lease_owner="dead-worker-4",
+                    lease_expires_at=now - timedelta(seconds=1),
+                    scheduled_for=now - timedelta(minutes=11),
+                ),
+                # 2) Pre-upgrade legacy zombie WITHOUT lease_expires_at (started long ago)
+                AgentJob(
+                    id="legacy-stale",
+                    user_id=1,
+                    agent="chapter_distill",
+                    task="distill_document",
+                    status="running",
+                    started_at=now - timedelta(seconds=lease_secs + 30),
+                    lease_owner=None,
+                    lease_expires_at=None,
+                    scheduled_for=now - timedelta(seconds=lease_secs + 60),
+                ),
+                # 3) Legacy NULL-lease job still within fallback window -> must NOT be reclaimed
+                AgentJob(
+                    id="legacy-fresh",
+                    user_id=1,
+                    agent="chapter_distill",
+                    task="distill_book",
+                    status="running",
+                    started_at=now - timedelta(seconds=30),
+                    lease_owner=None,
+                    lease_expires_at=None,
+                    scheduled_for=now - timedelta(seconds=60),
+                ),
+                # 4) Active non-expired running job -> must NOT be reclaimed
+                AgentJob(
+                    id="active-fresh",
+                    user_id=1,
+                    agent="chapter_distill",
+                    task="distill_chapter",
+                    status="running",
+                    started_at=now - timedelta(seconds=15),
+                    lease_owner="live-worker",
+                    lease_expires_at=now + timedelta(minutes=5),
+                    scheduled_for=now - timedelta(seconds=20),
+                ),
+                # 5) *_run audit rows -> must NEVER be touched
+                AgentJob(
+                    id="audit-ch-run",
+                    user_id=1,
+                    agent="chapter_distill",
+                    task="distill_chapter_run",
+                    status="running",
+                    started_at=now - timedelta(hours=1),
+                    lease_expires_at=now - timedelta(minutes=30),
+                ),
+                AgentJob(
+                    id="audit-dna-run",
+                    user_id=1,
+                    agent="learner_dna_distill",
+                    task="distill_run",
+                    status="running",
+                    started_at=now - timedelta(hours=1),
+                    lease_expires_at=now - timedelta(minutes=30),
+                ),
+            ])
+
+        async with sessions.begin() as db:
+            recovered = await recover_expired_agent_kernel_jobs(db, now=now)
+        assert recovered == 5
+
+        # Idempotent on immediate second tick
+        async with sessions.begin() as db:
+            assert await recover_expired_agent_kernel_jobs(db, now=now) == 0
+
+        async with sessions() as db:
+            for job_id in ("ch-expired", "exam-expired", "dna-expired", "dna-alias-expired", "legacy-stale"):
+                row = await db.get(AgentJob, job_id)
+                assert row is not None
+                assert row.status == "pending"
+                assert row.started_at is None
+                assert row.finished_at is None
+                assert row.lease_owner is None
+                assert row.lease_expires_at is None
+                assert row.scheduled_for is not None and row.scheduled_for <= now
+
+            for untouched_id in ("legacy-fresh", "active-fresh", "audit-ch-run", "audit-dna-run"):
+                row = await db.get(AgentJob, untouched_id)
+                assert row is not None
+                assert row.status == "running"
+            active_row = await db.get(AgentJob, "active-fresh")
+            assert active_row is not None and active_row.lease_owner == "live-worker"
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_zombie_distillation_self_heal_on_dispatch_across_all_three_runners(tmp_path, monkeypatch):
+    """All three run_due_* runners self-heal zombie running jobs (both legacy NULL-lease and
+    expired lease) and immediately execute them without touching active running jobs."""
+    from app.services import (
+        exam_distillation_service as exam_mod,
+        learner_dna_distillation_service as dna_mod,
+        material_distillation_service as mat_mod,
+    )
+    from app.services.agent_job_recovery_service import distillation_lease_seconds
+    from app.utils.utc import utc_now_db
+
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'zombie_dispatch.db'}")
+    event.listen(engine.sync_engine, "connect", _configure_sqlite_connection)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+
+        now = utc_now_db()
+        lease_secs = distillation_lease_seconds()
+        async with sessions.begin() as db:
+            db.add(User(id=1, username="zd_u", email="zd@test.invalid", hashed_password="x"))
+            await db.flush()
+            db.add_all([
+                # Pre-upgrade legacy zombie (NULL lease_expires_at, old started_at)
+                AgentJob(
+                    id="zombie-ch-legacy",
+                    user_id=1,
+                    agent="chapter_distill",
+                    task="distill_chapter",
+                    status="running",
+                    payload={"material_id": 10, "chapter_id": 101},
+                    started_at=now - timedelta(seconds=lease_secs + 60),
+                    lease_expires_at=None,
+                    scheduled_for=now - timedelta(seconds=lease_secs + 90),
+                    attempt_count=0,
+                ),
+                # Active running chapter job that must NOT be reclaimed
+                AgentJob(
+                    id="active-ch-live",
+                    user_id=1,
+                    agent="chapter_distill",
+                    task="distill_document",
+                    status="running",
+                    payload={"material_id": 11},
+                    started_at=now - timedelta(seconds=10),
+                    lease_owner="live-worker",
+                    lease_expires_at=now + timedelta(minutes=5),
+                    scheduled_for=now - timedelta(seconds=20),
+                    attempt_count=1,
+                ),
+                # Expired exam zombie
+                AgentJob(
+                    id="zombie-exam-expired",
+                    user_id=1,
+                    agent="exam_distill",
+                    task="distill_exam",
+                    status="running",
+                    payload={"material_id": 20},
+                    started_at=now - timedelta(minutes=15),
+                    lease_owner="dead-exam",
+                    lease_expires_at=now - timedelta(seconds=20),
+                    scheduled_for=now - timedelta(minutes=16),
+                    attempt_count=0,
+                ),
+                # Expired learner DNA zombie
+                AgentJob(
+                    id="zombie-dna-expired",
+                    user_id=1,
+                    agent="learner_dna_distill",
+                    task="distill",
+                    status="running",
+                    payload={"force": False},
+                    started_at=now - timedelta(minutes=15),
+                    lease_owner="dead-dna",
+                    lease_expires_at=now - timedelta(seconds=20),
+                    scheduled_for=now - timedelta(minutes=16),
+                    attempt_count=0,
+                ),
+            ])
+
+        observed_midflight: dict[str, dict] = {}
+
+        async def _record_midflight(job_id: str) -> None:
+            async with sessions() as db:
+                row = await db.get(AgentJob, job_id)
+                assert row is not None
+                observed_midflight[job_id] = {
+                    "status": row.status,
+                    "started_at": row.started_at,
+                    "lease_expires_at": row.lease_expires_at,
+                    "attempt_count": row.attempt_count,
+                }
+
+        async def _fake_ch(sess, uid, mid, cid, *, now=None):
+            await _record_midflight("zombie-ch-legacy")
+            return {"status": "completed", "distillation_id": 1}
+
+        async def _fake_exam(sess, uid, mid, *, now=None):
+            await _record_midflight("zombie-exam-expired")
+            return {"status": "completed", "distillation_id": 2}
+
+        async def _fake_dna(sess, uid, *, now=None, force=False):
+            await _record_midflight("zombie-dna-expired")
+            return {"status": "completed", "version": 1}
+
+        monkeypatch.setattr(mat_mod, "run_chapter_distillation", _fake_ch)
+        monkeypatch.setattr(exam_mod, "run_exam_distillation", _fake_exam)
+        monkeypatch.setattr(dna_mod, "run_learner_dna_distillation", _fake_dna)
+
+        assert await mat_mod.run_due_chapter_distillations(sessions, limit=2) == 1
+        assert await exam_mod.run_due_exam_distillations(sessions, limit=2) == 1
+        assert await dna_mod.run_due_learner_dna_distillations(sessions, limit=2) == 1
+
+        for job_id in ("zombie-ch-legacy", "zombie-exam-expired", "zombie-dna-expired"):
+            mid = observed_midflight[job_id]
+            assert mid["status"] == "running"
+            assert mid["started_at"] is not None
+            assert mid["lease_expires_at"] is not None
+            ttl = (mid["lease_expires_at"] - mid["started_at"]).total_seconds()
+            assert abs(ttl - lease_secs) <= 2
+            assert mid["attempt_count"] == 1
+
+        async with sessions() as db:
+            for job_id in ("zombie-ch-legacy", "zombie-exam-expired", "zombie-dna-expired"):
+                row = await db.get(AgentJob, job_id)
+                assert row is not None
+                assert row.status == "completed"
+                assert row.attempt_count == 1
+                assert row.lease_owner is None
+                assert row.lease_expires_at is None
+                assert row.finished_at is not None
+
+            active_row = await db.get(AgentJob, "active-ch-live")
+            assert active_row is not None
+            assert active_row.status == "running"
+            assert active_row.lease_owner == "live-worker"
+            assert active_row.lease_expires_at is not None and active_row.lease_expires_at > now
+            assert active_row.attempt_count == 1
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_distillation_claim_lease_attempt_count_and_clear_on_complete_fail_and_defer(tmp_path, monkeypatch):
+    """Claiming a distillation job sets lease_expires_at & increments attempt_count, and
+    always clears lease_owner/lease_expires_at on completed, failed, and transient deferral."""
+    from app.services import material_distillation_service as mat_mod
+    from app.services.agent_job_recovery_service import distillation_lease_seconds
+    from app.utils.utc import utc_now_db
+
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'lease_lifecycle.db'}")
+    event.listen(engine.sync_engine, "connect", _configure_sqlite_connection)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+
+        monkeypatch.setattr(settings, "SILENT_LOCAL_DISTILLATION_TIMEOUT_SECONDS", 420.0)
+        monkeypatch.setattr(settings, "SILENT_DISTILLATION_TIMEOUT_SECONDS", 120.0)
+        assert distillation_lease_seconds() == 540
+
+        now = utc_now_db()
+        due_ts = now - timedelta(seconds=10)
+        async with sessions.begin() as db:
+            db.add_all([
+                User(id=1, username="lc_u1", email="lc1@test.invalid", hashed_password="x"),
+                User(id=2, username="lc_u2", email="lc2@test.invalid", hashed_password="x"),
+                User(id=3, username="lc_u3", email="lc3@test.invalid", hashed_password="x"),
+            ])
+            await db.flush()
+            db.add_all([
+                AgentJob(
+                    id="job-complete",
+                    user_id=1,
+                    agent="chapter_distill",
+                    task="distill_chapter",
+                    status="pending",
+                    payload={"material_id": 1, "chapter_id": 1},
+                    scheduled_for=due_ts,
+                    lease_owner="stale-owner",
+                    attempt_count=0,
+                ),
+                AgentJob(
+                    id="job-fail",
+                    user_id=2,
+                    agent="chapter_distill",
+                    task="distill_chapter",
+                    status="pending",
+                    payload={"material_id": 2, "chapter_id": 2},
+                    scheduled_for=due_ts + timedelta(seconds=1),
+                    lease_owner="stale-owner",
+                    attempt_count=1,
+                ),
+                AgentJob(
+                    id="job-defer",
+                    user_id=3,
+                    agent="chapter_distill",
+                    task="distill_chapter",
+                    status="pending",
+                    payload={"material_id": 3, "chapter_id": 3},
+                    scheduled_for=due_ts + timedelta(seconds=2),
+                    lease_owner="stale-owner",
+                    attempt_count=2,
+                ),
+            ])
+
+        midflight_leases: dict[int, tuple[datetime | None, int]] = {}
+
+        async def _stub_run(sess, uid, mid, cid, *, now=None):
+            job_id = {1: "job-complete", 2: "job-fail", 3: "job-defer"}[uid]
+            async with sessions() as db:
+                row = await db.get(AgentJob, job_id)
+                assert row is not None
+                assert row.status == "running"
+                assert row.started_at is not None
+                assert row.lease_expires_at is not None
+                assert abs((row.lease_expires_at - row.started_at).total_seconds() - 540) <= 2
+                midflight_leases[uid] = (row.lease_expires_at, int(row.attempt_count))
+            if uid == 1:
+                return {"status": "completed", "distillation_id": 99}
+            if uid == 2:
+                return {"status": "failed", "error": "TimeoutError", "provider_fingerprint": "fp-test"}
+            return {"status": "skipped", "reason": "backoff"}
+
+        monkeypatch.setattr(mat_mod, "run_chapter_distillation", _stub_run)
+
+        processed = await mat_mod.run_due_chapter_distillations(sessions, limit=5)
+        assert processed == 2
+        assert midflight_leases[1][1] == 1
+        assert midflight_leases[2][1] == 2
+        assert midflight_leases[3][1] == 3
+
+        async with sessions() as db:
+            j_ok = await db.get(AgentJob, "job-complete")
+            assert j_ok is not None and j_ok.status == "completed"
+            assert j_ok.attempt_count == 1
+            assert j_ok.lease_owner is None and j_ok.lease_expires_at is None
+            assert j_ok.finished_at is not None
+
+            j_fail = await db.get(AgentJob, "job-fail")
+            assert j_fail is not None and j_fail.status == "failed"
+            assert j_fail.attempt_count == 2
+            assert j_fail.lease_owner is None and j_fail.lease_expires_at is None
+            assert j_fail.finished_at is not None
+            assert (j_fail.result or {}).get("provider_fingerprint") == "fp-test"
+
+            j_defer = await db.get(AgentJob, "job-defer")
+            assert j_defer is not None and j_defer.status == "pending"
+            assert j_defer.attempt_count == 3
+            assert j_defer.started_at is None and j_defer.finished_at is None
+            assert j_defer.lease_owner is None and j_defer.lease_expires_at is None
+            assert j_defer.scheduled_for is not None and j_defer.scheduled_for >= now + timedelta(minutes=14)
+    finally:
+        await engine.dispose()
+
+
+

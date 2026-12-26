@@ -1,4 +1,4 @@
-"""Bounded four-part memory selection; canonical validity always comes first."""
+"""Bounded five-part memory selection; canonical validity always comes first."""
 from datetime import timedelta
 import json
 
@@ -32,12 +32,29 @@ async def recent_injected_sources(db, user_id, conversation_id):
 
 async def select_memory_segments(db, user_id, request):
     diagnostics = {}
+    has_query_terms = bool(query_terms(request.query))
     topic = (await select_memory_context(db, user_id, request, limit=30, diagnostics=diagnostics)
-             if query_terms(request.query) else [])
+             if has_query_terms else [])
     valid = eligible_memory_statement(user_id, request)
     pinned_rows = (await db.scalars(valid.where(or_(UserMemory.is_locked == 1,
         UserMemory.category == "goal", UserMemory.memory_key == "当前学习目标"))
         .order_by(UserMemory.is_locked.desc(), UserMemory.id.desc()).limit(4))).all()
+    habit_rows = (
+        await db.scalars(
+            valid.where(
+                UserMemory.category.in_(("style", "habit", "preference")),
+                UserMemory.material_id.is_(None),
+                or_(UserMemory.memory_type.is_(None), UserMemory.memory_type != "episodic"),
+            )
+            .order_by(
+                UserMemory.is_locked.desc(),
+                UserMemory.confidence.desc(),
+                UserMemory.last_seen_at.desc(),
+                UserMemory.id.desc(),
+            )
+            .limit(6)
+        )
+    ).all() if (has_query_terms or bool(request.material_ids)) else []
     now = to_db_utc(request.now)
     cutoff = now - timedelta(days=3)
     recent_rows = (await db.scalars(valid.where(or_(
@@ -65,6 +82,7 @@ async def select_memory_segments(db, user_id, request):
     pinned = ([{**goal_document(current_goal).content, "score": 0}] if current_goal else [])
     pinned += [memory_to_context(row, request) for row in pinned_rows]
     take("pinned", pinned, 4)
+    take("habits", [memory_to_context(row, request) for row in habit_rows], 3)
     take("recent", [memory_to_context(row, request) for row in recent_rows], 3)
     take("topic", topic, 6)
     rotation = sorted((r for r in topic if r["source"] not in seen),

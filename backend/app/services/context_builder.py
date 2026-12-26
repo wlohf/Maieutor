@@ -236,7 +236,7 @@ async def _add_personal_context(builder, db, user_id, request: ContextRequest, *
                          if key not in ("score", "retrieved_by", "source_version", "memory_segment")}
             doc = MemoryDocument.create(memory["source"], "memory",
                 f'{memory["key"]}\n{memory["value"]}', canonical)
-            add_document(doc, priority={"pinned": 97, "recent": 75, "topic": 70,
+            add_document(doc, priority={"pinned": 97, "habits": 88, "recent": 75, "topic": 70,
                                         "rotation": 65}.get(segment, 70))
         builder.source_diagnostics["memory"] = memory_diagnostics
     except Exception as exc:
@@ -272,7 +272,8 @@ async def _add_personal_context(builder, db, user_id, request: ContextRequest, *
             and not context.get("relevance_selected", False))
         builder.source_diagnostics["zero_hit"] = zero_hit
         if zero_hit:
-            personal = [item for item in personal if memory_segments.get(item.source) == "pinned"]
+            retained_segments = ("pinned", "habits") if request.material_ids else ("pinned",)
+            personal = [item for item in personal if memory_segments.get(item.source) in retained_segments]
             snapshots = {item.source: snapshots[item.source] for item in personal}
             # Other personal profile/agent summaries must not defeat whole-turn zero-hit behavior.
             builder.items = [item for item in builder.items

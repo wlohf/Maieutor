@@ -637,6 +637,7 @@ class LearnerDnaUpdateRequest(BaseModel):
     absorption_style: str | None = Field(default=None, max_length=320)
     voice_and_boundaries: dict | None = None
     recurring_blind_spots: list[dict] | None = None
+    mental_model_shifts: list[dict] | None = None
     study_rhythm: str | None = Field(default=None, max_length=200)
     calibration_shots: list[dict] | None = None
     honest_limits: list[str] | None = None
@@ -652,15 +653,9 @@ async def _maybe_queue_dna_refresh(
     if str(category or "").lower() not in ("style", "preference", "habit", "weakness", "pattern"):
         return
     try:
-        import asyncio
-        from app.services.learner_dna_distillation_service import queue_learner_dna_distillation
-        from app.services.coach_idle_digest_worker import trigger_idle_digest_wakeup
+        from app.services.learner_dna_distillation_service import maybe_queue_learner_dna_distillation
 
-        if await queue_learner_dna_distillation(db, int(user_id), reason=reason):
-            try:
-                asyncio.get_running_loop().call_later(1.0, trigger_idle_digest_wakeup, f"learner_dna_{reason}")
-            except RuntimeError:
-                trigger_idle_digest_wakeup(f"learner_dna_{reason}")
+        await maybe_queue_learner_dna_distillation(db, int(user_id), reason=reason)
     except Exception:
         pass
 
@@ -672,10 +667,15 @@ async def get_my_learner_dna(
 ):
     """Return the learner's silently distilled cognitive & communication DNA (if ready) plus live job status."""
     from app.models.agent import AgentJob
-    from app.services.learner_dna_distillation_service import LEARNER_DNA_AGENT, get_learner_dna
+    from app.services.learner_dna_distillation_service import (
+        LEARNER_DNA_AGENT,
+        assess_learner_dna_eligibility,
+        get_learner_dna,
+    )
 
     uid = int(current_user.id)
     item = await get_learner_dna(db, uid)
+    elig = await assess_learner_dna_eligibility(db, uid)
     active_job = await db.scalar(
         select(AgentJob)
         .where(
@@ -688,7 +688,14 @@ async def get_my_learner_dna(
         .limit(1)
     )
     job_status = str(active_job.status) if active_job is not None else ("ready" if item is not None else "idle")
-    return {"ready": item is not None, "job_status": job_status, "item": item}
+    return {
+        "ready": item is not None,
+        "eligible": elig["eligible"],
+        "turn_count": elig["turn_count"],
+        "min_turns": elig["min_turns"],
+        "job_status": job_status,
+        "item": item,
+    }
 
 
 @router.post("/learner-dna/refresh")
@@ -701,11 +708,18 @@ async def refresh_my_learner_dna(
     ensure_not_locked_demo_account(current_user, "刷新学习 DNA")
     from app.services.coach_idle_digest_worker import trigger_idle_digest_wakeup
     from app.services.learner_dna_distillation_service import (
+        assess_learner_dna_eligibility,
         get_learner_dna,
         queue_learner_dna_distillation,
     )
 
     uid = int(current_user.id)
+    elig = await assess_learner_dna_eligibility(db, uid)
+    if not elig["eligible"] and not elig["has_existing_dna"]:
+        raise HTTPException(
+            status_code=400,
+            detail=f"有效学习对话尚未达到 {elig['min_turns']} 轮（当前 {elig['turn_count']}/{elig['min_turns']}），暂不触发 AI 提纯",
+        )
     queued = await queue_learner_dna_distillation(db, uid, reason="manual_refresh", force=True)
     await db.commit()
     if queued:
@@ -713,6 +727,9 @@ async def refresh_my_learner_dna(
     item = await get_learner_dna(db, uid)
     return {
         "ready": item is not None,
+        "eligible": elig["eligible"],
+        "turn_count": elig["turn_count"],
+        "min_turns": elig["min_turns"],
         "queued": bool(queued),
         "job_status": "pending" if queued else ("ready" if item is not None else "pending"),
         "item": item,
@@ -765,8 +782,8 @@ async def export_my_learner_dna_skill(
     item = await get_learner_dna(db, int(current_user.id))
     if item is None:
         try:
-            from app.services.learner_dna_distillation_service import queue_learner_dna_distillation
-            await queue_learner_dna_distillation(db, int(current_user.id), reason="export_click")
+            from app.services.learner_dna_distillation_service import maybe_queue_learner_dna_distillation
+            await maybe_queue_learner_dna_distillation(db, int(current_user.id), reason="export_click")
             await db.commit()
         except Exception:
             await db.rollback()

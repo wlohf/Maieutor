@@ -210,6 +210,12 @@ async def save_chat_progress(*, body, user_id: int, content=None, status="stream
                         await queue_desktop_lesson(db, user_id, conv.id, now)
                 except Exception as exc:
                     logging.getLogger(__name__).warning('Lesson wakeup skipped: %s', type(exc).__name__)
+                from app.services.learner_dna_distillation_service import maybe_queue_learner_dna_distillation
+                try:
+                    async with db.begin_nested():
+                        await maybe_queue_learner_dna_distillation(db, user_id, reason="chat_turn", now=now)
+                except Exception as exc:
+                    logging.getLogger(__name__).warning('Learner DNA wakeup skipped: %s', type(exc).__name__)
         await db.commit()
         return {
             "existed": existed,

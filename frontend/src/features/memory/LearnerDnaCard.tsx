@@ -57,6 +57,28 @@ export function LearnerDnaCard() {
   const dna = item?.dna
   const isActive = jobStatus === 'pending' || jobStatus === 'running'
 
+  // Option A: hide completely until DNA exists or background auto-distillation is active.
+  if ((!ready || !dna) && !isActive) return null
+
+  if (!ready || !dna) {
+    return (
+      <div className={s.card} data-state="distilling" role="region" aria-label={tr('我的学习 DNA')}>
+        <div className={s.header}>
+          <div className={s.titleRow}>
+            <Loader2 size={15} strokeWidth={1.5} className={s.spin} aria-hidden />
+            <span>{tr('我的学习 DNA')}</span>
+            <span className={s.badge} data-tone="active">
+              {jobStatus === 'running' ? tr('提纯中…') : tr('后台静默提纯中')}
+            </span>
+          </div>
+        </div>
+        <p className={s.quietNote}>
+          {tr('已达到互动门槛，系统正在后台静默提纯你的学习偏好、盲区与思维升级线索，完成后将自动展示。')}
+        </p>
+      </div>
+    )
+  }
+
   const startEdit = () => {
     if (!dna) return
     setDraftAbsorption(dna.absorption_style || '')
@@ -129,19 +151,17 @@ export function LearnerDnaCard() {
       <div className={s.header}>
         <div className={s.titleRow}>
           {isActive ? (
-            <Loader2 size={15} className={s.spin} aria-hidden />
+            <Loader2 size={15} strokeWidth={1.5} className={s.spin} aria-hidden />
           ) : (
-            <Sparkles size={15} strokeWidth={1.6} aria-hidden />
+            <Sparkles size={15} strokeWidth={1.5} aria-hidden />
           )}
           <span>{tr('我的学习 DNA')}</span>
-          <span className={s.badge} data-tone={isActive ? 'active' : ready ? 'ready' : 'idle'}>
+          <span className={s.badge} data-tone={isActive ? 'active' : 'ready'}>
             {isActive
               ? jobStatus === 'running'
                 ? tr('提纯中…')
-                : tr('排队中')
-              : ready && item
-                ? `v${item.version ?? dna?.version ?? 1} · ${tr('已自动注入教练')}`
-                : tr('待提纯')}
+                : tr('后台静默提纯中')
+              : `v${item.version ?? dna.version ?? 1} · ${tr('已自动注入教练')}`}
           </span>
         </div>
 
@@ -152,13 +172,17 @@ export function LearnerDnaCard() {
               variant="ghost"
               onClick={() => setExpanded(v => !v)}
             >
-              {expanded ? <ChevronUp size={13} aria-hidden /> : <ChevronDown size={13} aria-hidden />}
+              {expanded ? (
+                <ChevronUp size={13} strokeWidth={1.5} aria-hidden />
+              ) : (
+                <ChevronDown size={13} strokeWidth={1.5} aria-hidden />
+              )}
               <span>{expanded ? tr('收起详情') : tr('查看详情')}</span>
             </Button>
           )}
           {ready && dna && !editing && (
             <Button size="sm" variant="ghost" onClick={startEdit}>
-              <Pencil size={12} aria-hidden />
+              <Pencil size={12} strokeWidth={1.5} aria-hidden />
               <span>{tr('微调')}</span>
             </Button>
           )}
@@ -169,11 +193,11 @@ export function LearnerDnaCard() {
               loading={reverting}
               onClick={() => void handleRevert()}
             >
-              <RotateCcw size={12} aria-hidden />
+              <RotateCcw size={12} strokeWidth={1.5} aria-hidden />
               <span>{tr('撤回上一版')}</span>
             </Button>
           )}
-          {!editing && (
+          {ready && dna && !editing && (
             <Button
               size="sm"
               variant="secondary"
@@ -181,20 +205,14 @@ export function LearnerDnaCard() {
               disabled={isActive}
               onClick={() => void handleRefresh()}
             >
-              <RefreshCw size={12} aria-hidden />
-              <span>{ready ? tr('重新提纯') : tr('立即提纯')}</span>
+              <RefreshCw size={12} strokeWidth={1.5} aria-hidden />
+              <span>{tr('重新提纯')}</span>
             </Button>
           )}
         </div>
       </div>
 
-      {ready && dna ? (
-        <p className={s.summary}>{dna.absorption_style}</p>
-      ) : (
-        <p className={s.emptyHint}>
-          {tr('系统会在累计真实学习互动与纠偏后，静默提纯你的认知吸收方式、避坑雷区与高频盲区，并自动注入主教练对话（独立复测时自动屏蔽提示类偏好）。')}
-        </p>
-      )}
+      <p className={s.summary}>{dna.absorption_style}</p>
 
       {editing && dna && (
         <div className={s.form}>
@@ -283,6 +301,25 @@ export function LearnerDnaCard() {
                   <li key={i}>
                     {b.pattern}
                     {b.scope ? `（${b.scope}）` : ''}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {(dna.mental_model_shifts?.length ?? 0) > 0 && (
+            <div className={`${s.block} ${s.shiftBlock}`}>
+              <span className={s.blockTitle}>{tr('思维模型潜移默化升级')}</span>
+              <ul className={s.shiftList}>
+                {dna.mental_model_shifts!.map((shift, i) => (
+                  <li key={i} className={s.shiftItem}>
+                    <div className={s.shiftHabit}>
+                      <span className={s.shiftHabitText}>{shift.current_habit}</span>
+                      {shift.scope && <span className={s.shiftScope}>{shift.scope}</span>}
+                    </div>
+                    <span className={s.shiftArrow} aria-hidden>
+                      →
+                    </span>
+                    <span className={s.shiftTarget}>{shift.gentle_shift}</span>
                   </li>
                 ))}
               </ul>

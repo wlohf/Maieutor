@@ -236,6 +236,53 @@ async def start_quiz(db, uid, chapter_id, attempt_id, session_id=None):
             source_payload["distilled_knowledge"] = format_chapter_distillation_for_prompt(distilled)
         if anchor_case_snapshot:
             source_payload["anchor_case"] = anchor_case_snapshot
+        try:
+            from app.services.learner_dna_distillation_service import (
+                build_learner_dna_prompt_block,
+                get_learner_dna,
+            )
+            dna_info = await get_learner_dna(db, uid)
+            dna_independent = str(
+                await build_learner_dna_prompt_block(db, uid, independent=True) or ""
+            ).strip()[:700]
+            dna_payload = (
+                dna_info.get("dna")
+                if isinstance(dna_info, dict) and isinstance(dna_info.get("dna"), dict)
+                else {}
+            )
+            voice = (
+                dna_payload.get("voice_and_boundaries")
+                if isinstance(dna_payload.get("voice_and_boundaries"), dict)
+                else {}
+            )
+            preferred_tone = str(voice.get("preferred_tone") or "").strip()[:180]
+            avoid = [
+                str(item).strip()[:80]
+                for item in (voice.get("avoid") or [])[:5]
+                if str(item).strip()
+            ]
+            mental_model_risks: list[str] = []
+            for item in (dna_payload.get("mental_model_shifts") or [])[:4]:
+                if not isinstance(item, dict):
+                    continue
+                habit = str(item.get("current_habit") or "").strip()[:160]
+                if not habit:
+                    continue
+                scope = str(item.get("scope") or "").strip()[:80]
+                mental_model_risks.append(f"{habit}（{scope}）" if scope else habit)
+            learner_diagnostic_profile: dict = {}
+            if dna_independent:
+                learner_diagnostic_profile["independent_dna_block"] = dna_independent
+            if mental_model_risks:
+                learner_diagnostic_profile["mental_model_risks"] = mental_model_risks
+            if preferred_tone:
+                learner_diagnostic_profile["preferred_tone"] = preferred_tone
+            if avoid:
+                learner_diagnostic_profile["avoid"] = avoid
+            if learner_diagnostic_profile:
+                source_payload["learner_diagnostic_profile"] = learner_diagnostic_profile
+        except Exception:
+            pass
         row = ChapterQuizAttempt(user_id=uid, chapter_id=chapter_id, study_session_id=session_id,
             attempt_id=attempt_id, questions_json=[], answers_json={}, wrong_question_ids_json={},
             source_json=source_payload)
@@ -330,7 +377,18 @@ async def submit_quiz(db, uid, row_id, answers):
     row.source_json = {**source, "grading_model": model}
     row.submitted_at, row.updated_at, row.lease_token = utc_now_db(), utc_now_db(), None
     await db.commit()
-    return await serialize(db, uid, row)
+    result = await serialize(db, uid, row)
+    try:
+        from app.services.learner_dna_distillation_service import maybe_queue_learner_dna_distillation
+        queued_dna = await maybe_queue_learner_dna_distillation(db, uid, reason="chapter_quiz")
+        if queued_dna:
+            await db.commit()
+    except Exception:
+        try:
+            await db.rollback()
+        except Exception:
+            pass
+    return result
 
 
 async def add_wrong_answers(db, uid, row_id, indexes):
@@ -367,4 +425,11 @@ async def add_wrong_answers(db, uid, row_id, indexes):
         mapping[str(index)] = wrong.id
     row.wrong_question_ids_json = mapping
     await db.flush()
-    return await serialize(db, uid, row)
+    result = await serialize(db, uid, row)
+    try:
+        from app.services.learner_dna_distillation_service import maybe_queue_learner_dna_distillation
+        async with db.begin_nested():
+            await maybe_queue_learner_dna_distillation(db, uid, reason="wrong_question")
+    except Exception:
+        pass
+    return result

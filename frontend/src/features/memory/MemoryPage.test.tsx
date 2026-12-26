@@ -272,3 +272,205 @@ describe('MemoryPage collapsible groups, telemetry conflict filtering, and batch
     expect(memoryApi.batchDeleteMemories).toHaveBeenCalledWith([10, 4])
   })
 })
+
+describe('MemoryPage Option A Learner DNA gating, mental-model shifts, and auto-habit badge', () => {
+  it('hides Learner DNA card, manual distill button, and export button when not ready and idle (Option A)', async () => {
+    memoryApi.listMemories.mockResolvedValue(sampleMemories)
+    memoryApi.listMemoryConflicts.mockResolvedValue([])
+    memoryApi.getLearnerDna.mockResolvedValue({
+      ready: false,
+      eligible: false,
+      turn_count: 2,
+      min_turns: 8,
+      job_status: 'idle',
+      item: null,
+    })
+
+    await act(async () => {
+      root.render(
+        <MemoryRouter initialEntries={['/memory']}>
+          <QueryClientProvider client={client}>
+            <TooltipProvider>
+              <MemoryPage />
+            </TooltipProvider>
+          </QueryClientProvider>
+        </MemoryRouter>,
+      )
+    })
+    await settle()
+
+    expect(host.textContent).not.toContain('我的学习 DNA')
+    expect(host.textContent).not.toContain('立即提纯')
+    expect(host.textContent).not.toContain('待提纯')
+    expect(host.textContent).not.toContain('导出学习 DNA')
+  })
+
+  it('shows quiet background distillation status card without manual refresh or export buttons when running', async () => {
+    memoryApi.listMemories.mockResolvedValue(sampleMemories)
+    memoryApi.listMemoryConflicts.mockResolvedValue([])
+    memoryApi.getLearnerDna.mockResolvedValue({
+      ready: false,
+      eligible: true,
+      turn_count: 10,
+      min_turns: 8,
+      job_status: 'running',
+      item: null,
+    })
+
+    await act(async () => {
+      root.render(
+        <MemoryRouter initialEntries={['/memory']}>
+          <QueryClientProvider client={client}>
+            <TooltipProvider>
+              <MemoryPage />
+            </TooltipProvider>
+          </QueryClientProvider>
+        </MemoryRouter>,
+      )
+    })
+    await settle()
+
+    expect(host.textContent).toContain('我的学习 DNA')
+    expect(host.textContent).toContain('提纯中…')
+    expect(host.textContent).not.toContain('立即提纯')
+    expect(host.textContent).not.toContain('重新提纯')
+    expect(host.textContent).not.toContain('导出学习 DNA')
+  })
+
+  it('renders ready Learner DNA with refresh/export controls and mental_model_shifts inside expanded details', async () => {
+    memoryApi.listMemories.mockResolvedValue(sampleMemories)
+    memoryApi.listMemoryConflicts.mockResolvedValue([])
+    memoryApi.getLearnerDna.mockResolvedValue({
+      ready: true,
+      eligible: true,
+      turn_count: 14,
+      min_turns: 8,
+      job_status: 'ready',
+      item: {
+        memory_id: 999,
+        version: 3,
+        can_revert: true,
+        updated_at: '2026-12-26T03:00:00Z',
+        rendered_prompt: 'dna',
+        dna: {
+          version: 3,
+          absorption_style: '先事故反例与直观类比，再进机制与代码。',
+          voice_and_boundaries: {
+            preferred_tone: '直接利落',
+            avoid: ['空洞夸奖'],
+            visual_preference: '横向对比表',
+          },
+          recurring_blind_spots: [{ pattern: '混淆窗口扩大与缓存命中', evidence_count: 3, scope: '上下文工程' }],
+          mental_model_shifts: [
+            {
+              current_habit: '倾向先套经验模板直接下结论',
+              gentle_shift: '先用边界反例检验前提假设再收敛结论',
+              scope: '系统设计',
+            },
+          ],
+          study_rhythm: '晚间 21:00–23:00',
+          honest_limits: ['仅反映近期记录'],
+        },
+      },
+    })
+
+    await act(async () => {
+      root.render(
+        <MemoryRouter initialEntries={['/memory']}>
+          <QueryClientProvider client={client}>
+            <TooltipProvider>
+              <MemoryPage />
+            </TooltipProvider>
+          </QueryClientProvider>
+        </MemoryRouter>,
+      )
+    })
+    await settle()
+
+    expect(host.textContent).toContain('我的学习 DNA')
+    expect(host.textContent).toContain('重新提纯')
+    expect(host.textContent).not.toContain('立即提纯')
+    expect(host.textContent).toContain('导出学习 DNA')
+
+    await act(async () => { findBtn('查看详情').click() })
+    await settle()
+
+    expect(host.textContent).toContain('思维模型潜移默化升级')
+    expect(host.textContent).toContain('倾向先套经验模板直接下结论')
+    expect(host.textContent).toContain('系统设计')
+    expect(host.textContent).toContain('先用边界反例检验前提假设再收敛结论')
+  })
+
+  it('shows cross-chapter auto-habit badge only on active non-episodic auto-confirmed style/habit/preference memories', async () => {
+    const habitMemories: MemoryItem[] = [
+      {
+        id: 21,
+        memory_key: 'style_auto',
+        memory_value: '先给反例再讲正式定义',
+        category: 'style',
+        confidence: 0.9,
+        status: 'active',
+        review_status: 'confirmed',
+        confirmed_by: 'auto',
+        memory_type: 'semantic',
+      },
+      {
+        id: 22,
+        memory_key: 'style_episodic',
+        memory_value: '仅本次对话临时要求简洁回复',
+        category: 'style',
+        confidence: 0.85,
+        status: 'active',
+        review_status: 'confirmed',
+        confirmed_by: 'auto',
+        memory_type: 'episodic',
+      },
+      {
+        id: 23,
+        memory_key: 'style_user',
+        memory_value: '手动确认的表格对比偏好',
+        category: 'style',
+        confidence: 0.92,
+        status: 'active',
+        review_status: 'confirmed',
+        confirmed_by: 'user',
+      },
+      {
+        id: 24,
+        memory_key: 'goal_auto',
+        memory_value: '本周完成第四章',
+        category: 'goal',
+        confidence: 0.9,
+        status: 'active',
+        review_status: 'confirmed',
+        confirmed_by: 'auto',
+      },
+    ]
+    memoryApi.listMemories.mockResolvedValue(habitMemories)
+    memoryApi.listMemoryConflicts.mockResolvedValue([])
+
+    await act(async () => {
+      root.render(
+        <MemoryRouter initialEntries={['/memory']}>
+          <QueryClientProvider client={client}>
+            <TooltipProvider>
+              <MemoryPage />
+            </TooltipProvider>
+          </QueryClientProvider>
+        </MemoryRouter>,
+      )
+    })
+    await settle()
+
+    const listItems = Array.from(host.querySelectorAll('li'))
+    const autoStyleLi = listItems.find(li => li.textContent?.includes('先给反例再讲正式定义'))
+    const episodicStyleLi = listItems.find(li => li.textContent?.includes('仅本次对话临时要求简洁回复'))
+    const userStyleLi = listItems.find(li => li.textContent?.includes('手动确认的表格对比偏好'))
+    const autoGoalLi = listItems.find(li => li.textContent?.includes('本周完成第四章'))
+
+    expect(autoStyleLi?.textContent).toContain('跨章自动沿用')
+    expect(episodicStyleLi?.textContent).not.toContain('跨章自动沿用')
+    expect(userStyleLi?.textContent).not.toContain('跨章自动沿用')
+    expect(autoGoalLi?.textContent).not.toContain('跨章自动沿用')
+  })
+})

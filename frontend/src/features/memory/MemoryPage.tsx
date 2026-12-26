@@ -32,12 +32,14 @@ import {
   batchDeleteMemories,
   deleteMemory,
   exportLearnerDnaSkill,
+  getLearnerDna,
   getMemoryCompactionOverview,
   listMemories,
   listMemoryConflicts,
   reviewMemoryCandidate,
   scanMemoryCompaction,
   updateMemory,
+  type LearnerDnaResponse,
   type MemoryCompactionScanResponse,
   type MemoryConflict,
   type MemoryItem,
@@ -79,6 +81,19 @@ export function MemoryPage() {
     queryFn: getMemoryCompactionOverview,
     staleTime: 30_000,
     retry: false,
+  })
+  const dnaQuery = useQuery<LearnerDnaResponse | null>({
+    queryKey: ['memory', 'learner-dna'],
+    enabled: typeof getLearnerDna === 'function',
+    queryFn: async () => {
+      if (typeof getLearnerDna !== 'function') return null
+      return getLearnerDna()
+    },
+    staleTime: 15_000,
+    refetchInterval: q => {
+      const st = q.state.data?.job_status
+      return st === 'pending' || st === 'running' ? 4_000 : false
+    },
   })
   const [search, setSearch] = useSearchParams()
   const [view, setView] = useState<MemoryView>(() => tabToView(search.get('tab')))
@@ -359,26 +374,28 @@ export function MemoryPage() {
           </p>
         </div>
         <div className={s.headActions}>
-          <Button
-            size="sm"
-            variant="secondary"
-            icon={<Download />}
-            loading={exportingSkill}
-            onClick={async () => {
-              if (exportingSkill) return
-              setExportingSkill(true)
-              try {
-                const file = await exportLearnerDnaSkill()
-                toast.success(tr('已导出个人学习 DNA (SKILL.md)'), { description: file })
-              } catch (err) {
-                toast.error(getApiErrorMessage(err, tr('导出学习 DNA 失败，请稍后重试')))
-              } finally {
-                setExportingSkill(false)
-              }
-            }}
-          >
-            {tr('导出学习 DNA')}
-          </Button>
+          {Boolean(dnaQuery.data?.ready) && (
+            <Button
+              size="sm"
+              variant="secondary"
+              icon={<Download />}
+              loading={exportingSkill}
+              onClick={async () => {
+                if (exportingSkill) return
+                setExportingSkill(true)
+                try {
+                  const file = await exportLearnerDnaSkill()
+                  toast.success(tr('已导出个人学习 DNA (SKILL.md)'), { description: file })
+                } catch (err) {
+                  toast.error(getApiErrorMessage(err, tr('导出学习 DNA 失败，请稍后重试')))
+                } finally {
+                  setExportingSkill(false)
+                }
+              }}
+            >
+              {tr('导出学习 DNA')}
+            </Button>
+          )}
           <Menu
             items={[
               {
@@ -849,6 +866,11 @@ function Ledger({
       {items.map(m => {
         const st = stateOf(m)
         const selected = selectedIds.has(m.id)
+        const isCrossChapterAutoHabit =
+          st === 'active' &&
+          m.confirmed_by === 'auto' &&
+          (m.category === 'style' || m.category === 'habit' || m.category === 'preference') &&
+          m.memory_type !== 'episodic'
         return (
           <li
             key={m.id}
@@ -875,6 +897,14 @@ function Ledger({
               <p className={s.value}>{readableMemoryValue(m)}</p>
               <div className={s.meta}>
                 {st !== 'active' && <span style={{ fontWeight: 560 }}>{STATE_META[st].label}</span>}
+                {isCrossChapterAutoHabit && (
+                  <span
+                    className={s.autoHabitBadge}
+                    title={tr('该习惯已跨章节自动生效，可随时在右侧菜单选择「先不用这条」停用')}
+                  >
+                    {tr('跨章自动沿用')}
+                  </span>
+                )}
                 <span>{confidenceLabel(m.confidence)}</span>
                 <span>{m.source_type === 'sleep_consolidation' ? `睡眠整理 · ${String(m.source_id ?? '').split(':')[1] ?? ''}` : sourceLabel(m.source_type)}</span>
                 {m.last_seen_at && <span>{shortDate(m.last_seen_at)}</span>}
