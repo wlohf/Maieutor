@@ -53,6 +53,7 @@ export const qk = {
   pomodoroDaily: (days: number) => ['pomodoro', 'daily', days] as const,
   providers: ['ai-settings', 'providers'] as const,
   materials: ['materials'] as const,
+  materialSortPreferences: ['materials', 'sort-preferences'] as const,
   wrongQuestions: ['wrong-questions'] as const,
   intervention: ['interventions', 'daily'] as const,
 }

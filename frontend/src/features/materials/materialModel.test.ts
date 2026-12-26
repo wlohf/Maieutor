@@ -121,6 +121,24 @@ describe('filter and sort', () => {
     expect(sortMaterials(items, 'recent').map(m => m.id)).toEqual([3, 2, 1])
     expect(sortMaterials(items, 'title').map(m => m.id)).toHaveLength(3)
   })
+  it('supports natural name_asc/name_desc, updated_desc/updated_asc, and created_desc/created_asc sort keys', () => {
+    const naturalItems = [
+      mat({ id: 10, title: '10. 第十讲.md', created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-09T00:00:00Z' }),
+      mat({ id: 2, title: '2. 第二讲.md', created_at: '2026-09-04T00:00:00Z', updated_at: '2026-09-06T00:00:00Z' }),
+      mat({ id: 1, title: '1. 第一讲.md', created_at: '2026-09-02T00:00:00Z', updated_at: '' }),
+      mat({ id: 4, title: 'A_intro.md', created_at: '2026-09-03T00:00:00Z', updated_at: '2026-09-08T00:00:00Z' }),
+      mat({ id: 5, title: '中文讲义.md', created_at: '2026-09-05T00:00:00Z', updated_at: '2026-09-05T00:00:00Z' }),
+    ]
+    expect(sortMaterials(naturalItems, 'name_asc').map(m => m.id)).toEqual([1, 2, 10, 4, 5])
+    expect(sortMaterials(naturalItems, 'title').map(m => m.id)).toEqual([1, 2, 10, 4, 5])
+    expect(sortMaterials(naturalItems, 'name_desc').map(m => m.id)).toEqual([5, 4, 10, 2, 1])
+    // id 1 has empty updated_at -> falls back to created_at (2026-09-02)
+    expect(sortMaterials(naturalItems, 'updated_desc').map(m => m.id)).toEqual([10, 4, 2, 5, 1])
+    expect(sortMaterials(naturalItems, 'updated_asc').map(m => m.id)).toEqual([1, 5, 2, 4, 10])
+    expect(sortMaterials(naturalItems, 'created_desc').map(m => m.id)).toEqual([5, 2, 4, 1, 10])
+    expect(sortMaterials(naturalItems, 'recent').map(m => m.id)).toEqual([5, 2, 4, 1, 10])
+    expect(sortMaterials(naturalItems, 'created_asc').map(m => m.id)).toEqual([10, 1, 4, 2, 5])
+  })
 })
 
 describe('splitHighlight', () => {

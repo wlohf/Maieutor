@@ -188,6 +188,22 @@ class FolderMindmap(Base):
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), nullable=False)
 
 
+class MaterialSortPreference(Base):
+    """Per-user global and per-folder material sorting preferences."""
+    __tablename__ = "material_sort_preferences"
+    __table_args__ = (
+        UniqueConstraint("user_id", "folder_path", name="uq_material_sort_prefs_user_folder"),
+        Index("ix_material_sort_prefs_user", "user_id"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    folder_path = Column(String(300), nullable=False, default="", server_default="")
+    sort_mode = Column(String(32), nullable=False, default="name_asc", server_default="name_asc")
+    created_at = Column(DateTime, server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), nullable=False)
+
+
 # 为了避免循环导入，这里先导入其他模型
 from app.models.goal import Goal
 from app.models.session import StudySession

@@ -1,7 +1,8 @@
-import type { MaterialDocRole, MaterialItem } from '../../services/materialApi'
+import type { MaterialDocRole, MaterialItem, MaterialSortMode } from '../../services/materialApi'
 import { formatNumber } from '../../lib/dates'
 import { getLocale, tr } from '../../i18n'
 import type { RetrievalProjectionStatus } from '../../services/aiSettingsApi'
+import { sortMaterialsByMode } from './folderDrop'
 
 /*
  * View model for the materials library: file kinds, retrieval readiness,
@@ -220,7 +221,7 @@ export function outlineOf(content: string | null | undefined, max = 60): Outline
     } else if (!inFence) {
       const md = /^ {0,3}(#{1,4})\s+(.+?)\s*#*\s*$/.exec(raw)
       if (md) {
-        const cleanHeading = md[2].replace(/\s+\{[#.][^}\r\n]+\}\s*$/, '').trim()
+        const cleanHeading = md[2].replace(/\s+\{(?:[#.][^}\r\n]+|-)\}\s*$/, '').trim()
         if (cleanHeading) {
           out.push({
             level: md[1].length,
@@ -307,7 +308,7 @@ export function checkUpload(file: Pick<File, 'name' | 'size'>): UploadCheck {
 
 /* ---------------- Filtering & ordering ---------------- */
 
-export type SortKey = 'recent' | 'title'
+export type SortKey = MaterialSortMode | 'recent' | 'title'
 
 export function filterMaterials(
   items: MaterialItem[],
@@ -323,11 +324,10 @@ export function filterMaterials(
   })
 }
 
-export function sortMaterials(items: MaterialItem[], sort: SortKey): MaterialItem[] {
-  const list = items.slice()
-  if (sort === 'title') list.sort((a, b) => displayTitle(a.title).localeCompare(displayTitle(b.title), 'zh-CN') || b.id - a.id)
-  else list.sort((a, b) => (a.created_at < b.created_at ? 1 : a.created_at > b.created_at ? -1 : b.id - a.id))
-  return list
+export function sortMaterials(items: MaterialItem[], sort: SortKey = 'name_asc'): MaterialItem[] {
+  const mode: MaterialSortMode =
+    sort === 'recent' ? 'created_desc' : sort === 'title' ? 'name_asc' : sort
+  return sortMaterialsByMode(items, mode)
 }
 
 /** Highlight query terms inside a search snippet. */

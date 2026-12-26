@@ -2162,9 +2162,40 @@
   font-variant-numeric: tabular-nums;
   transition: opacity var(--mx-t-fast) var(--mx-ease-tactile);
 }
+.treeSortBadge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 1.0625rem;
+  padding: 0 0.3125rem;
+  border: 0.5px solid var(--mx-border);
+  border-radius: var(--mx-r-full);
+  background: color-mix(in srgb, var(--mx-surface) 78%, transparent);
+  color: var(--mx-text-3);
+  font-size: 0.625rem;
+  font-weight: 560;
+  letter-spacing: 0.02em;
+  line-height: 1;
+  white-space: nowrap;
+  box-shadow: inset 0 0.5px 0 var(--mx-sheen);
+  transition: opacity var(--mx-t-fast) var(--mx-ease-tactile);
+}
+.sortCheckIcon {
+  color: var(--mx-ink);
+  flex: none;
+}
+.sortCheckSpacer {
+  display: inline-block;
+  width: 0.9375rem;
+  height: 0.9375rem;
+  flex: none;
+}
 .treeFolderRow:hover .treeCount,
 .treeFolderRow:focus-within .treeCount,
-.treeFolderRow:has([data-state='open']) .treeCount {
+.treeFolderRow:has([data-state='open']) .treeCount,
+.treeFolderRow:hover .treeSortBadge,
+.treeFolderRow:focus-within .treeSortBadge,
+.treeFolderRow:has([data-state='open']) .treeSortBadge {
   opacity: 0;
 }
 .treeFolderRow:hover .treeFolderBtn,
@@ -2342,6 +2373,7 @@
     padding-right: 2.1rem;
   }
   .treeCount,
+  .treeSortBadge,
   .treeFileExt {
     display: none;
   }

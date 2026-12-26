@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
-import { CheckCircle2, ChevronLeft, ChevronRight, ChevronsDownUp, ChevronsUpDown, CircleAlert, Copy, FilePlus2, FileSearch, FileUp, Folder, FolderInput, FolderKanban, FolderOpen, FolderPlus, FolderUp, GitBranch, Library, Link2, ListChecks, Loader2, MessageSquareText, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Pencil, Plus, RefreshCw, Search, SquarePen, TextSearch, Trash2, Upload, X } from 'lucide-react'
+import { ArrowUpDown, Check, CheckCircle2, ChevronLeft, ChevronRight, ChevronsDownUp, ChevronsUpDown, CircleAlert, Copy, FilePlus2, FileSearch, FileUp, Folder, FolderInput, FolderKanban, FolderOpen, FolderPlus, FolderUp, GitBranch, Library, Link2, ListChecks, Loader2, MessageSquareText, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Pencil, Plus, RefreshCw, Search, SquarePen, TextSearch, Trash2, Upload, X } from 'lucide-react'
 import { tr, trf } from '../../i18n'
 import { useAuthStore } from '../../stores/authStore'
 import { qk } from '../../app/queryClient'
@@ -9,7 +9,7 @@ import { renameBoundProjectFolders, type ChatProject } from '../../services/conv
 import { Button, Confirm, Dialog, Empty, Field, IconButton, Input, Menu, Notice, Segmented, Select, Skeleton, toast, type MenuEntry } from '../../ui'
 import { getDesktopBridge } from '../../services/desktopBridge'
 import { getApiErrorMessage } from '../../services/apiClient'
-import type { MaterialItem } from '../../services/materialApi'
+import type { MaterialItem, MaterialSortMode, MaterialSortPreferences } from '../../services/materialApi'
 import { usePageChrome } from '../../app/shell/shellStore'
 import { shortDate } from '../../lib/dates'
 import {
@@ -30,6 +30,7 @@ import {
   extractDroppedFilesWithMeta,
   normalizeFolderPath,
   parseMaterialPath,
+  resolveFolderSortMode,
   type CollectedUploadFile,
   type MaterialTreeNode,
 } from './folderDrop'
@@ -74,6 +75,60 @@ function readPersistedShelfCollapsed(): boolean {
   }
 }
 type LibraryScope = 'all' | 'materials' | 'notes'
+
+type MaterialSortGroup = 'name' | 'updated' | 'created'
+
+const MATERIAL_SORT_OPTIONS: ReadonlyArray<{
+  value: MaterialSortMode
+  group: MaterialSortGroup
+  label: string
+  shortLabel: string
+  badge: string
+}> = [
+  { value: 'name_asc', group: 'name', label: '文件名（数字 / A→Z）', shortLabel: 'A→Z', badge: 'A→Z' },
+  { value: 'name_desc', group: 'name', label: '文件名（Z→A）', shortLabel: 'Z→A', badge: 'Z→A' },
+  { value: 'updated_desc', group: 'updated', label: '编辑时间（从新到旧）', shortLabel: '编辑↓', badge: '编辑↓' },
+  { value: 'updated_asc', group: 'updated', label: '编辑时间（从旧到新）', shortLabel: '编辑↑', badge: '编辑↑' },
+  { value: 'created_desc', group: 'created', label: '创建时间（从新到旧）', shortLabel: '创建↓', badge: '创建↓' },
+  { value: 'created_asc', group: 'created', label: '创建时间（从旧到新）', shortLabel: '创建↑', badge: '创建↑' },
+]
+
+function getMaterialSortOption(mode: MaterialSortMode) {
+  return MATERIAL_SORT_OPTIONS.find(opt => opt.value === mode) ?? MATERIAL_SORT_OPTIONS[0]
+}
+
+function buildGroupedSortMenuEntries(
+  keyPrefix: string,
+  activeMode: MaterialSortMode | null,
+  onSelectMode: (mode: MaterialSortMode) => void,
+): MenuEntry[] {
+  const entries: MenuEntry[] = []
+  let sepCount = 0
+  let prevGroup: MaterialSortGroup | null = null
+
+  for (const opt of MATERIAL_SORT_OPTIONS) {
+    if (prevGroup !== null && prevGroup !== opt.group) {
+      sepCount += 1
+      entries.push({ key: `sort-sep-${sepCount}`, type: 'separator' })
+    }
+    prevGroup = opt.group
+    entries.push({
+      key: `${keyPrefix}-${opt.value}`,
+      label: opt.label,
+      icon:
+        activeMode === opt.value ? (
+          <Check strokeWidth={1.75} className={s.sortCheckIcon} />
+        ) : (
+          <span className={s.sortCheckSpacer} aria-hidden />
+        ),
+      onSelect: () => {
+        if (activeMode !== opt.value) onSelectMode(opt.value)
+      },
+    })
+  }
+
+  return entries
+}
 
 export function MaterialsPage() {
   const navigate = useNavigate()
@@ -315,12 +370,18 @@ export function MaterialsPage() {
     setParams(next, { replace: true })
   }
 
-  // Desktop: open the newest material by default so the reader is never blank.
+  const defaultSort = lib.sortPreferences.default_sort
+  const defaultSortOption = getMaterialSortOption(defaultSort)
+
+  // Desktop: open the first material by default so the reader is never blank.
   useEffect(() => {
     if (!activeFolderMindmap && !selectedNoteId && selectedId == null && items.length > 0 && window.matchMedia('(min-width: 821px)').matches) {
       const next = new URLSearchParams(params)
-      next.set('id', String(sortMaterials(items, 'recent')[0].id))
-      setParams(next, { replace: true })
+      const first = sortMaterials(items, defaultSort)[0]
+      if (first) {
+        next.set('id', String(first.id))
+        setParams(next, { replace: true })
+      }
     }
   }, [items.length, selectedId, activeFolderMindmap, selectedNoteId])
 
@@ -334,8 +395,8 @@ export function MaterialsPage() {
   }, [])
 
   const shown = useMemo(
-    () => sortMaterials(filterMaterials(items, { query: mode === 'title' ? query : '', kind: 'all', projectId: project }), 'recent'),
-    [items, query, mode, project],
+    () => sortMaterials(filterMaterials(items, { query: mode === 'title' ? query : '', kind: 'all', projectId: project }), defaultSort),
+    [items, query, mode, project, defaultSort],
   )
   const isNoteSearch = mode === 'title' && query.trim().length > 0
   const filteredNotes = useMemo(() => {
@@ -642,6 +703,7 @@ export function MaterialsPage() {
       }
       return next
     })
+    void lib.remapSortPreferences(path, null)
   }
 
   const remapFolderPaths = (oldPath: string, nextPath: string) => {
@@ -704,6 +766,7 @@ export function MaterialsPage() {
     try {
       await lib.renameOrMoveFolder(renamingFolder, nextPath)
       remapFolderPaths(renamingFolder, nextPath)
+      void lib.remapSortPreferences(renamingFolder, nextPath)
       void renameBoundProjectFolders(renamingFolder, nextPath)
         .then(() => qc.invalidateQueries({ queryKey: qk.projects }))
         .catch(() => undefined)
@@ -728,6 +791,7 @@ export function MaterialsPage() {
     try {
       await lib.renameOrMoveFolder(movingFolder, nextPath)
       remapFolderPaths(movingFolder, nextPath)
+      void lib.remapSortPreferences(movingFolder, nextPath)
       void renameBoundProjectFolders(movingFolder, nextPath)
         .then(() => qc.invalidateQueries({ queryKey: qk.projects }))
         .catch(() => undefined)
@@ -887,8 +951,8 @@ export function MaterialsPage() {
 
   const filtered = query.trim().length > 0 || project !== 'all'
   const folderTree = useMemo(
-    () => buildMaterialTree(shown, customFolders),
-    [shown, customFolders],
+    () => buildMaterialTree(shown, customFolders, lib.sortPreferences),
+    [shown, customFolders, lib.sortPreferences],
   )
   const useHierarchy = mode === 'title' && !filtered
   const visibleFiles = shown
@@ -1080,6 +1144,26 @@ export function MaterialsPage() {
               </IconButton>
             )}
             <span className={s.treeToolbarEnd}>
+              <Menu
+                side="bottom"
+                align="end"
+                minWidth={210}
+                trigger={
+                  <IconButton
+                    label={`默认排序方式：${defaultSortOption.label}`}
+                    size="sm"
+                    active={defaultSort !== 'name_asc'}
+                  >
+                    <ArrowUpDown strokeWidth={1.5} />
+                  </IconButton>
+                }
+                items={[
+                  { key: 'default-sort-label', type: 'label', label: '默认排序方式' },
+                  ...buildGroupedSortMenuEntries('default-sort', defaultSort, mode => {
+                    void lib.setSortPreference('', mode)
+                  }),
+                ]}
+              />
               {items.length > 0 && (
                 <IconButton
                   label={bulkMode ? '收起批量操作' : '批量操作'}
@@ -1215,6 +1299,8 @@ export function MaterialsPage() {
                     onCreateFileInFolder={folderPath => void handleCreateMarkdown(folderPath)}
                     onCreateSubfolder={openNewFolderDialog}
                     projects={lib.projects.data ?? []}
+                    sortPreferences={lib.sortPreferences}
+                    onSetFolderSort={(folderPath, sortMode) => void lib.setSortPreference(folderPath, sortMode)}
                     onLinkFolderToProjects={folderNode => setProjectLinkingFolder({ path: folderNode.path, count: folderNode.totalCount })}
                     onRenameFolder={folderPath => {
                       const leaf = folderPath.split(FOLDER_SEP).filter(Boolean).pop() ?? folderPath
@@ -2217,6 +2303,8 @@ function MaterialTreeBranch({
   onCreateFileInFolder,
   onCreateSubfolder,
   projects,
+  sortPreferences,
+  onSetFolderSort,
   onLinkFolderToProjects,
   onRenameFolder,
   onMoveFolder,
@@ -2249,6 +2337,8 @@ function MaterialTreeBranch({
   onCreateFileInFolder: (path: string) => void
   onCreateSubfolder: (path: string) => void
   projects: ChatProject[]
+  sortPreferences: MaterialSortPreferences
+  onSetFolderSort: (folderPath: string, sortMode: MaterialSortMode | 'inherit' | null) => void
   onLinkFolderToProjects: (node: MaterialTreeNode<MaterialItem>) => void
   onRenameFolder: (path: string) => void
   onMoveFolder: (path: string) => void
@@ -2264,6 +2354,10 @@ function MaterialTreeBranch({
 }) {
   const expanded = expandedFolders.has(node.path)
   const boundProjects = projects.filter(p => (p.folder_paths ?? []).includes(node.path))
+  const explicitSort = sortPreferences.folder_sorts[node.path]
+  const parentPath = node.path.split(FOLDER_SEP).slice(0, -1).join(FOLDER_SEP)
+  const inheritedSortOption = getMaterialSortOption(resolveFolderSortMode(parentPath, sortPreferences))
+  const explicitSortOption = explicitSort ? getMaterialSortOption(explicitSort) : null
   return (
     <li className={s.treeBranch}>
       <div
@@ -2291,6 +2385,15 @@ function MaterialTreeBranch({
             aria-hidden="true"
           />
           <span className={s.treeFolderName}>{node.name}</span>
+          {explicitSortOption && (
+            <span
+              className={s.treeSortBadge}
+              title={`当前文件夹独立排序：${explicitSortOption.label}`}
+              aria-label={`当前文件夹独立排序：${explicitSortOption.label}`}
+            >
+              {explicitSortOption.badge}
+            </span>
+          )}
           {boundProjects.length > 0 && (
             <span
               className={s.treeProjectDots}
@@ -2333,6 +2436,7 @@ function MaterialTreeBranch({
             <Menu
               side="right"
               align="start"
+              minWidth={210}
               trigger={
                 <button
                   type="button"
@@ -2379,6 +2483,23 @@ function MaterialTreeBranch({
                   icon: <FolderInput />,
                   onSelect: () => onMoveFolder(node.path),
                 },
+                { key: 'sort-sep', type: 'separator' },
+                { key: 'sort-label', type: 'label', label: '当前文件夹排序' },
+                {
+                  key: 'sort-inherit',
+                  label: `跟随默认（${inheritedSortOption.shortLabel}）`,
+                  icon: !explicitSort ? (
+                    <Check strokeWidth={1.75} className={s.sortCheckIcon} />
+                  ) : (
+                    <span className={s.sortCheckSpacer} aria-hidden />
+                  ),
+                  onSelect: () => {
+                    if (explicitSort) onSetFolderSort(node.path, 'inherit')
+                  },
+                },
+                ...buildGroupedSortMenuEntries('sort', explicitSort ?? null, mode => {
+                  onSetFolderSort(node.path, mode)
+                }),
                 { key: 'sep', type: 'separator' },
                 {
                   key: 'delete',
@@ -2417,6 +2538,8 @@ function MaterialTreeBranch({
               onCreateFileInFolder={onCreateFileInFolder}
               onCreateSubfolder={onCreateSubfolder}
               projects={projects}
+              sortPreferences={sortPreferences}
+              onSetFolderSort={onSetFolderSort}
               onLinkFolderToProjects={onLinkFolderToProjects}
               onRenameFolder={onRenameFolder}
               onMoveFolder={onMoveFolder}

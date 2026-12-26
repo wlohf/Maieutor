@@ -16,6 +16,9 @@ const apiMocks = vi.hoisted(() => ({
   createMaterial: vi.fn(),
   updateMaterial: vi.fn(),
   deleteMaterial: vi.fn(),
+  getMaterialSortPreferences: vi.fn(),
+  updateMaterialSortPreference: vi.fn(),
+  remapMaterialSortPreferences: vi.fn(),
   listProjects: vi.fn(),
   getRagHealth: vi.fn(),
   getCurrentStudySession: vi.fn(),
@@ -29,6 +32,9 @@ vi.mock('../../services/materialApi', async original => ({
   createMaterial: apiMocks.createMaterial,
   updateMaterial: apiMocks.updateMaterial,
   deleteMaterial: apiMocks.deleteMaterial,
+  getMaterialSortPreferences: apiMocks.getMaterialSortPreferences,
+  updateMaterialSortPreference: apiMocks.updateMaterialSortPreference,
+  remapMaterialSortPreferences: apiMocks.remapMaterialSortPreferences,
 }))
 
 vi.mock('../../services/conversationApi', async original => ({
@@ -99,12 +105,28 @@ beforeEach(() => {
     removeEventListener: vi.fn(),
   }))
   useMaterialUploadStore.getState().reset()
+  localStorage.removeItem('mx.materials.sort.anon')
+  localStorage.removeItem('mx.materials.folders.anon')
   apiMocks.listMaterials.mockReset().mockResolvedValue([])
   apiMocks.getMaterial.mockReset()
   apiMocks.listMaterialChapters.mockReset().mockResolvedValue([])
   apiMocks.createMaterial.mockReset()
   apiMocks.updateMaterial.mockReset()
   apiMocks.deleteMaterial.mockReset()
+  apiMocks.getMaterialSortPreferences.mockReset().mockResolvedValue({
+    default_sort: 'name_asc',
+    folder_sorts: {},
+  })
+  apiMocks.updateMaterialSortPreference.mockReset().mockImplementation(
+    async (folderPath: string, sortMode: string | null) => ({
+      default_sort: !folderPath && sortMode && sortMode !== 'inherit' ? sortMode : 'name_asc',
+      folder_sorts: folderPath && sortMode && sortMode !== 'inherit' ? { [folderPath]: sortMode } : {},
+    }),
+  )
+  apiMocks.remapMaterialSortPreferences.mockReset().mockResolvedValue({
+    default_sort: 'name_asc',
+    folder_sorts: {},
+  })
   apiMocks.listProjects.mockReset().mockResolvedValue([])
   apiMocks.getRagHealth.mockReset().mockResolvedValue({ embedding_enabled: false, rag_online: false })
   apiMocks.getCurrentStudySession.mockReset().mockResolvedValue(null)
@@ -117,6 +139,8 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount())
   host.remove()
+  localStorage.removeItem('mx.materials.sort.anon')
+  localStorage.removeItem('mx.materials.folders.anon')
   useMaterialUploadStore.getState().reset()
   vi.unstubAllGlobals()
 })
@@ -329,5 +353,277 @@ describe('MaterialsPage Obsidian-style tree and markdown workflow', () => {
       localStorage.removeItem('maieutor:materials-shelf-width')
       localStorage.removeItem('maieutor:materials-shelf-collapsed')
     }
+  })
+
+  it('sorts directory tree files naturally by default and persists global + per-folder sort overrides', async () => {
+    const items: MaterialItem[] = [
+      { ...makeMaterial(1, '课程 / 10. 第十讲.md'), created_at: '2026-12-05T00:00:00Z', updated_at: '2026-12-05T00:00:00Z' },
+      { ...makeMaterial(2, '课程 / 2. 第二讲.md'), created_at: '2026-12-02T00:00:00Z', updated_at: '2026-12-10T00:00:00Z' },
+      { ...makeMaterial(3, '课程 / 1. 第一讲.md'), created_at: '2026-12-01T00:00:00Z', updated_at: '' },
+      { ...makeMaterial(4, '课程 / A_alpha.md'), created_at: '2026-12-04T00:00:00Z', updated_at: '2026-12-07T00:00:00Z' },
+      { ...makeMaterial(5, '课程 / 中文讲义.md'), created_at: '2026-12-03T00:00:00Z', updated_at: '2026-12-08T00:00:00Z' },
+      { ...makeMaterial(6, '参考 / 02_参考.md'), created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-11T00:00:00Z' },
+      { ...makeMaterial(7, '参考 / 01_参考.md'), created_at: '2026-12-09T00:00:00Z', updated_at: '' },
+    ]
+
+    let serverPrefs: { default_sort: string; folder_sorts: Record<string, string> } = {
+      default_sort: 'name_asc',
+      folder_sorts: {},
+    }
+    apiMocks.getMaterialSortPreferences.mockImplementation(async () => serverPrefs)
+    apiMocks.updateMaterialSortPreference.mockImplementation(
+      async (folderPath: string, sortMode: string | null) => {
+        if (!folderPath) {
+          serverPrefs = {
+            ...serverPrefs,
+            default_sort: sortMode && sortMode !== 'inherit' ? sortMode : 'name_asc',
+          }
+        } else {
+          const nextFolders = { ...serverPrefs.folder_sorts }
+          if (!sortMode || sortMode === 'inherit') delete nextFolders[folderPath]
+          else nextFolders[folderPath] = sortMode
+          serverPrefs = { ...serverPrefs, folder_sorts: nextFolders }
+        }
+        return serverPrefs
+      },
+    )
+
+    await renderPage(items)
+
+    // Expand all folders to inspect leaf file order
+    const expandAllBtn = host.querySelector<HTMLButtonElement>('button[aria-label="全部展开"]')!
+    await act(async () => {
+      expandAllBtn.click()
+    })
+
+    const getTreeFileTitles = () =>
+      [...host.querySelectorAll<HTMLButtonElement>('[aria-label="资料目录树"] li[draggable="true"] button[title]')].map(btn =>
+        btn.getAttribute('title'),
+      )
+
+    // Default natural sort: 参考 (01_参考, 02_参考) then 课程 (1., 2., 10., A_alpha, 中文讲义)
+    expect(getTreeFileTitles()).toEqual([
+      '01_参考',
+      '02_参考',
+      '1. 第一讲',
+      '2. 第二讲',
+      '10. 第十讲',
+      'A_alpha',
+      '中文讲义',
+    ])
+
+    // 1. Set independent per-folder sort override on 「课程」 to updated_desc
+    const courseMenuBtn = host.querySelector<HTMLButtonElement>('button[aria-label="管理文件夹：课程"]')!
+    await act(async () => {
+      courseMenuBtn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
+      courseMenuBtn.click()
+      await new Promise(r => setTimeout(r, 30))
+    })
+
+    const folderMenu = document.querySelector<HTMLElement>('[role="menu"]')!
+    const folderMenuItems = [...folderMenu.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+    expect(folderMenuItems.map(el => el.textContent?.trim())).toEqual(
+      expect.arrayContaining([
+        '跟随默认（A→Z）',
+        '文件名（数字 / A→Z）',
+        '文件名（Z→A）',
+        '编辑时间（从新到旧）',
+        '编辑时间（从旧到新）',
+        '创建时间（从新到旧）',
+        '创建时间（从旧到新）',
+      ]),
+    )
+    // Folder menu includes section separator, 2 Obsidian sort group dividers, and delete separator
+    expect(folderMenu.querySelectorAll('[role="separator"]').length).toBe(4)
+
+    const updatedDescFolderItem = folderMenuItems.find(el => el.textContent?.trim() === '编辑时间（从新到旧）')!
+    await act(async () => {
+      updatedDescFolderItem.click()
+      await new Promise(r => setTimeout(r, 40))
+    })
+
+    expect(apiMocks.updateMaterialSortPreference).toHaveBeenCalledWith('课程', 'updated_desc')
+    expect(JSON.parse(localStorage.getItem('mx.materials.sort.anon') || '{}')).toEqual({
+      default_sort: 'name_asc',
+      folder_sorts: { 课程: 'updated_desc' },
+    })
+    // Folder row shows subtle custom sort micro-badge for updated_desc
+    expect(host.querySelector('[aria-label="当前文件夹独立排序：编辑时间（从新到旧）"]')?.textContent).toBe('编辑↓')
+    // 「参考」 stays natural name_asc while 「课程」 switches to updated_desc (2. 12-10, 中文讲义 12-08, A_alpha 12-07, 10. 12-05, 1. fallback 12-01)
+    expect(getTreeFileTitles()).toEqual([
+      '01_参考',
+      '02_参考',
+      '2. 第二讲',
+      '中文讲义',
+      'A_alpha',
+      '10. 第十讲',
+      '1. 第一讲',
+    ])
+
+    // 1b. Switch 「课程」 override to created_desc and check 创建↓ badge
+    const courseMenuBtn1b = host.querySelector<HTMLButtonElement>('button[aria-label="管理文件夹：课程"]')!
+    await act(async () => {
+      courseMenuBtn1b.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
+      courseMenuBtn1b.click()
+      await new Promise(r => setTimeout(r, 30))
+    })
+    const createdDescFolderItem = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+      el => el.textContent?.trim() === '创建时间（从新到旧）',
+    )!
+    await act(async () => {
+      createdDescFolderItem.click()
+      await new Promise(r => setTimeout(r, 40))
+    })
+    expect(apiMocks.updateMaterialSortPreference).toHaveBeenCalledWith('课程', 'created_desc')
+    expect(host.querySelector('[aria-label="当前文件夹独立排序：创建时间（从新到旧）"]')?.textContent).toBe('创建↓')
+    expect(getTreeFileTitles()).toEqual([
+      '01_参考',
+      '02_参考',
+      '10. 第十讲',
+      'A_alpha',
+      '中文讲义',
+      '2. 第二讲',
+      '1. 第一讲',
+    ])
+
+    // 2. Switch global default sort to updated_asc via sidebar toolbar menu (verify 6 items + 2 Obsidian group dividers)
+    const globalSortBtn = host.querySelector<HTMLButtonElement>('button[aria-label^="默认排序方式："]')!
+    expect(globalSortBtn).toBeTruthy()
+    await act(async () => {
+      globalSortBtn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
+      globalSortBtn.click()
+      await new Promise(r => setTimeout(r, 30))
+    })
+    const globalMenu = document.querySelector<HTMLElement>('[role="menu"]')!
+    const globalItems = [...globalMenu.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+    expect(globalItems.map(el => el.textContent?.trim())).toEqual([
+      '文件名（数字 / A→Z）',
+      '文件名（Z→A）',
+      '编辑时间（从新到旧）',
+      '编辑时间（从旧到新）',
+      '创建时间（从新到旧）',
+      '创建时间（从旧到新）',
+    ])
+    expect(globalMenu.querySelectorAll('[role="separator"]').length).toBe(2)
+
+    const updatedAscGlobal = globalItems.find(el => el.textContent?.trim() === '编辑时间（从旧到新）')!
+    await act(async () => {
+      updatedAscGlobal.click()
+      await new Promise(r => setTimeout(r, 40))
+    })
+
+    expect(apiMocks.updateMaterialSortPreference).toHaveBeenCalledWith('', 'updated_asc')
+    // 「参考」 follows new global default updated_asc (01_参考 fallback 12-09 before 02_参考 updated 12-11), 「课程」 keeps created_desc override!
+    expect(getTreeFileTitles()).toEqual([
+      '01_参考',
+      '02_参考',
+      '10. 第十讲',
+      'A_alpha',
+      '中文讲义',
+      '2. 第二讲',
+      '1. 第一讲',
+    ])
+
+    // 3. Reset 「课程」 back to inherit default (now 编辑↑)
+    const courseMenuBtn2 = host.querySelector<HTMLButtonElement>('button[aria-label="管理文件夹：课程"]')!
+    await act(async () => {
+      courseMenuBtn2.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
+      courseMenuBtn2.click()
+      await new Promise(r => setTimeout(r, 30))
+    })
+    const inheritItem = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+      el => el.textContent?.trim() === '跟随默认（编辑↑）',
+    )!
+    expect(inheritItem).toBeTruthy()
+    await act(async () => {
+      inheritItem.click()
+      await new Promise(r => setTimeout(r, 40))
+    })
+
+    expect(apiMocks.updateMaterialSortPreference).toHaveBeenCalledWith('课程', 'inherit')
+    expect(host.querySelector('[aria-label^="当前文件夹独立排序："]')).toBeNull()
+    expect(getTreeFileTitles()).toEqual([
+      '01_参考',
+      '02_参考',
+      '1. 第一讲',
+      '10. 第十讲',
+      'A_alpha',
+      '中文讲义',
+      '2. 第二讲',
+    ])
+  })
+
+  it('remaps sort preferences on folder rename/delete and rolls back optimistic update on server failure', async () => {
+    localStorage.setItem('mx.materials.folders.anon', JSON.stringify(['空目录']))
+    const doc = makeMaterial(20, '旧目录 / 01_笔记.md')
+    apiMocks.updateMaterial.mockResolvedValue({ ...doc, title: '新目录 / 01_笔记.md' })
+
+    await renderPage([doc])
+
+    // Rename 「旧目录」 -> 「新目录」
+    const oldMenuBtn = host.querySelector<HTMLButtonElement>('button[aria-label="管理文件夹：旧目录"]')!
+    await act(async () => {
+      oldMenuBtn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
+      oldMenuBtn.click()
+      await new Promise(r => setTimeout(r, 30))
+    })
+    const renameItem = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+      el => el.textContent?.trim() === '重命名文件夹',
+    )!
+    await act(async () => {
+      renameItem.click()
+      await new Promise(r => setTimeout(r, 30))
+    })
+    const nameInput = document.querySelector<HTMLInputElement>('input[aria-label="新文件夹名称"]')!
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      setter.call(nameInput, '新目录')
+      nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+      await new Promise(r => setTimeout(r, 20))
+    })
+    const saveBtn = [...document.querySelectorAll<HTMLButtonElement>('button')].find(
+      b => b.textContent?.trim() === '保存名称',
+    )!
+    await act(async () => {
+      saveBtn.click()
+      await new Promise(r => setTimeout(r, 40))
+    })
+    expect(apiMocks.remapMaterialSortPreferences).toHaveBeenCalledWith('旧目录', '新目录')
+
+    // Delete empty custom folder 「空目录」
+    const emptyMenuBtn = host.querySelector<HTMLButtonElement>('button[aria-label="管理文件夹：空目录"]')!
+    await act(async () => {
+      emptyMenuBtn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
+      emptyMenuBtn.click()
+      await new Promise(r => setTimeout(r, 30))
+    })
+    const deleteItem = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+      el => el.textContent?.trim() === '删除文件夹',
+    )!
+    await act(async () => {
+      deleteItem.click()
+      await new Promise(r => setTimeout(r, 40))
+    })
+    expect(apiMocks.remapMaterialSortPreferences).toHaveBeenCalledWith('空目录', null)
+
+    // Rollback check: server fails when updating global sort
+    apiMocks.updateMaterialSortPreference.mockRejectedValueOnce(new Error('network down'))
+    const globalSortBtn = host.querySelector<HTMLButtonElement>('button[aria-label^="默认排序方式："]')!
+    await act(async () => {
+      globalSortBtn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
+      globalSortBtn.click()
+      await new Promise(r => setTimeout(r, 30))
+    })
+    const createdAscItem = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+      el => el.textContent?.trim() === '创建时间（从旧到新）',
+    )!
+    await act(async () => {
+      createdAscItem.click()
+      await new Promise(r => setTimeout(r, 60))
+    })
+    // Rolled back to name_asc
+    expect(
+      host.querySelector<HTMLButtonElement>('button[aria-label="默认排序方式：文件名（数字 / A→Z）"]'),
+    ).toBeTruthy()
   })
 })

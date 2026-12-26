@@ -720,3 +720,46 @@ export async function exportFolderDistillationSkill(
     fallbackFilename || 'folder-SKILL.md',
   )
 }
+
+export type MaterialSortMode =
+  | 'name_asc'
+  | 'name_desc'
+  | 'updated_desc'
+  | 'updated_asc'
+  | 'created_desc'
+  | 'created_asc'
+
+export interface MaterialSortPreferences {
+  default_sort: MaterialSortMode
+  folder_sorts: Record<string, MaterialSortMode>
+}
+
+export async function getMaterialSortPreferences(): Promise<MaterialSortPreferences> {
+  return apiFetch<MaterialSortPreferences>('/api/materials/sort-preferences')
+}
+
+export async function updateMaterialSortPreference(
+  folderPath: string,
+  sortMode: MaterialSortMode | 'inherit' | null,
+): Promise<MaterialSortPreferences> {
+  return apiFetch<MaterialSortPreferences>('/api/materials/sort-preferences', {
+    method: 'PUT',
+    body: JSON.stringify({
+      folder_path: folderPath,
+      sort_mode: sortMode,
+    }),
+  })
+}
+
+export async function remapMaterialSortPreferences(
+  oldPath: string,
+  newPath: string | null,
+): Promise<MaterialSortPreferences> {
+  return apiFetch<MaterialSortPreferences>('/api/materials/sort-preferences/remap', {
+    method: 'POST',
+    body: JSON.stringify({
+      old_path: oldPath,
+      new_path: newPath,
+    }),
+  })
+}

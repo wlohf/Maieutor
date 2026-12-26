@@ -18,7 +18,7 @@ from app.models.oauth import OAuthAuthorization, OAuthGrant, OAuthToken  # noqa:
 from app.models.personal_access_token import PersonalAccessToken  # noqa: F401
 from app.models.notification import UserNotification  # noqa: F401
 from app.models.ai_issue import AIIssue  # noqa: F401
-from app.models.material import Material, Chapter, ChapterPrepJob, ChapterLearningState, MaterialOcrPage, MaterialOcrJob, FolderMindmap  # noqa: F401
+from app.models.material import Material, Chapter, ChapterPrepJob, ChapterLearningState, MaterialOcrPage, MaterialOcrJob, FolderMindmap, MaterialSortPreference  # noqa: F401
 from app.models.learning_handoff import LearningHandoff  # noqa: F401
 from app.models.goal import Goal, Task  # noqa: F401
 from app.models.outcome import GoalOutcomePolicy, OutcomeRetest  # noqa: F401
@@ -107,7 +107,7 @@ OWNER_REQUIRED_MODELS = (
     OutputEvaluation, ChapterQuizAttempt, DayCompletionAck, DiagnosticRun, LearningRoadmapVersion,
     LearningAvailability, LearningDayOverride, ManualStudyTimeEntry, ChatSkillDefinition,
     ConnectorConnection, ExternalEventInbox, ObsidianSyncSchedule, ChatUIBlock, ChatSideThread,
-    AnchorCase, AnchorCaseRevision, MaterialDistillation,
+    AnchorCase, AnchorCaseRevision, MaterialDistillation, MaterialSortPreference,
 )
 
 

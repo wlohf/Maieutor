@@ -1,3 +1,5 @@
+import type { MaterialSortMode, MaterialSortPreferences } from '../../services/materialApi'
+
 export interface CollectedUploadFile {
   file: File
   relativePath: string
@@ -14,6 +16,204 @@ interface EntryLike {
 
 export const MAX_DROPPED_FILES = 1000
 export const FOLDER_SEP = ' / '
+export const DEFAULT_MATERIAL_SORT_MODE: MaterialSortMode = 'name_asc'
+
+const ZH_CHAPTER_NUM_RE = /(第\s*)([零一二两三四五六七八九十百]+)(\s*(?:部分|[章节篇讲课回部卷]))/g
+const NATURAL_TOKEN_RE = /\d+|[A-Za-z]+|[^\dA-Za-z]+/g
+
+const ZH_DIGITS: Record<string, number> = {
+  零: 0,
+  一: 1,
+  二: 2,
+  两: 2,
+  三: 3,
+  四: 4,
+  五: 5,
+  六: 6,
+  七: 7,
+  八: 8,
+  九: 9,
+}
+
+function zhNumeralToInt(text: string): number | null {
+  if (!text) return null
+  let total = 0
+  let current = 0
+  for (const ch of text) {
+    if (ch in ZH_DIGITS) {
+      current = ZH_DIGITS[ch]
+    } else if (ch === '十') {
+      total += (current > 0 ? current : 1) * 10
+      current = 0
+    } else if (ch === '百') {
+      total += (current > 0 ? current : 1) * 100
+      current = 0
+    } else {
+      return null
+    }
+  }
+  total += current
+  return total > 0 || text === '零' ? total : null
+}
+
+function normalizeChineseChapterNumerals(text: string): string {
+  return text.replace(ZH_CHAPTER_NUM_RE, (full, prefix: string, numText: string, suffix: string) => {
+    const val = zhNumeralToInt(numText)
+    return val === null ? full : `${prefix}${val}${suffix}`
+  })
+}
+
+type NaturalToken =
+  | { rank: 0; num: string; raw: string }
+  | { rank: 1; lower: string; raw: string }
+  | { rank: 2; text: string; raw: string }
+
+function tokenizeNaturalText(text: string): NaturalToken[] {
+  const normalized = normalizeChineseChapterNumerals(text.trim())
+  if (!normalized) return []
+  const matches = normalized.match(NATURAL_TOKEN_RE)
+  if (!matches) return []
+  return matches.map(raw => {
+    const code = raw.charCodeAt(0)
+    if (code >= 48 && code <= 57) {
+      const stripped = raw.replace(/^0+/, '') || '0'
+      return { rank: 0, num: stripped, raw }
+    }
+    if ((code >= 65 && code <= 90) || (code >= 97 && code <= 122)) {
+      return { rank: 1, lower: raw.toLowerCase(), raw }
+    }
+    return { rank: 2, text: raw, raw }
+  })
+}
+
+/**
+ * Natural human-friendly sort comparator:
+ * 1. Normalizes Chinese chapter/section numerals (e.g. 第一章 / 第十章 / 第二部分) to Arabic digits.
+ * 2. Ranks chunks: numeric (by integer value) < ASCII Latin (case-insensitive) < punctuation/CJK (zh-CN).
+ * 3. Breaks ties deterministically by raw token text and original string.
+ */
+export function compareNaturalText(a: string, b: string): number {
+  const tokensA = tokenizeNaturalText(a || '')
+  const tokensB = tokenizeNaturalText(b || '')
+  const len = Math.min(tokensA.length, tokensB.length)
+
+  for (let i = 0; i < len; i++) {
+    const ta = tokensA[i]
+    const tb = tokensB[i]
+    if (ta.rank !== tb.rank) return ta.rank - tb.rank
+    if (ta.rank === 0 && tb.rank === 0) {
+      if (ta.num.length !== tb.num.length) return ta.num.length - tb.num.length
+      if (ta.num !== tb.num) return ta.num < tb.num ? -1 : 1
+    } else if (ta.rank === 1 && tb.rank === 1) {
+      if (ta.lower !== tb.lower) return ta.lower < tb.lower ? -1 : 1
+    } else if (ta.rank === 2 && tb.rank === 2) {
+      const cmp = ta.text.localeCompare(tb.text, 'zh-CN')
+      if (cmp !== 0) return cmp
+    }
+  }
+  if (tokensA.length !== tokensB.length) return tokensA.length - tokensB.length
+
+  for (let i = 0; i < len; i++) {
+    const ra = tokensA[i].raw
+    const rb = tokensB[i].raw
+    if (ra !== rb) return ra < rb ? -1 : 1
+  }
+
+  const rawA = a || ''
+  const rawB = b || ''
+  if (rawA === rawB) return 0
+  return rawA < rawB ? -1 : 1
+}
+
+export function isMaterialSortMode(value: unknown): value is MaterialSortMode {
+  return (
+    value === 'name_asc' ||
+    value === 'name_desc' ||
+    value === 'updated_desc' ||
+    value === 'updated_asc' ||
+    value === 'created_desc' ||
+    value === 'created_asc'
+  )
+}
+
+export function resolveFolderSortMode(
+  folderPath: string,
+  prefs?: Partial<MaterialSortPreferences>,
+): MaterialSortMode {
+  const folderSorts = prefs?.folder_sorts ?? {}
+  const normalized = normalizeFolderPath(folderPath)
+  if (normalized) {
+    const segs = normalized.split(FOLDER_SEP).filter(Boolean)
+    for (let i = segs.length; i >= 1; i--) {
+      const candidate = segs.slice(0, i).join(FOLDER_SEP)
+      const mode = folderSorts[candidate]
+      if (isMaterialSortMode(mode)) return mode
+    }
+  }
+  return isMaterialSortMode(prefs?.default_sort) ? prefs.default_sort : DEFAULT_MATERIAL_SORT_MODE
+}
+
+function compareTimestamp(a?: string, b?: string): number {
+  const sa = (a ?? '').trim()
+  const sb = (b ?? '').trim()
+  if (sa === sb) return 0
+  if (!sa) return -1
+  if (!sb) return 1
+  const ta = Date.parse(sa)
+  const tb = Date.parse(sb)
+  if (Number.isFinite(ta) && Number.isFinite(tb)) {
+    return ta - tb
+  }
+  return sa < sb ? -1 : 1
+}
+
+function effectiveUpdatedAt(item: { created_at?: string; updated_at?: string }): string {
+  return item.updated_at?.trim() || item.created_at?.trim() || ''
+}
+
+export function sortMaterialsByMode<
+  T extends { id: number; title: string; created_at?: string; updated_at?: string },
+>(
+  items: T[],
+  mode: MaterialSortMode,
+): T[] {
+  const list = items.slice()
+  switch (mode) {
+    case 'name_asc':
+      list.sort(
+        (a, b) =>
+          compareNaturalText(parseMaterialPath(a.title).name, parseMaterialPath(b.title).name) ||
+          a.id - b.id,
+      )
+      break
+    case 'name_desc':
+      list.sort(
+        (a, b) =>
+          compareNaturalText(parseMaterialPath(b.title).name, parseMaterialPath(a.title).name) ||
+          b.id - a.id,
+      )
+      break
+    case 'updated_desc':
+      list.sort(
+        (a, b) =>
+          compareTimestamp(effectiveUpdatedAt(b), effectiveUpdatedAt(a)) || b.id - a.id,
+      )
+      break
+    case 'updated_asc':
+      list.sort(
+        (a, b) =>
+          compareTimestamp(effectiveUpdatedAt(a), effectiveUpdatedAt(b)) || a.id - b.id,
+      )
+      break
+    case 'created_desc':
+      list.sort((a, b) => compareTimestamp(b.created_at, a.created_at) || b.id - a.id)
+      break
+    case 'created_asc':
+      list.sort((a, b) => compareTimestamp(a.created_at, b.created_at) || a.id - b.id)
+      break
+  }
+  return list
+}
 
 export function isIgnoredPath(pathOrName: string): boolean {
   const parts = pathOrName.replace(/\\/g, '/').split('/').filter(Boolean)
@@ -185,11 +385,14 @@ interface MutableTreeNode<T> {
 
 /**
  * Build a recursive Obsidian-style folder tree from flat material titles ("Folder / Sub / file.md")
- * while keeping the incoming material order for leaf files.
+ * with natural folder sorting and per-folder (or inherited default) file sorting.
  */
-export function buildMaterialTree<T extends { id: number; title: string }>(
+export function buildMaterialTree<
+  T extends { id: number; title: string; created_at?: string; updated_at?: string },
+>(
   materials: T[],
   customFolders: string[] = [],
+  sortPrefs?: Partial<MaterialSortPreferences>,
 ): MaterialTreeResult<T> {
   const rootChildren = new Map<string, MutableTreeNode<T>>()
   const rootFiles: T[] = []
@@ -233,24 +436,28 @@ export function buildMaterialTree<T extends { id: number; title: string }>(
 
   const finalize = (map: Map<string, MutableTreeNode<T>>): MaterialTreeNode<T>[] =>
     [...map.values()]
-      .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN', { numeric: true }))
+      .sort((a, b) => compareNaturalText(a.name, b.name))
       .map(raw => {
         const children = finalize(raw.childrenMap)
+        const folderMode = resolveFolderSortMode(raw.path, sortPrefs)
+        const files = sortMaterialsByMode(raw.files, folderMode)
         const totalCount =
-          raw.files.length + children.reduce((acc, child) => acc + child.totalCount, 0)
+          files.length + children.reduce((acc, child) => acc + child.totalCount, 0)
         return {
           name: raw.name,
           path: raw.path,
           totalCount,
           isCustom: totalCount === 0 && customSet.has(raw.path),
           children,
-          files: raw.files,
+          files,
         }
       })
 
   const folders = finalize(rootChildren)
-  const allFolders = [...allFolderSet].sort((a, b) => a.localeCompare(b, 'zh-CN', { numeric: true }))
-  return { folders, files: rootFiles, allFolders }
+  const rootMode = resolveFolderSortMode('', sortPrefs)
+  const sortedRootFiles = sortMaterialsByMode(rootFiles, rootMode)
+  const allFolders = [...allFolderSet].sort((a, b) => compareNaturalText(a, b))
+  return { folders, files: sortedRootFiles, allFolders }
 }
 
 /**
